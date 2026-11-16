@@ -1,0 +1,317 @@
+package app.atomic
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+// Atomic — emulation session.
+//
+// Two threads, one job each:
+//   * the emulation thread runs one core frame per tick, copies the
+//     frame into a double-buffered ARGB_8888 Bitmap, and paces itself
+//     to the core's frame rate;
+//   * the audio thread drains the core's audio into an AudioTrack.
+//
+// Every native call is guarded by the core-loaded flag: if the core
+// failed to load, the session reports an error and never touches
+// native code, so a missing library can never crash the app.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/**
+ * Input mask bits, in libretro joypad-id order
+ * (RETRO_DEVICE_ID_JOYPAD): bit 0 = B, 1 = Y, 2 = Select, 3 = Start,
+ * 4 = Up, 5 = Down, 6 = Left, 7 = Right, 8 = A, 9 = X, 10 = L, 11 = R.
+ * The bridge interprets the mask in exactly this order.
+ */
+object GbaInput {
+    const val B = 1 shl 0
+    const val SELECT = 1 shl 2
+    const val START = 1 shl 3
+    const val UP = 1 shl 4
+    const val DOWN = 1 shl 5
+    const val LEFT = 1 shl 6
+    const val RIGHT = 1 shl 7
+    const val A = 1 shl 8
+    const val L = 1 shl 10
+    const val R = 1 shl 11
+}
+
+sealed interface SessionState {
+    data object Idle : SessionState
+    data object Loading : SessionState
+    data object Running : SessionState
+    data object Paused : SessionState
+    data class Error(val message: String) : SessionState
+}
+
+/**
+ * Runs one game. Construct on the UI thread; [start] loads the core
+ * and the game on the emulation thread. [stop] unloads the game,
+ * writes the battery save, and joins both threads.
+ *
+ * @param context app context, for the system/save directories.
+ * @param gameFile the imported ROM copy in filesDir/games/.
+ * @param sha the ROM's SHA-256, the key for presets, states, saves.
+ * @param onFrame called on the emulation thread with each new frame.
+ * @param onState called whenever the session state changes.
+ */
+class PlayerSession(
+    context: Context,
+    private val gameFile: File,
+    private val sha: String,
+    private val onFrame: (Bitmap) -> Unit,
+    private val onState: (SessionState) -> Unit,
+) {
+    private val store = AtomicStore(context.filesDir)
+    private val systemDir = File(context.filesDir, "system").apply { mkdirs() }
+
+    @Volatile
+    var state: SessionState = SessionState.Idle
+        private set
+
+    private val running = AtomicBoolean(false)
+    private val paused = AtomicBoolean(false)
+    private val inputMask = AtomicInteger(0)
+    private val coreReady = AtomicBoolean(false)
+
+    private var emuThread: Thread? = null
+    private var audioThread: Thread? = null
+    private var audioTrack: AudioTrack? = null
+
+    private val pixels = IntArray(GAME_WIDTH * GAME_HEIGHT)
+    private val dims = IntArray(2)
+    private val frameBitmaps = arrayOf(
+        Bitmap.createBitmap(GAME_WIDTH, GAME_HEIGHT, Bitmap.Config.ARGB_8888),
+        Bitmap.createBitmap(GAME_WIDTH, GAME_HEIGHT, Bitmap.Config.ARGB_8888),
+    )
+    private var backBuffer = 0
+
+    private fun setState(next: SessionState) {
+        state = next
+        onState(next)
+    }
+
+    fun start() {
+        if (running.getAndSet(true)) return
+        setState(SessionState.Loading)
+        emuThread = Thread(::emulationLoop, "atomic-emu").apply { start() }
+    }
+
+    fun pause() {
+        if (!running.get()) return
+        paused.set(true)
+        writeBatterySave()
+        setState(SessionState.Paused)
+    }
+
+    fun resume() {
+        if (!running.get()) return
+        paused.set(false)
+        setState(SessionState.Running)
+    }
+
+    fun stop() {
+        if (!running.getAndSet(false)) return
+        paused.set(false)
+        writeBatterySave()
+        audioTrack?.stop()
+        audioTrack?.release()
+        audioTrack = null
+        emuThread?.join(2000)
+        audioThread?.join(2000)
+        emuThread = null
+        audioThread = null
+        runCatching {
+            if (coreReady.get()) {
+                Bridge.nativeUnloadGame()
+                Bridge.nativeDeinit()
+            }
+        }
+        setState(SessionState.Idle)
+    }
+
+    /** Sets the held-buttons mask from the touch overlay. */
+    fun setInput(mask: Int) {
+        inputMask.set(mask)
+        if (coreReady.get()) {
+            runCatching { Bridge.nativeSetInput(mask) }
+        }
+    }
+
+    /** Saves a state into slot [slot] (0..3). False on any failure. */
+    fun saveState(slot: Int): Boolean {
+        if (!coreReady.get()) return false
+        return runCatching {
+            val size = Bridge.nativeSerializeSize()
+            if (size <= 0) return false
+            val data = ByteArray(size)
+            if (!Bridge.nativeSerialize(data)) return false
+            store.saveStateFile(sha, slot, data)
+            true
+        }.getOrDefault(false)
+    }
+
+    /** Loads a state from slot [slot]. False on any failure. */
+    fun loadState(slot: Int): Boolean {
+        if (!coreReady.get()) return false
+        return runCatching {
+            val data = store.loadStateFile(sha, slot) ?: return false
+            Bridge.nativeUnserialize(data)
+        }.getOrDefault(false)
+    }
+
+    fun hasState(slot: Int): Boolean = store.hasState(sha, slot)
+
+    private fun emulationLoop() {
+        if (!Bridge.ensureLoaded()) {
+            running.set(false)
+            setState(SessionState.Error("The emulator core could not be loaded."))
+            return
+        }
+        coreReady.set(true)
+        val ready = runCatching {
+            Bridge.nativeInit(systemDir.absolutePath, store.savesDir.absolutePath) &&
+                Bridge.nativeLoadGame(gameFile.absolutePath)
+        }.getOrDefault(false)
+        if (!ready) {
+            running.set(false)
+            val detail = runCatching { Bridge.nativeLastError() }.getOrDefault("")
+            setState(
+                SessionState.Error(
+                    if (detail.isBlank()) "Could not start that game." else detail,
+                ),
+            )
+            return
+        }
+        restoreBatterySave()
+        val avInfo = runCatching { Bridge.nativeGetAvInfo() }.getOrDefault(IntArray(0))
+        val frameNanos = frameIntervalNanos(avInfo)
+        startAudio(avInfo)
+        setState(SessionState.Running)
+        while (running.get()) {
+            val frameStart = System.nanoTime()
+            if (!paused.get()) {
+                runCatching {
+                    Bridge.nativeRunFrame()
+                    if (Bridge.nativeGetFrame(pixels, dims)) {
+                        val bitmap = frameBitmaps[backBuffer]
+                        bitmap.setPixels(
+                            pixels, 0, GAME_WIDTH, 0, 0, GAME_WIDTH, GAME_HEIGHT,
+                        )
+                        backBuffer = 1 - backBuffer
+                        onFrame(bitmap)
+                    }
+                }
+            }
+            val spent = System.nanoTime() - frameStart
+            val remaining = frameNanos - spent
+            if (remaining > 0) {
+                try {
+                    Thread.sleep(remaining / 1_000_000, (remaining % 1_000_000).toInt())
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
+            }
+        }
+    }
+
+    private fun frameIntervalNanos(avInfo: IntArray): Long {
+        val fpsMilli = if (avInfo.size > 2) avInfo[2] else 0
+        if (fpsMilli <= 0) return 16_741_000L // ~59.73 fps, the GBA rate.
+        return 1_000_000_000_000L / fpsMilli
+    }
+
+    private fun startAudio(avInfo: IntArray) {
+        val sampleRate = if (avInfo.size > 3 && avInfo[3] > 0) avInfo[3] else 48_000
+        audioThread = Thread({
+            val minBuffer = AudioTrack.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_OUT_STEREO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            ).coerceAtLeast(4096)
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_GAME)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build(),
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .build(),
+                )
+                .setBufferSizeInBytes(minBuffer * 2)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+            audioTrack = track
+            track.play()
+            val samples = ShortArray(2048)
+            while (running.get()) {
+                if (paused.get()) {
+                    try {
+                        Thread.sleep(10)
+                    } catch (e: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        break
+                    }
+                    continue
+                }
+                val frames = runCatching {
+                    Bridge.nativeReadAudio(samples, samples.size / 2)
+                }.getOrDefault(0)
+                if (frames > 0) {
+                    track.write(samples, 0, frames * 2)
+                } else {
+                    try {
+                        Thread.sleep(2)
+                    } catch (e: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        break
+                    }
+                }
+            }
+            track.stop()
+            track.release()
+        }, "atomic-audio").apply { start() }
+    }
+
+    private fun writeBatterySave() {
+        if (!coreReady.get()) return
+        runCatching {
+            val size = Bridge.nativeSaveRamSize()
+            if (size > 0) {
+                val data = ByteArray(size)
+                if (Bridge.nativeReadSaveRam(data)) {
+                    store.savesDir.mkdirs()
+                    store.saveRamFile(sha).writeBytes(data)
+                }
+            }
+            val rtcSize = Bridge.nativeRtcSize()
+            if (rtcSize > 0) {
+                val data = ByteArray(rtcSize)
+                if (Bridge.nativeReadRtc(data)) {
+                    store.savesDir.mkdirs()
+                    store.rtcFile(sha).writeBytes(data)
+                }
+            }
+        }
+    }
+
+    private fun restoreBatterySave() {
+        runCatching {
+            val save = store.saveRamFile(sha)
+            if (save.exists()) Bridge.nativeWriteSaveRam(save.readBytes())
+            val rtc = store.rtcFile(sha)
+            if (rtc.exists()) Bridge.nativeWriteRtc(rtc.readBytes())
+        }
+    }
+}

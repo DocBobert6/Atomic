@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Atomic design tokens. The launcher icon colours (atomic_charcoal,
+         atomic_indigo) live in values/atomic_icon_colors.xml, copied with
+         the icon artwork; they are not repeated here. -->
+    <color name="atomic_surface">#232228</color>
+    <color name="atomic_surface_high">#2E2D33</color>
+    <color name="atomic_on_background">#FFFFFF</color>
+    <color name="atomic_on_surface">#FFFFFF</color>
+    <color name="atomic_muted">#A7A6AD</color>
+</resources>

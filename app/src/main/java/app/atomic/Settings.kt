@@ -1,0 +1,364 @@
+package app.atomic
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+// Atomic — settings, licences, about, developer.
+//
+// Display choices (upscaler, colour correction, de-dither) are
+// stored here as global defaults and applied by the renderer later;
+// a per-game preset overrides them (see Store.kt).
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+const val CORE_PIN = "7a12d6d4b9acb14c0ae62c9166b6a2f3d08007f6"
+const val CORE_VERSION = "mGBA 0.11.0"
+const val CORE_FORK_URL = "https://github.com/DocBobert6/mgba"
+const val APP_VERSION = "0.1.0-alpha.1"
+
+/** Global settings, backed by SharedPreferences. */
+class SettingsStore(context: Context) {
+    private val prefs: SharedPreferences =
+        context.getSharedPreferences("atomic-settings", Context.MODE_PRIVATE)
+
+    var upscaler: String
+        get() = prefs.getString(KEY_UPSCALER, PresetStore.UPSCALER_SCALFX)
+            ?: PresetStore.UPSCALER_SCALFX
+        set(value) = prefs.edit().putString(KEY_UPSCALER, value).apply()
+
+    /** Colour correction strength, 0..100 percent. */
+    var colorCorrectionPercent: Int
+        get() = prefs.getInt(KEY_COLOR_CORRECTION, 50).coerceIn(0, 100)
+        set(value) = prefs.edit().putInt(KEY_COLOR_CORRECTION, value.coerceIn(0, 100)).apply()
+
+    var deDither: Boolean
+        get() = prefs.getBoolean(KEY_DE_DITHER, true)
+        set(value) = prefs.edit().putBoolean(KEY_DE_DITHER, value).apply()
+
+    /** Audio volume, 0..100 percent. Placeholder wiring: the player
+     *  reads this when it builds its AudioTrack in a later build. */
+    var volumePercent: Int
+        get() = prefs.getInt(KEY_VOLUME, 80).coerceIn(0, 100)
+        set(value) = prefs.edit().putInt(KEY_VOLUME, value.coerceIn(0, 100)).apply()
+
+    fun globalDefaults(): GlobalDisplayDefaults = GlobalDisplayDefaults(
+        upscaler = upscaler,
+        colorCorrection = colorCorrectionPercent / 100f,
+        deDither = deDither,
+    )
+
+    companion object {
+        const val KEY_UPSCALER = "upscaler"
+        const val KEY_COLOR_CORRECTION = "color_correction"
+        const val KEY_DE_DITHER = "de_dither"
+        const val KEY_VOLUME = "volume"
+    }
+}
+
+@Composable
+fun SettingsScreen(
+    store: AtomicStore,
+    onOpenLicences: () -> Unit,
+    onOpenDev: () -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val settings = remember { SettingsStore(context.applicationContext) }
+    var upscaler by remember { mutableStateOf(settings.upscaler) }
+    var colorCorrection by remember { mutableFloatStateOf(settings.colorCorrectionPercent.toFloat()) }
+    var deDither by remember { mutableStateOf(settings.deDither) }
+    var volume by remember { mutableFloatStateOf(settings.volumePercent.toFloat()) }
+    var notice by remember { mutableStateOf<String?>(null) }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(AtomicColors.charcoal)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 16.dp),
+    ) {
+        SettingsTopBar(title = "Settings", onBack = onBack)
+        Spacer(Modifier.height(16.dp))
+
+        SectionTitle("Display")
+        ChainSelector(
+            selected = upscaler,
+            onSelect = { choice ->
+                upscaler = choice
+                settings.upscaler = choice
+            },
+        )
+        SliderRow(
+            label = "Colour correction",
+            value = colorCorrection,
+            valueText = "${colorCorrection.toInt()}%",
+            onChange = { colorCorrection = it },
+            onDone = { settings.colorCorrectionPercent = colorCorrection.toInt() },
+        )
+        ToggleRow(
+            label = "De-dither",
+            checked = deDither,
+            onChange = {
+                deDither = it
+                settings.deDither = it
+            },
+        )
+
+        SectionTitle("Audio")
+        SliderRow(
+            label = "Volume",
+            value = volume,
+            valueText = "${volume.toInt()}%",
+            onChange = { volume = it },
+            onDone = { settings.volumePercent = volume.toInt() },
+        )
+
+        SectionTitle("Storage")
+        InfoRow(
+            label = "Games folder",
+            value = formatBytes(store.gamesDirSizeBytes()),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Saved states", color = AtomicColors.onBackground, fontSize = 15.sp)
+            TextButton(onClick = {
+                store.clearStates()
+                notice = "Saved states cleared"
+            }) {
+                Text("Clear saved states", color = AtomicColors.indigo)
+            }
+        }
+
+        SectionTitle("Developer")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Benchmark", color = AtomicColors.onBackground, fontSize = 15.sp)
+            TextButton(onClick = onOpenDev) {
+                Text("Open", color = AtomicColors.indigo)
+            }
+        }
+
+        SectionTitle("About")
+        Text("Atomic — a standalone Game Boy Advance emulator.", color = AtomicColors.onBackground, fontSize = 15.sp)
+        Text("GBA only — built on the mGBA core (MPL-2.0).", color = AtomicColors.muted, fontSize = 14.sp)
+        Text("Not affiliated with or endorsed by Nintendo.", color = AtomicColors.muted, fontSize = 14.sp)
+        Text("Version $APP_VERSION", color = AtomicColors.muted, fontSize = 14.sp, style = AtomicMono)
+
+        Spacer(Modifier.height(16.dp))
+        TextButton(onClick = onOpenLicences) {
+            Text("Licences", color = AtomicColors.indigo)
+        }
+        notice?.let { text ->
+            Spacer(Modifier.height(8.dp))
+            Text(text, color = AtomicColors.muted, fontSize = 14.sp)
+        }
+    }
+}
+
+@Composable
+fun LicencesScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val noticeText = remember {
+        runCatching {
+            context.resources.openRawResource(R.raw.notice).bufferedReader().readText()
+        }.getOrDefault("Licences could not be loaded.")
+    }
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(AtomicColors.charcoal)
+            .padding(horizontal = 24.dp, vertical = 16.dp),
+    ) {
+        SettingsTopBar(title = "Licences", onBack = onBack)
+        Spacer(Modifier.height(16.dp))
+        Text(
+            noticeText,
+            color = AtomicColors.onBackground,
+            fontSize = 13.sp,
+            style = AtomicMono,
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState()),
+        )
+    }
+}
+
+/** Developer screen: benchmark entry (placeholder for the harness
+ *  builder) plus build info. */
+@Composable
+fun DevScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(AtomicColors.charcoal)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 16.dp),
+    ) {
+        SettingsTopBar(title = "Developer", onBack = onBack)
+        Spacer(Modifier.height(16.dp))
+        Text("Benchmark", color = AtomicColors.onBackground, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Text(
+            "The benchmark harness lands in a later build. This screen shows build info for now.",
+            color = AtomicColors.muted,
+            fontSize = 14.sp,
+        )
+        Spacer(Modifier.height(16.dp))
+        InfoRow(label = "Version", value = APP_VERSION)
+        InfoRow(label = "Core", value = CORE_VERSION)
+        InfoRow(label = "Core pin", value = CORE_PIN)
+        InfoRow(label = "Core source", value = CORE_FORK_URL)
+    }
+}
+
+@Composable
+private fun SettingsTopBar(title: String, onBack: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TextButton(onClick = onBack) {
+            Text("Back", color = AtomicColors.onBackground)
+        }
+        Text(
+            title,
+            color = AtomicColors.onBackground,
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Bold,
+        )
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(
+        text,
+        color = AtomicColors.indigo,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 2.sp,
+        modifier = Modifier.padding(top = 20.dp, bottom = 8.dp),
+    )
+}
+
+@Composable
+private fun ChainSelector(selected: String, onSelect: (String) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ChainOption(label = "ScaleFX", value = PresetStore.UPSCALER_SCALFX, selected = selected, onSelect = onSelect)
+        ChainOption(label = "MMPX", value = PresetStore.UPSCALER_MMPX, selected = selected, onSelect = onSelect)
+        ChainOption(label = "xBRZ", value = PresetStore.UPSCALER_XBRZ, selected = selected, onSelect = onSelect)
+    }
+}
+
+@Composable
+private fun ChainOption(label: String, value: String, selected: String, onSelect: (String) -> Unit) {
+    Button(
+        onClick = { onSelect(value) },
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (value == selected) AtomicColors.indigo else AtomicColors.surfaceHigh,
+        ),
+    ) {
+        Text(label, color = Color.White)
+    }
+}
+
+@Composable
+private fun SliderRow(
+    label: String,
+    value: Float,
+    valueText: String,
+    onChange: (Float) -> Unit,
+    onDone: () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(label, color = AtomicColors.onBackground, fontSize = 15.sp)
+            Text(valueText, color = AtomicColors.muted, fontSize = 14.sp, style = AtomicMono)
+        }
+        Slider(
+            value = value,
+            onValueChange = onChange,
+            onValueChangeFinished = onDone,
+            valueRange = 0f..100f,
+            colors = SliderDefaults.colors(
+                thumbColor = AtomicColors.indigo,
+                activeTrackColor = AtomicColors.indigo,
+            ),
+        )
+    }
+}
+
+@Composable
+private fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, color = AtomicColors.onBackground, fontSize = 15.sp)
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(checkedThumbColor = AtomicColors.indigo),
+        )
+    }
+}
+
+@Composable
+private fun InfoRow(label: String, value: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(label, color = AtomicColors.onBackground, fontSize = 15.sp)
+        Text(value, color = AtomicColors.muted, fontSize = 14.sp, style = AtomicMono)
+    }
+}
+
+private fun formatBytes(bytes: Long): String = when {
+    bytes < 1024 -> "$bytes B"
+    bytes < 1024 * 1024 -> "${bytes / 1024} KB"
+    else -> "${bytes / (1024 * 1024)} MB"
+}

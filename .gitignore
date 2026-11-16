@@ -1,0 +1,14 @@
+# Build outputs
+build/
+.gradle/
+app/build/
+app/src/main/jniLibs/
+
+# Local configuration
+local.properties
+*.keystore
+keystore.properties
+
+# IDE
+*.iml
+.idea/

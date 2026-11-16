@@ -1,0 +1,156 @@
+package app.atomic
+
+import java.io.File
+import java.security.MessageDigest
+
+// Atomic — file-based store.
+//
+// Everything Atomic keeps lives under the app's own files directory:
+//   games/    imported ROM copies (never pointers to the user's files)
+//   presets/  one small JSON file per game, keyed by the ROM's SHA-256
+//   states/   save states, one file per game and slot
+//   saves/    battery saves (.sav) and RTC data (.rtc)
+//
+// The preset JSON is written and read by hand (no serialisation
+// library) so the preset logic stays plain Kotlin with no Android
+// dependency, which keeps it unit-testable on the JVM.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/** Per-game display preset. Null fields mean "use the global default". */
+data class GamePreset(
+    val upscaler: String? = null,
+    val colorCorrection: Float? = null,
+    val deDither: Boolean? = null,
+)
+
+/** Global display defaults, as stored by Settings. */
+data class GlobalDisplayDefaults(
+    val upscaler: String = PresetStore.UPSCALER_SCALFX,
+    val colorCorrection: Float = 0.5f,
+    val deDither: Boolean = true,
+)
+
+object PresetStore {
+    const val UPSCALER_SCALFX = "scalefx"
+    const val UPSCALER_MMPX = "mmpx"
+    const val UPSCALER_XBRZ = "xbrz"
+    val UPSCALERS = listOf(UPSCALER_SCALFX, UPSCALER_MMPX, UPSCALER_XBRZ)
+
+    fun defaultPreset(): GamePreset = GamePreset()
+
+    /** Resolves a per-game preset against the global defaults. */
+    fun resolve(preset: GamePreset, defaults: GlobalDisplayDefaults): ResolvedPreset =
+        ResolvedPreset(
+            upscaler = preset.upscaler?.takeIf { it in UPSCALERS } ?: defaults.upscaler,
+            colorCorrection = (preset.colorCorrection ?: defaults.colorCorrection)
+                .coerceIn(0f, 1f),
+            deDither = preset.deDither ?: defaults.deDither,
+        )
+
+    data class ResolvedPreset(
+        val upscaler: String,
+        val colorCorrection: Float,
+        val deDither: Boolean,
+    )
+
+    /** Minimal JSON writer for the three known keys. */
+    fun toJson(preset: GamePreset): String {
+        val parts = mutableListOf<String>()
+        preset.upscaler?.let { parts += "\"upscaler\":${jsonString(it)}" }
+        preset.colorCorrection?.let { parts += "\"colorCorrection\":$it" }
+        preset.deDither?.let { parts += "\"deDither\":$it" }
+        return "{${parts.joinToString(",")}}"
+    }
+
+    /** Minimal JSON reader for the three known keys. Unknown keys are
+     *  ignored; malformed values fall back to null (global default). */
+    fun fromJson(json: String): GamePreset {
+        val upscaler = stringValue(json, "upscaler")
+        val colorCorrection = numberValue(json, "colorCorrection")?.toFloatOrNull()
+        val deDither = booleanValue(json, "deDither")
+        return GamePreset(upscaler, colorCorrection, deDither)
+    }
+
+    private fun jsonString(value: String): String =
+        "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+    private fun stringValue(json: String, key: String): String? {
+        val match = Regex("\"$key\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"").find(json)
+            ?: return null
+        return match.groupValues[1].replace("\\\"", "\"").replace("\\\\", "\\")
+    }
+
+    private fun numberValue(json: String, key: String): String? =
+        Regex("\"$key\"\\s*:\\s*(-?[0-9]+(?:\\.[0-9]+)?)").find(json)?.groupValues?.get(1)
+
+    private fun booleanValue(json: String, key: String): Boolean? =
+        Regex("\"$key\"\\s*:\\s*(true|false)").find(json)?.groupValues?.get(1)?.toBoolean()
+}
+
+/**
+ * File access for games, presets, states, and saves, rooted at the
+ * app's files directory. Plain java.io.File throughout: no Android
+ * classes, so this is unit-testable on the JVM with a temp directory.
+ */
+class AtomicStore(private val root: File) {
+    val gamesDir: File get() = File(root, "games")
+    val presetsDir: File get() = File(root, "presets")
+    val statesDir: File get() = File(root, "states")
+    val savesDir: File get() = File(root, "saves")
+
+    fun ensureDirs() {
+        gamesDir.mkdirs()
+        presetsDir.mkdirs()
+        statesDir.mkdirs()
+        savesDir.mkdirs()
+    }
+
+    /** SHA-256 hex of a file's bytes; the stable per-game identity. */
+    fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            var read: Int
+            while (input.read(buffer).also { read = it } != -1) {
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    fun presetFile(sha: String): File = File(presetsDir, "$sha.json")
+
+    fun loadPreset(sha: String): GamePreset {
+        val file = presetFile(sha)
+        if (!file.exists()) return PresetStore.defaultPreset()
+        return runCatching { PresetStore.fromJson(file.readText()) }
+            .getOrDefault(PresetStore.defaultPreset())
+    }
+
+    fun savePreset(sha: String, preset: GamePreset) {
+        presetsDir.mkdirs()
+        presetFile(sha).writeText(PresetStore.toJson(preset))
+    }
+
+    fun stateFile(sha: String, slot: Int): File = File(statesDir, "$sha-slot$slot.state")
+
+    fun saveStateFile(sha: String, slot: Int, data: ByteArray) {
+        statesDir.mkdirs()
+        stateFile(sha, slot).writeBytes(data)
+    }
+
+    fun loadStateFile(sha: String, slot: Int): ByteArray? =
+        stateFile(sha, slot).takeIf { it.exists() }?.readBytes()
+
+    fun hasState(sha: String, slot: Int): Boolean = stateFile(sha, slot).exists()
+
+    fun clearStates(): Boolean = statesDir.listFiles()?.all { it.delete() } ?: true
+
+    fun saveRamFile(sha: String): File = File(savesDir, "$sha.sav")
+
+    fun rtcFile(sha: String): File = File(savesDir, "$sha.rtc")
+
+    /** Total size of the games directory, in bytes. */
+    fun gamesDirSizeBytes(): Long =
+        gamesDir.listFiles()?.sumOf { it.length() } ?: 0L
+}

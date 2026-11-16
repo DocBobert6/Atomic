@@ -1,0 +1,424 @@
+package app.atomic
+
+import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+
+// Atomic — player screen.
+//
+// The frame path is a Compose Image over the session's latest Bitmap
+// (the no-GL fallback in the real build too). The GL renderer takes
+// over the GameGlView call site in a later build.
+//
+// The logo-sweep boot runs once when a game launches — a short
+// 600 ms Atomic-mark sweep — not at app launch.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/**
+ * The player view. Today this draws the session's Bitmap; the real
+ * GLSurfaceView renderer replaces this body in a later build, keeping
+ * the same call site and the same Bitmap fallback.
+ */
+@Composable
+fun GameGlView(
+    bitmap: Bitmap?,
+    onTap: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(AtomicColors.charcoal)
+            .clickable(onClick = onTap),
+        contentAlignment = Alignment.Center,
+    ) {
+        bitmap?.let {
+            Image(
+                bitmap = it.asImageBitmap(),
+                contentDescription = "Game picture",
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+
+@Composable
+fun GameScreen(
+    entry: GameEntry,
+    store: AtomicStore,
+    onExit: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current.applicationContext
+    val repository = remember(store) { LibraryRepository(store) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+
+    var frame by remember { mutableStateOf<Bitmap?>(null) }
+    var sessionState by remember { mutableStateOf<SessionState>(SessionState.Idle) }
+    var booted by remember { mutableStateOf(false) }
+    var overlayVisible by remember { mutableStateOf(true) }
+    var lastInteraction by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var inputMask by remember { mutableIntStateOf(0) }
+
+    val session = remember(entry) {
+        PlayerSession(
+            context = context,
+            gameFile = repository.gameFile(entry),
+            sha = entry.sha,
+            onFrame = { bitmap -> mainHandler.post { frame = bitmap } },
+            onState = { state -> mainHandler.post { sessionState = state } },
+        )
+    }
+
+    DisposableEffect(session) {
+        session.start()
+        onDispose { session.stop() }
+    }
+
+    // The overlay fades away a few seconds after the last touch.
+    LaunchedEffect(lastInteraction, overlayVisible) {
+        if (!overlayVisible) return@LaunchedEffect
+        delay(3000)
+        overlayVisible = false
+    }
+
+    fun touch() {
+        lastInteraction = System.currentTimeMillis()
+        overlayVisible = true
+    }
+
+    fun hold(bit: Int, held: Boolean) {
+        val next = if (held) inputMask or bit else inputMask and bit.inv()
+        inputMask = next
+        session.setInput(next)
+        touch()
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(AtomicColors.charcoal),
+    ) {
+        if (!booted) {
+            LogoSweepBoot(onDone = { booted = true })
+        } else {
+            GameGlView(bitmap = frame, onTap = { touch() })
+            if (overlayVisible) {
+                PlayerOverlay(
+                    title = entry.title,
+                    paused = sessionState is SessionState.Paused,
+                    onExit = onExit,
+                    onPauseToggle = {
+                        if (sessionState is SessionState.Paused) session.resume()
+                        else session.pause()
+                        touch()
+                    },
+                    onSaveState = {
+                        message = if (session.saveState(0)) "State saved" else "No saved state yet"
+                        touch()
+                    },
+                    onLoadState = {
+                        message = if (session.loadState(0)) "State loaded" else "No saved state yet"
+                        touch()
+                    },
+                    onHoldL = { held -> hold(GbaInput.L, held) },
+                    onHoldR = { held -> hold(GbaInput.R, held) },
+                )
+                ControlPad(
+                    onHold = { bit, held -> hold(bit, held) },
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                )
+            }
+            if (sessionState is SessionState.Paused) {
+                Text(
+                    "Paused",
+                    color = AtomicColors.onBackground,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.Center),
+                )
+            }
+            if (sessionState is SessionState.Error) {
+                PlayerError(
+                    message = (sessionState as SessionState.Error).message,
+                    onExit = onExit,
+                )
+            }
+            message?.let { text ->
+                Text(
+                    text,
+                    color = AtomicColors.onBackground,
+                    fontSize = 14.sp,
+                    style = AtomicMono,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 64.dp),
+                )
+            }
+        }
+    }
+}
+
+/** Short 600 ms Atomic-mark sweep shown when a game launches. */
+@Composable
+private fun LogoSweepBoot(onDone: () -> Unit) {
+    var started by remember { mutableStateOf(false) }
+    val sweep by animateFloatAsState(
+        targetValue = if (started) 1f else 0f,
+        animationSpec = tween(durationMillis = 600),
+        label = "logo-sweep",
+    )
+    LaunchedEffect(Unit) {
+        started = true
+        delay(600)
+        onDone()
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(AtomicColors.charcoal),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                "ATOMIC",
+                color = AtomicColors.onBackground,
+                fontSize = 32.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 8.sp,
+                modifier = Modifier.alpha(sweep),
+            )
+            Spacer(Modifier.height(16.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(sweep.coerceAtLeast(0.05f))
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(AtomicColors.indigo),
+            )
+        }
+    }
+}
+
+/**
+ * Minimal overlay: back, pause, save/load, and the L/R shoulder
+ * tabs at the top corners. Fades to nothing with the overlay.
+ */
+@Composable
+private fun PlayerOverlay(
+    title: String,
+    paused: Boolean,
+    onExit: () -> Unit,
+    onPauseToggle: () -> Unit,
+    onSaveState: () -> Unit,
+    onLoadState: () -> Unit,
+    onHoldL: (Boolean) -> Unit,
+    onHoldR: (Boolean) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ShoulderTab(label = "L", onHold = onHoldL)
+            Spacer(Modifier.width(12.dp))
+            TextButton(onClick = onExit) {
+                Text("Back", color = AtomicColors.onBackground)
+            }
+            Spacer(Modifier.weight(1f))
+            Text(
+                title,
+                color = AtomicColors.onBackground,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = onSaveState) {
+                Text("Save state", color = AtomicColors.onBackground)
+            }
+            TextButton(onClick = onLoadState) {
+                Text("Load state", color = AtomicColors.onBackground)
+            }
+            TextButton(onClick = onPauseToggle) {
+                Text(if (paused) "Resume" else "Pause", color = AtomicColors.onBackground)
+            }
+            Spacer(Modifier.width(12.dp))
+            ShoulderTab(label = "R", onHold = onHoldR)
+        }
+    }
+}
+
+@Composable
+private fun ShoulderTab(label: String, onHold: (Boolean) -> Unit) {
+    Box(
+        modifier = Modifier
+            .size(width = 56.dp, height = 36.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(AtomicColors.surfaceHigh)
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onPress = {
+                        onHold(true)
+                        tryAwaitRelease()
+                        onHold(false)
+                    },
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = AtomicColors.onBackground, fontWeight = FontWeight.Bold)
+    }
+}
+
+/** Touch controls: D-pad on the left, A/B on the right, Start/Select
+ *  in the middle. Buttons report press-and-hold to the session. */
+@Composable
+private fun ControlPad(
+    onHold: (Int, Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(20.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        DPad(onHold = onHold)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SmallPill("Select") { held -> onHold(GbaInput.SELECT, held) }
+            Spacer(Modifier.width(8.dp))
+            SmallPill("Start") { held -> onHold(GbaInput.START, held) }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            HoldButton(label = "B", size = 56, onHold = { held -> onHold(GbaInput.B, held) })
+            Spacer(Modifier.width(12.dp))
+            HoldButton(label = "A", size = 64, onHold = { held -> onHold(GbaInput.A, held) })
+        }
+    }
+}
+
+@Composable
+private fun DPad(onHold: (Int, Boolean) -> Unit) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        HoldButton(label = "▲", size = 52, onHold = { held -> onHold(GbaInput.UP, held) })
+        Row {
+            HoldButton(label = "◀", size = 52, onHold = { held -> onHold(GbaInput.LEFT, held) })
+            Spacer(Modifier.width(52.dp))
+            HoldButton(label = "▶", size = 52, onHold = { held -> onHold(GbaInput.RIGHT, held) })
+        }
+        HoldButton(label = "▼", size = 52, onHold = { held -> onHold(GbaInput.DOWN, held) })
+    }
+}
+
+@Composable
+private fun HoldButton(label: String, size: Int, onHold: (Boolean) -> Unit) {
+    Box(
+        modifier = Modifier
+            .size(size.dp)
+            .clip(CircleShape)
+            .background(AtomicColors.surfaceHigh)
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onPress = {
+                        onHold(true)
+                        tryAwaitRelease()
+                        onHold(false)
+                    },
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = AtomicColors.onBackground, fontSize = 18.sp)
+    }
+}
+
+@Composable
+private fun SmallPill(label: String, onHold: (Boolean) -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(AtomicColors.surfaceHigh)
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onPress = {
+                        onHold(true)
+                        tryAwaitRelease()
+                        onHold(false)
+                    },
+                )
+            }
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = AtomicColors.onBackground, fontSize = 13.sp)
+    }
+}
+
+@Composable
+private fun PlayerError(message: String, onExit: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(AtomicColors.charcoal.copy(alpha = 0.92f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(message, color = AtomicColors.onBackground, fontSize = 16.sp)
+            Spacer(Modifier.height(16.dp))
+            Button(
+                onClick = onExit,
+                colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.indigo),
+            ) {
+                Text("Back", color = Color.White)
+            }
+        }
+    }
+}

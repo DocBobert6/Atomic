@@ -1,0 +1,58 @@
+package app.atomic
+
+// Atomic — JNI binding to the mGBA libretro core.
+//
+// The native side is a thin binding over the libretro API (a public
+// standard defined in mgba's own tree, src/platform/libretro/libretro.h).
+// JNI symbol names are Java_app_atomic_Bridge_nativeXxx.
+//
+// Loading is lazy on purpose: the libraries are loaded only when a game
+// starts, never at app launch and never from a static initializer, so
+// the app can always open its library with no native code present.
+// SPDX-License-Identifier: GPL-3.0-or-later
+object Bridge {
+    private var loaded = false
+
+    /**
+     * Loads the core library ("mgba_libretro") and then the Atomic
+     * bridge ("atomic-bridge"). Returns false if either library cannot
+     * be loaded. Never throws. Call only when a game starts.
+     */
+    fun ensureLoaded(): Boolean {
+        if (loaded) return true
+        return try {
+            System.loadLibrary("mgba_libretro")
+            System.loadLibrary("atomic-bridge")
+            loaded = true
+            true
+        } catch (e: UnsatisfiedLinkError) {
+            false
+        }
+    }
+
+    external fun nativeInit(systemDir: String, saveDir: String): Boolean
+    external fun nativeLoadGame(path: String): Boolean
+
+    /** [width, height, fpsMilli, sampleRate]. fpsMilli is frames per
+     *  second times 1000 (for example 59737 for 59.737 fps). */
+    external fun nativeGetAvInfo(): IntArray
+
+    external fun nativeRunFrame()
+    external fun nativeGetFrame(pixels: IntArray, dims: IntArray): Boolean
+    external fun nativeReadAudio(samples: ShortArray, maxFrames: Int): Int
+    external fun nativeSetAudioDiscard(discard: Boolean)
+    external fun nativeSetInput(mask: Int)
+    external fun nativeSetOption(key: String, value: String): Boolean
+    external fun nativeSerializeSize(): Int
+    external fun nativeSerialize(data: ByteArray): Boolean
+    external fun nativeUnserialize(data: ByteArray): Boolean
+    external fun nativeSaveRamSize(): Int
+    external fun nativeReadSaveRam(data: ByteArray): Boolean
+    external fun nativeWriteSaveRam(data: ByteArray): Boolean
+    external fun nativeRtcSize(): Int
+    external fun nativeReadRtc(data: ByteArray): Boolean
+    external fun nativeWriteRtc(data: ByteArray): Boolean
+    external fun nativeUnloadGame()
+    external fun nativeDeinit()
+    external fun nativeLastError(): String
+}
