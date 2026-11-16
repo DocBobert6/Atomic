@@ -1,6 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Atomic" parent="Theme.Material3.DayNight.NoActionBar">
+    <!-- Parent is the PLATFORM Material theme, not Theme.Material3:
+         Theme.Material3.DayNight.NoActionBar lives in the Views
+         Material library (com.google.android.material:material),
+         which Atomic does not depend on — the Compose material3
+         library carries no XML theme. The app is dark by design
+         (charcoal window background), so no DayNight parent is
+         needed; Compose handles in-app theming. -->
+    <style name="Theme.Atomic" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/atomic_charcoal</item>
         <item name="android:navigationBarColor">@color/atomic_charcoal</item>
         <item name="android:statusBarColor">@color/atomic_charcoal</item>
