@@ -10,8 +10,8 @@ See LICENSE in the repository root for the full text.
 mGBA core
 ---------
 The Game Boy Advance emulation core is mGBA, Copyright (c) 2013-2026
-Jeffrey Pfau and contributors, licensed under the Mozilla Public
-License, version 2.0 (MPL-2.0).
+Jeffrey Pfau and contributors, licensed under the
+Mozilla Public License, version 2.0 (MPL-2.0).
 
   This Source Code Form is subject to the terms of the Mozilla Public
   License, v. 2.0. If a copy of the MPL was not distributed with this
@@ -28,16 +28,20 @@ The Kotlin standard library and AndroidX libraries are licensed under
 the Apache License, version 2.0.
 https://www.apache.org/licenses/LICENSE-2.0
 
-Reserved attributions — Phase 1 display chain (not yet shipped)
-----------------------------------------------------------------
-The display chain planned for Phase 1 reuses the following shader
-works. None of their code is in this build yet; the attributions are
-recorded here now so they are in place when the chain lands.
+Phase 1 display chain (shipped)
+---------------------------------
+The display chain (de-dither -> ScaleFX 3x + rAA -> JINC2-sharper ->
+RCAS) reuses the following shader works, adapted to GLES 3.00 (see
+scripts/adapt-shaders.py for the adaptation record). The de-dither
+pass and the MMPX-style 2x upscaler are Atomic's own code, written
+for this app (GPL-3.0, no third-party attribution).
 
   ScaleFX — MIT License, Copyright (c) 2016 Sp00kyFox.
   reverse-AA (rAA) — MIT License, Copyright (c) 2018 Sp00kyFox.
   JINC2-sharper — MIT License, Copyright (c) 2011-2016 Hyllian/Jararaca.
-  FidelityFX EASU + RCAS — MIT License, Copyright (c) 2020/2021 AMD.
+  FidelityFX RCAS — MIT License, Copyright (c) 2020/2021 AMD.
+    (Only the RCAS sharpening pass ships; the FSR EASU upscaler
+    does not — it is not part of the chain.)
 
 Each MIT licence reads, in full: "Permission is hereby granted, free
 of charge, to any person obtaining a copy of this software and

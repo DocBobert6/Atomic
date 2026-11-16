@@ -27,10 +27,20 @@ class ManifestTest {
             context.packageName,
             PackageManager.GET_PERMISSIONS,
         )
-        val requested = info.requestedPermissions
+        val requested = info.requestedPermissions.orEmpty()
+        // Android 13+ adds this one signature permission to a
+        // targetSdk 33+ app's manifest itself (it guards
+        // non-exported dynamic receivers). It is not a permission
+        // the app or any dependency requested, and it grants the
+        // app no capability — so it is the only one allowed here.
+        // Anything else (INTERNET, storage, ...) still fails.
+        val allowed =
+            setOf("${context.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
+        val unexpected = requested.filter { it !in allowed }
         assertTrue(
-            "Expected no permissions, found: ${requested?.joinToString()}",
-            requested == null || requested.isEmpty(),
+            "Expected no permissions beyond the platform-added " +
+                "dynamic-receiver one, found: ${unexpected.joinToString()}",
+            unexpected.isEmpty(),
         )
     }
 }
