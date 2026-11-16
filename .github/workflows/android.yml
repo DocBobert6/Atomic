@@ -187,9 +187,18 @@ jobs:
               print("ERROR: dexdump not found", file=sys.stderr)
               sys.exit(1)
           dexdump = tools[-1]
-          dex_files = glob.glob("app/build/intermediates/dex/debug/mergeDexDebug/**/*.dex", recursive=True)
+          dex_files = sorted(glob.glob(
+              "app/build/intermediates/dex/debug/**/*.dex", recursive=True))
           if not dex_files:
-              print("ERROR: no dex files found", file=sys.stderr)
+              # Diagnose instead of guessing: show what the dex
+              # intermediates actually contain, so the path can be
+              # fixed from evidence (the mergeDex layout moved
+              # between AGP versions).
+              print("ERROR: no dex files found under "
+                    "app/build/intermediates/dex/debug/", file=sys.stderr)
+              subprocess.run(
+                  ["find", "app/build/intermediates/dex", "-maxdepth", "4"],
+                  check=False)
               sys.exit(1)
           methods = []  # (registers, class, method)
           current_class = ""
