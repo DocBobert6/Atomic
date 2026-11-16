@@ -204,7 +204,14 @@ jobs:
           current_class = ""
           current_method = ""
           for dex in dex_files:
-              out = subprocess.run([dexdump, "-d", dex], capture_output=True, text=True, check=True).stdout
+              # Binary mode + errors="replace": dexdump -d prints raw
+              # string-table bytes that are not valid UTF-8, and
+              # text=True dies on them with UnicodeDecodeError
+              # (seen 2026-11-16, ~19 MB into the dump).
+              raw = subprocess.run(
+                  [dexdump, "-d", dex], capture_output=True,
+                  check=True).stdout
+              out = raw.decode("utf-8", errors="replace")
               for line in out.splitlines():
                   stripped = line.strip()
                   if stripped.startswith("#") and "(in L" in stripped:
