@@ -134,6 +134,17 @@ jobs:
           BRIDGE_SO="$GITHUB_WORKSPACE/build-bridge/libatomic-bridge.so"
           file "$BRIDGE_SO" | grep -q "ELF 64-bit LSB shared object, ARM aarch64"
           NM="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+          # TEMPORARY DIAGNOSTIC (2026-11-17): CI reports the JNI
+          # symbols missing although a local build of the same source
+          # (cmake 3.28 and 4.4.5) exports all 21. Show what this
+          # .so actually contains before the loop runs.
+          ls -la "$BRIDGE_SO"
+          echo "--- dynamic JNI symbols ---"
+          "$NM" -D "$BRIDGE_SO" | grep " T Java_app_atomic_Bridge_" || echo "(none in -D)"
+          echo "--- dynamic T-symbol count ---"
+          "$NM" -D "$BRIDGE_SO" | grep -c " T " || true
+          echo "--- all-symbol JNI count ---"
+          "$NM" "$BRIDGE_SO" | grep -c " T Java_app_atomic_Bridge_" || true
           # Every JNI entry point Bridge.kt declares, no drift.
           for sym in Java_app_atomic_Bridge_nativeInit Java_app_atomic_Bridge_nativeLoadGame \
             Java_app_atomic_Bridge_nativeGetAvInfo Java_app_atomic_Bridge_nativeRunFrame \
