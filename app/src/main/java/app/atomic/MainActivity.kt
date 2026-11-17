@@ -46,6 +46,7 @@ sealed interface AtomicScreen {
     data object Settings : AtomicScreen
     data object Licences : AtomicScreen
     data object Developer : AtomicScreen
+    data object Trace : AtomicScreen
 }
 
 class MainActivity : ComponentActivity() {
@@ -65,6 +66,15 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // Deliberately no native loading here. Bridge.ensureLoaded()
         // runs only when a game starts (PlayerSession).
+        // The import trace starts first: every step below is a line
+        // in it, and a BOOT line here also records each activity
+        // recreation (e.g. while the picker is open).
+        ImportTrace.init(filesDir)
+        ImportTrace.add(
+            "BOOT",
+            "onCreate savedInstanceState=" +
+                if (savedInstanceState == null) "null (fresh)" else "present (recreated)",
+        )
         store = AtomicStore(filesDir)
         repository = LibraryRepository(store)
         // Registered in onCreate, in a fixed order, so the keys are
@@ -76,6 +86,10 @@ class MainActivity : ComponentActivity() {
         pickFolderLauncher = registerForActivityResult(
             ActivityResultContracts.OpenDocumentTree(),
         ) { uri -> onFolderPicked(uri) }
+        ImportTrace.add(
+            "BOOT",
+            "launchers registered: pickGame=OpenDocument pickFolder=OpenDocumentTree",
+        )
         setContent {
             AtomicTheme {
                 AtomicApp(
@@ -83,65 +97,110 @@ class MainActivity : ComponentActivity() {
                     repository = repository,
                     importMessage = importMessage.value,
                     libraryRefreshTick = libraryRefreshTick.intValue,
-                    onAddGame = { pickGameLauncher.launch(arrayOf("*/*")) },
-                    onAddFolder = { pickFolderLauncher.launch(null) },
+                    onAddGame = {
+                        ImportTrace.add("TAP", "Add game tapped -> launch OpenDocument(*/*)")
+                        pickGameLauncher.launch(arrayOf("*/*"))
+                    },
+                    onAddFolder = {
+                        ImportTrace.add("TAP", "Add folder tapped -> launch OpenDocumentTree()")
+                        pickFolderLauncher.launch(null)
+                    },
                 )
             }
         }
     }
 
     /** Single-file pick: .gba directly, or a .zip holding a .gba.
-     *  A null uri (picker dismissed) is reported, never swallowed. */
+     *  A null uri (picker dismissed) is reported, never swallowed.
+     *  The whole callback is traced and never throws: an unexpected
+     *  exception is a trace line + a message, not a silent death. */
     private fun onGamePicked(uri: Uri?) {
-        if (uri == null) {
-            importMessage.value = getString(R.string.import_cancelled)
-            return
-        }
-        val name = resolvePickedName(uri)
-        val result = repository.importStream(name) {
-            runCatching { contentResolver.openInputStream(uri) }.getOrNull()
-        }
-        when (result) {
-            is ImportResult.Added -> {
-                importMessage.value = getString(R.string.import_added, result.entry.title)
-                libraryRefreshTick.intValue++
+        try {
+            ImportTrace.add(
+                "PICK",
+                "Add game result: ${uri?.toString() ?: "NULL (dismissed or no data)"}",
+            )
+            if (uri == null) {
+                importMessage.value = getString(R.string.import_cancelled)
+                return
             }
-            is ImportResult.Rejected ->
-                importMessage.value = getString(result.reason.messageRes())
+            val name = resolvePickedName(uri)
+            val result = repository.importStream(name) {
+                runCatching { contentResolver.openInputStream(uri) }.getOrNull()
+            }
+            when (result) {
+                is ImportResult.Added -> {
+                    importMessage.value = getString(R.string.import_added, result.entry.title)
+                    libraryRefreshTick.intValue++
+                    ImportTrace.add(
+                        "PICK",
+                        "Add game done: Added '${result.entry.title}', " +
+                            "refresh tick=${libraryRefreshTick.intValue}",
+                    )
+                }
+                is ImportResult.Rejected -> {
+                    importMessage.value = getString(result.reason.messageRes())
+                    ImportTrace.add("PICK", "Add game done: Rejected ${result.reason}")
+                }
+            }
+        } catch (e: Exception) {
+            ImportTrace.add("ERROR", "onGamePicked threw ${e::class.simpleName}: ${e.message}")
+            importMessage.value = getString(R.string.import_unexpected)
         }
     }
 
     /** Folder pick: every .gba/.zip under the tree, reported with a
-     *  count — never a silent zero. */
+     *  count — never a silent zero. Traced and never throws, as
+     *  above. */
     private fun onFolderPicked(uri: Uri?) {
-        if (uri == null) {
-            importMessage.value = getString(R.string.import_cancelled)
-            return
-        }
-        // Best effort: keep the grant so the tree stays readable.
-        // The import reads the tree right now regardless.
-        runCatching {
-            contentResolver.takePersistableUriPermission(
-                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION,
+        try {
+            ImportTrace.add(
+                "PICK",
+                "Add folder result: ${uri?.toString() ?: "NULL (dismissed or no data)"}",
             )
-        }
-        val result = repository.importFolder(this, uri)
-        importMessage.value = when (result.summary()) {
-            FolderSummary.ADDED_ALL ->
-                getString(R.string.import_folder_added, result.added)
-            FolderSummary.ADDED_SOME ->
-                getString(
-                    R.string.import_folder_partial,
-                    result.added, result.examined,
+            if (uri == null) {
+                importMessage.value = getString(R.string.import_cancelled)
+                return
+            }
+            // Best effort: keep the grant so the tree stays readable.
+            // The import reads the tree right now regardless.
+            val persisted = runCatching {
+                contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION,
                 )
-            FolderSummary.NONE_FOUND ->
-                getString(R.string.import_folder_none)
-            FolderSummary.NONE_ADDED ->
-                getString(R.string.import_folder_all_rejected, result.examined)
-            FolderSummary.UNREADABLE ->
-                getString(R.string.import_folder_unreadable)
+                true
+            }.getOrDefault(false)
+            ImportTrace.add(
+                "PICK",
+                "persistable permission: " +
+                    if (persisted) "granted" else "NOT granted (import reads now regardless)",
+            )
+            val result = repository.importFolder(this, uri)
+            importMessage.value = when (result.summary()) {
+                FolderSummary.ADDED_ALL ->
+                    getString(R.string.import_folder_added, result.added)
+                FolderSummary.ADDED_SOME ->
+                    getString(
+                        R.string.import_folder_partial,
+                        result.added, result.examined,
+                    )
+                FolderSummary.NONE_FOUND ->
+                    getString(R.string.import_folder_none)
+                FolderSummary.NONE_ADDED ->
+                    getString(R.string.import_folder_all_rejected, result.examined)
+                FolderSummary.UNREADABLE ->
+                    getString(R.string.import_folder_unreadable)
+            }
+            ImportTrace.add(
+                "PICK",
+                "Add folder done: added=${result.added} examined=${result.examined} " +
+                    "unreadable=${result.unreadable}",
+            )
+            if (result.added > 0) libraryRefreshTick.intValue++
+        } catch (e: Exception) {
+            ImportTrace.add("ERROR", "onFolderPicked threw ${e::class.simpleName}: ${e.message}")
+            importMessage.value = getString(R.string.import_unexpected)
         }
-        if (result.added > 0) libraryRefreshTick.intValue++
     }
 
     /** Display name for a picked document. DocumentFile name lookup
@@ -151,11 +210,21 @@ class MainActivity : ComponentActivity() {
         val docName = runCatching {
             DocumentFile.fromSingleUri(this, uri)?.name
         }.getOrNull()
-        if (!docName.isNullOrBlank()) return docName
+        if (!docName.isNullOrBlank()) {
+            ImportTrace.add("NAME", "resolved '$docName' via DocumentFile")
+            return docName
+        }
         val segment = uri.lastPathSegment
             ?.substringAfterLast('/')
             ?.substringAfterLast(':')
-        if (!segment.isNullOrBlank()) return segment
+        if (!segment.isNullOrBlank()) {
+            ImportTrace.add(
+                "NAME",
+                "resolved '$segment' via URI last segment (DocumentFile gave nothing)",
+            )
+            return segment
+        }
+        ImportTrace.add("NAME", "no name found — fallback 'game.gba'")
         return "game.gba"
     }
 }
@@ -201,6 +270,7 @@ private fun AtomicApp(
             store = store,
             onOpenLicences = { push(AtomicScreen.Licences) },
             onOpenDev = { push(AtomicScreen.Developer) },
+            onOpenTrace = { push(AtomicScreen.Trace) },
             onBack = { pop() },
             modifier = Modifier.fillMaxSize(),
         )
@@ -209,6 +279,11 @@ private fun AtomicApp(
             modifier = Modifier.fillMaxSize(),
         )
         AtomicScreen.Developer -> DevScreen(
+            onBack = { pop() },
+            onOpenTrace = { push(AtomicScreen.Trace) },
+            modifier = Modifier.fillMaxSize(),
+        )
+        AtomicScreen.Trace -> TraceScreen(
             onBack = { pop() },
             modifier = Modifier.fillMaxSize(),
         )

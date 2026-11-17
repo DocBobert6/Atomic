@@ -94,6 +94,7 @@ fun SettingsScreen(
     store: AtomicStore,
     onOpenLicences: () -> Unit,
     onOpenDev: () -> Unit,
+    onOpenTrace: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -178,6 +179,16 @@ fun SettingsScreen(
                 Text("Open", color = AtomicColors.indigo)
             }
         }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Import trace", color = AtomicColors.onBackground, fontSize = 15.sp)
+            TextButton(onClick = onOpenTrace) {
+                Text("Open", color = AtomicColors.indigo)
+            }
+        }
 
         SectionTitle("About")
         Text("Atomic — a standalone Game Boy Advance emulator.", color = AtomicColors.onBackground, fontSize = 15.sp)
@@ -235,7 +246,7 @@ fun LicencesScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
  * The 60 fps gate is avg ≥ 59.5 fps, p95 ≤ 18.0 ms, drops ≤ 1%.
  */
 @Composable
-fun DevScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
+fun DevScreen(onBack: () -> Unit, onOpenTrace: () -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val settings = remember { SettingsStore(context.applicationContext) }
     var live by remember { mutableStateOf<FrameSummary?>(null) }
@@ -339,6 +350,22 @@ fun DevScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
         notice?.let { text ->
             Spacer(Modifier.height(8.dp))
             Text(text, color = AtomicColors.muted, fontSize = 14.sp)
+        }
+
+        Spacer(Modifier.height(16.dp))
+        Text("Import trace", color = AtomicColors.indigo, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        Text(
+            "Every step of Add game / Add folder, timestamped — for " +
+                "screenshotting after a failed import.",
+            color = AtomicColors.muted,
+            fontSize = 14.sp,
+        )
+        Spacer(Modifier.height(8.dp))
+        Button(
+            onClick = onOpenTrace,
+            colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.surfaceHigh),
+        ) {
+            Text("Open import trace", color = Color.White)
         }
 
         Spacer(Modifier.height(16.dp))

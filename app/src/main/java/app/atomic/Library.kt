@@ -213,28 +213,51 @@ class LibraryRepository(private val store: AtomicStore) {
 
     /** Imports one file from an input stream. Returns the entry, or a
      *  Rejected with the specific reason. A re-import replaces the
-     *  stored copy. Never throws. */
+     *  stored copy. Never throws. Every step is a trace line. */
     fun importStream(fileName: String, openStream: () -> InputStream?): ImportResult {
+        ImportTrace.add(
+            "IMPORT",
+            "importStream start: name='$fileName' " +
+                "zip=${fileName.endsWith(".zip", ignoreCase = true)}",
+        )
         store.ensureDirs()
         val bytes = when (val read = readRomBytes(fileName, openStream)) {
             is RomBytes.Ok -> read.bytes
-            RomBytes.StreamUnavailable ->
+            RomBytes.StreamUnavailable -> {
+                ImportTrace.add("IMPORT", "result: Rejected STREAM_UNAVAILABLE")
                 return ImportResult.Rejected(ImportFailure.STREAM_UNAVAILABLE)
-            RomBytes.EmptyZip ->
+            }
+            RomBytes.EmptyZip -> {
+                ImportTrace.add("IMPORT", "result: Rejected EMPTY_ZIP (zip has no .gba entry)")
                 return ImportResult.Rejected(ImportFailure.EMPTY_ZIP)
+            }
         }
+        ImportTrace.add("IMPORT", "bytes read: ${bytes.size}")
         if (bytes.size < RomHeader.HEADER_SIZE) {
+            ImportTrace.add(
+                "IMPORT",
+                "result: Rejected TOO_SMALL (${bytes.size} < ${RomHeader.HEADER_SIZE})",
+            )
             return ImportResult.Rejected(ImportFailure.TOO_SMALL)
         }
         val header = bytes.copyOf(RomHeader.HEADER_SIZE)
         val title = RomHeader.parseTitle(header)
-            ?: return ImportResult.Rejected(ImportFailure.BAD_HEADER)
+        ImportTrace.add(
+            "IMPORT",
+            "header: ${if (title != null) "VALID title='$title'" else "INVALID"}",
+        )
+        if (title == null) {
+            ImportTrace.add("IMPORT", "result: Rejected BAD_HEADER")
+            return ImportResult.Rejected(ImportFailure.BAD_HEADER)
+        }
         val safeName = fileName.substringAfterLast('/').substringAfterLast('\\')
             .takeIf { it.endsWith(".gba", ignoreCase = true) }
             ?: "$title.gba"
         val target = File(store.gamesDir, safeName)
         return try {
             target.writeBytes(bytes)
+            ImportTrace.add("IMPORT", "write: OK -> ${target.name} (${bytes.size} bytes)")
+            ImportTrace.add("IMPORT", "result: Added '$title'")
             ImportResult.Added(
                 GameEntry(
                     sha = store.sha256(target),
@@ -244,6 +267,8 @@ class LibraryRepository(private val store: AtomicStore) {
                 ),
             )
         } catch (e: Exception) {
+            ImportTrace.add("IMPORT", "write: FAILED ${e::class.simpleName}: ${e.message}")
+            ImportTrace.add("IMPORT", "result: Rejected WRITE_ERROR")
             ImportResult.Rejected(ImportFailure.WRITE_ERROR)
         }
     }
@@ -253,11 +278,20 @@ class LibraryRepository(private val store: AtomicStore) {
      *  non-GBA files are skipped, and a tree that cannot be listed
      *  reports unreadable instead of a silent zero. Never throws. */
     fun importFolder(context: Context, treeUri: Uri): FolderImportResult {
+        ImportTrace.add("FOLDER", "importFolder start: uri=$treeUri")
         val root = try {
             DocumentFile.fromTreeUri(context, treeUri)
         } catch (e: Exception) {
+            ImportTrace.add(
+                "FOLDER",
+                "tree root: fromTreeUri threw ${e::class.simpleName}: ${e.message}",
+            )
             null
-        } ?: return FolderImportResult(added = 0, examined = 0, unreadable = true)
+        } ?: run {
+            ImportTrace.add("FOLDER", "tree root: NULL (unreadable)")
+            return FolderImportResult(added = 0, examined = 0, unreadable = true)
+        }
+        ImportTrace.add("FOLDER", "tree root: '${root.name ?: "?"}' OK")
         var added = 0
         var examined = 0
         var unreadable = false
@@ -265,9 +299,14 @@ class LibraryRepository(private val store: AtomicStore) {
             val children = try {
                 dir.listFiles()
             } catch (e: Exception) {
+                ImportTrace.add(
+                    "FOLDER",
+                    "listFiles threw in '${dir.name}': ${e::class.simpleName}: ${e.message}",
+                )
                 unreadable = true
                 return
             }
+            ImportTrace.add("FOLDER", "dir '${dir.name ?: "?"}': ${children.size} children")
             for (child in children) {
                 try {
                     if (child.isDirectory) {
@@ -283,9 +322,19 @@ class LibraryRepository(private val store: AtomicStore) {
                                 context.contentResolver.openInputStream(child.uri)
                             }.getOrNull()
                         }
+                        ImportTrace.add(
+                            "FOLDER",
+                            "file '$name' -> " +
+                                if (result is ImportResult.Added) "Added '${result.entry.title}'"
+                                else "Rejected ${(result as ImportResult.Rejected).reason}",
+                        )
                         if (result is ImportResult.Added) added++
                     }
                 } catch (e: Exception) {
+                    ImportTrace.add(
+                        "FOLDER",
+                        "file '${child.name}' threw ${e::class.simpleName}: ${e.message}",
+                    )
                     unreadable = true
                 }
             }
@@ -293,9 +342,16 @@ class LibraryRepository(private val store: AtomicStore) {
         try {
             recurse(root)
         } catch (e: Exception) {
+            ImportTrace.add("FOLDER", "recurse threw ${e::class.simpleName}: ${e.message}")
             unreadable = true
         }
-        return FolderImportResult(added, examined, unreadable)
+        val result = FolderImportResult(added, examined, unreadable)
+        ImportTrace.add(
+            "FOLDER",
+            "importFolder done: added=${result.added} examined=${result.examined} " +
+                "unreadable=${result.unreadable}",
+        )
+        return result
     }
 
     /** Removes a game: its copy, its saves, its states, its preset. */
@@ -343,8 +399,16 @@ class LibraryRepository(private val store: AtomicStore) {
         val stream = try {
             openStream()
         } catch (e: Exception) {
+            ImportTrace.add(
+                "IMPORT",
+                "stream: openInputStream threw ${e::class.simpleName}: ${e.message}",
+            )
             null
-        } ?: return RomBytes.StreamUnavailable
+        } ?: run {
+            ImportTrace.add("IMPORT", "stream: NULL (could not open)")
+            return RomBytes.StreamUnavailable
+        }
+        ImportTrace.add("IMPORT", "stream: opened OK")
         return try {
             stream.use { input ->
                 if (fileName.endsWith(".zip", ignoreCase = true)) {
@@ -353,7 +417,14 @@ class LibraryRepository(private val store: AtomicStore) {
                         while (entry != null) {
                             if (!entry.isDirectory &&
                                 entry.name.endsWith(".gba", ignoreCase = true)
-                            ) return RomBytes.Ok(zip.readBytes())
+                            ) {
+                                val bytes = zip.readBytes()
+                                ImportTrace.add(
+                                    "IMPORT",
+                                    "zip: using entry '${entry.name}' (${bytes.size} bytes)",
+                                )
+                                return RomBytes.Ok(bytes)
+                            }
                             entry = zip.nextEntry
                         }
                         RomBytes.EmptyZip
@@ -363,6 +434,7 @@ class LibraryRepository(private val store: AtomicStore) {
                 }
             }
         } catch (e: Exception) {
+            ImportTrace.add("IMPORT", "stream: read threw ${e::class.simpleName}: ${e.message}")
             RomBytes.StreamUnavailable
         }
     }
@@ -416,6 +488,7 @@ fun LibraryScreen(
 
     fun refresh() {
         games = repository.listGames()
+        ImportTrace.add("LIB", "refresh: ${games.size} game(s) in library")
     }
 
     LaunchedEffect(refreshTick) { refresh() }

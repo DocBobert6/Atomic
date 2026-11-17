@@ -18,6 +18,7 @@
     <string name="import_bad_header">That file is not a Game Boy Advance game — its header didn’t check out.</string>
     <string name="import_empty_zip">That zip contains no .gba file.</string>
     <string name="import_write_error">Could not save that game — storage may be full.</string>
+    <string name="import_unexpected">Something went wrong while importing — open Settings → Developer → Import trace and screenshot it.</string>
     <string name="import_folder_added">Added %1$d game(s) from that folder.</string>
     <string name="import_folder_partial">Added %1$d of %2$d files — the rest weren’t GBA games.</string>
     <string name="import_folder_none">No .gba or .zip files found in that folder.</string>
