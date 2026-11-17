@@ -123,6 +123,109 @@ object RomHeader {
             .trim { it == '\u0000' || it == ' ' }
         return text.ifEmpty { null }
     }
+
+    /** Which header check failed, and the bytes involved — so a
+     *  BAD_HEADER rejection can be diagnosed from the trace instead
+     *  of guessed at. `diagnose` needs a full 192-byte header;
+     *  importStream guarantees that (TOO_SMALL is rejected first). */
+    data class HeaderDiagnosis(
+        val logoMismatchIndex: Int?,
+        val logoExpected: Byte?,
+        val logoActual: Byte?,
+        val fixedByteActual: Byte,
+        val checksumStored: Byte,
+        val checksumComputed: Byte,
+    ) {
+        val logoOk: Boolean get() = logoMismatchIndex == null
+        val fixedByteOk: Boolean get() = fixedByteActual == FIXED_BYTE_VALUE
+        val checksumOk: Boolean get() = checksumStored == checksumComputed
+    }
+
+    /** Per-check verdicts for a full header. The first logo mismatch
+     *  only — one wrong byte is enough to name the check. */
+    fun diagnose(header: ByteArray): HeaderDiagnosis {
+        var mismatch: Int? = null
+        for (i in NINTENDO_LOGO_PREFIX.indices) {
+            if (header[0x04 + i] != NINTENDO_LOGO_PREFIX[i]) {
+                mismatch = i
+                break
+            }
+        }
+        return HeaderDiagnosis(
+            logoMismatchIndex = mismatch,
+            logoExpected = mismatch?.let { NINTENDO_LOGO_PREFIX[it] },
+            logoActual = mismatch?.let { header[0x04 + it] },
+            fixedByteActual = header[FIXED_BYTE_OFFSET],
+            checksumStored = header[CHECKSUM_OFFSET],
+            checksumComputed = headerChecksum(header),
+        )
+    }
+
+    /** Title bytes 0xA0-0xAB rendered as ASCII, non-printables as
+     *  '.', so a screenshot shows whether the title reads (the bytes
+     *  ARE the header) or is garbage (the bytes are shifted, or are
+     *  not a ROM header at all). */
+    fun titleAscii(header: ByteArray): String {
+        val raw = header.copyOfRange(TITLE_OFFSET, TITLE_OFFSET + TITLE_LENGTH)
+        return raw.map { b ->
+            val c = b.toInt() and 0xFF
+            if (c in 0x20..0x7E) c.toChar() else '.'
+        }.joinToString("")
+    }
+
+    /** The header as hex, 16 bytes per line: "hex 0000: ce ed ...".
+     *  One line per trace line, so the whole 192-byte header fits in
+     *  the trace. */
+    fun hexDumpLines(header: ByteArray): List<String> {
+        val lines = ArrayList<String>()
+        var offset = 0
+        while (offset < header.size) {
+            val count = minOf(16, header.size - offset)
+            val hex = (0 until count).joinToString(" ") { i ->
+                "%02x".format(header[offset + i].toInt() and 0xFF)
+            }
+            lines.add("hex %04x: %s".format(offset, hex))
+            offset += count
+        }
+        return lines
+    }
+
+    /** Full BAD_HEADER diagnostic block for the trace: which check
+     *  failed (with the bytes), the title as ASCII, then the 192-byte
+     *  hex dump. One list entry per trace line. */
+    fun diagnoseLines(header: ByteArray): List<String> {
+        val d = diagnose(header)
+        val lines = ArrayList<String>()
+        if (d.logoOk) {
+            lines.add("header: logo OK (48-byte prefix matches)")
+        } else {
+            val index = d.logoMismatchIndex!!
+            lines.add(
+                "header: logo MISMATCH at logo[$index] (file 0x" +
+                    "%02X".format(0x04 + index) + "): expected 0x" +
+                    "%02X".format(d.logoExpected!!.toInt() and 0xFF) +
+                    " actual 0x" +
+                    "%02X".format(d.logoActual!!.toInt() and 0xFF),
+            )
+        }
+        val fixedVerdict = if (d.fixedByteOk) "OK" else "FAIL"
+        lines.add(
+            "header: fixed byte at 0xB2: 0x" +
+                "%02X".format(d.fixedByteActual.toInt() and 0xFF) +
+                " (expected 0x96) $fixedVerdict",
+        )
+        val checksumVerdict = if (d.checksumOk) "OK" else "FAIL"
+        lines.add(
+            "header: checksum stored 0x" +
+                "%02X".format(d.checksumStored.toInt() and 0xFF) +
+                " computed 0x" +
+                "%02X".format(d.checksumComputed.toInt() and 0xFF) +
+                " $checksumVerdict",
+        )
+        lines.add("header: title 0xA0-0xAB as ASCII: '${titleAscii(header)}'")
+        lines.addAll(hexDumpLines(header))
+        return lines
+    }
 }
 
 data class GameEntry(
@@ -247,6 +350,7 @@ class LibraryRepository(private val store: AtomicStore) {
             "header: ${if (title != null) "VALID title='$title'" else "INVALID"}",
         )
         if (title == null) {
+            RomHeader.diagnoseLines(header).forEach { ImportTrace.add("IMPORT", it) }
             ImportTrace.add("IMPORT", "result: Rejected BAD_HEADER")
             return ImportResult.Rejected(ImportFailure.BAD_HEADER)
         }

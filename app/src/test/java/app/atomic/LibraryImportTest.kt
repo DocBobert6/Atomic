@@ -120,6 +120,118 @@ class LibraryImportTest {
         assertTrue(!RomHeader.isValid(ByteArray(RomHeader.HEADER_SIZE)))
     }
 
+    // -- BAD_HEADER diagnosis ------------------------------------------
+
+    @Test
+    fun `diagnose on a valid header reports every check OK`() {
+        val d = RomHeader.diagnose(validHeader())
+        assertTrue(d.logoOk)
+        assertNull(d.logoMismatchIndex)
+        assertTrue(d.fixedByteOk)
+        assertTrue(d.checksumOk)
+    }
+
+    @Test
+    fun `diagnose names the first logo mismatch with expected and actual bytes`() {
+        val header = validHeader()
+        header[0x04 + 5] = (header[0x04 + 5].toInt() xor 0xFF).toByte()
+        val d = RomHeader.diagnose(header)
+        assertEquals(5, d.logoMismatchIndex)
+        assertEquals(RomHeader.NINTENDO_LOGO_PREFIX[5], d.logoExpected)
+        assertEquals(header[0x04 + 5], d.logoActual)
+        assertTrue(d.fixedByteOk)
+        assertTrue(d.checksumOk)
+    }
+
+    @Test
+    fun `diagnose reports the actual fixed byte when it is wrong`() {
+        val header = validHeader().also { it[RomHeader.FIXED_BYTE_OFFSET] = 0x00 }
+        val d = RomHeader.diagnose(header)
+        assertTrue(d.logoOk)
+        assertTrue(!d.fixedByteOk)
+        assertEquals(0x00.toByte(), d.fixedByteActual)
+    }
+
+    @Test
+    fun `diagnose reports stored vs computed checksum when it is wrong`() {
+        val header = validHeader()
+        val stored = header[RomHeader.CHECKSUM_OFFSET]
+        header[RomHeader.CHECKSUM_OFFSET] = (stored.toInt() xor 0x01).toByte()
+        val d = RomHeader.diagnose(header)
+        assertTrue(d.logoOk)
+        assertTrue(d.fixedByteOk)
+        assertTrue(!d.checksumOk)
+        assertEquals(header[RomHeader.CHECKSUM_OFFSET], d.checksumStored)
+        // The checksum covers 0xA0..0xBC, not the stored byte itself,
+        // so corrupting the stored byte leaves the computed value
+        // unchanged — it must still equal the original stored value.
+        assertEquals(stored, d.checksumComputed)
+    }
+
+    @Test
+    fun `hexDumpLines dumps 192 bytes as 12 lines of 16`() {
+        val lines = RomHeader.hexDumpLines(validHeader())
+        assertEquals(12, lines.size)
+        assertTrue(lines[0].startsWith("hex 0000: "))
+        assertTrue(lines[11].startsWith("hex 00b0: "))
+        // First two bytes are the entry-point branch (2E 00).
+        assertTrue(lines[0].contains("2e 00"))
+        // Every line carries exactly 16 hex pairs.
+        for (line in lines) {
+            assertEquals(16, line.substringAfter(": ").split(" ").size)
+        }
+    }
+
+    @Test
+    fun `titleAscii shows the title and dots for non-printables`() {
+        assertEquals("GOLDEN SUN..", RomHeader.titleAscii(validHeader()))
+        val garbage = validHeader()
+        for (i in RomHeader.TITLE_OFFSET until RomHeader.TITLE_OFFSET + RomHeader.TITLE_LENGTH) {
+            garbage[i] = 0xFF.toByte()
+        }
+        assertEquals("............", RomHeader.titleAscii(garbage))
+    }
+
+    @Test
+    fun `diagnoseLines block names the failure and dumps the header`() {
+        val header = validHeader().also { it[0x04 + 2] = 0x00 }
+        val lines = RomHeader.diagnoseLines(header)
+        // 4 detail lines + 12 hex lines.
+        assertEquals(16, lines.size)
+        assertTrue(lines[0].contains("logo MISMATCH at logo[2]"))
+        assertTrue(lines[0].contains("expected 0x66"))
+        assertTrue(lines[0].contains("actual 0x00"))
+        assertTrue(lines[1].contains("fixed byte"))
+        assertTrue(lines[1].contains("OK"))
+        assertTrue(lines[2].contains("checksum"))
+        assertTrue(lines[2].contains("OK"))
+        assertTrue(lines[3].contains("GOLDEN SUN"))
+        assertTrue(lines[4].startsWith("hex 0000: "))
+        assertTrue(lines[15].startsWith("hex 00b0: "))
+    }
+
+    @Test
+    fun `diagnoseLines on a valid header reports all checks OK`() {
+        val lines = RomHeader.diagnoseLines(validHeader())
+        assertEquals(16, lines.size)
+        assertTrue(lines[0].contains("logo OK"))
+        assertTrue(lines[1].contains("OK"))
+        assertTrue(lines[2].contains("OK"))
+    }
+
+    @Test
+    fun `importStream on a bad header writes the diagnosis to the trace`() {
+        ImportTrace.clear()
+        val header = validHeader().also { it[0x04 + 7] = 0x00 }
+        val rom = header + ByteArray(1024)
+        val result = repository.importStream("bad.gba") { ByteArrayInputStream(rom) }
+        assertEquals(ImportResult.Rejected(ImportFailure.BAD_HEADER), result)
+        val text = ImportTrace.text()
+        assertTrue(text.contains("logo MISMATCH at logo[7]"))
+        assertTrue(text.contains("hex 0000: "))
+        assertTrue(text.contains("GOLDEN SUN"))
+    }
+
     // -- Single-file import ----------------------------------------------
 
     @Test
