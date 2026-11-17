@@ -442,8 +442,7 @@ fun DevScreen(onBack: () -> Unit, onOpenTrace: () -> Unit, modifier: Modifier = 
             Spacer(Modifier.height(8.dp))
             Button(
                 onClick = {
-                    val file = Benchmark.exportResult(context.filesDir, chain)
-                    notice = if (file != null) "Saved to benchmarks/${file.name}" else "Export failed"
+                    notice = exportBenchmark(context, chain).noticeText()
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.surfaceHigh),
             ) {

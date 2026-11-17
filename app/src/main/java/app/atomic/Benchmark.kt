@@ -36,7 +36,9 @@ import java.util.Locale
 // finishes or the UI polls (twice a second).
 //
 // No permissions, no dependencies, no network, no analytics. The
-// export is a plain file under the app's own files directory.
+// export goes to the shared Downloads folder (Downloads/benchmarks)
+// on Android 10+, with the app's own files directory as the fallback
+// on older Android (see BenchmarkExport.kt).
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /** A finished fixed-duration capture. Nulls mean "no frames yet". */
@@ -256,18 +258,42 @@ object Benchmark {
         capturePresented = null
     }
 
+    /** Downloads subfolder for benchmark exports. */
+    const val EXPORT_DOWNLOADS_SUBFOLDER = "benchmarks"
+
+    /** MediaStore RELATIVE_PATH for benchmark exports. */
+    const val EXPORT_RELATIVE_PATH = "Download/benchmarks"
+
+    /** MIME type for benchmark export JSON. */
+    const val EXPORT_MIME_TYPE = "application/json"
+
+    /** The export filename: atomic-benchmark-<yyyyMMdd-HHmmss>.json. */
+    fun exportFileName(): String {
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        return "atomic-benchmark-$stamp.json"
+    }
+
+    /**
+     * The last capture as JSON, or null if there is no result.
+     * The shape is fixed — see [buildExportJson].
+     */
+    fun exportJson(chain: String): String? {
+        val result = lastResultField ?: return null
+        return buildExportJson(result, chain)
+    }
+
     /**
      * Writes the last capture as JSON under filesDir/benchmarks/.
      * Returns the file, or null if there is no result or the write
      * failed. The file is small (~10 KB for 600 frames) and is meant
-     * to be shared as-is.
+     * to be shared as-is. This is the fallback for Android versions
+     * without a shared Downloads store; on Android 10+ the export
+     * goes to Downloads/benchmarks instead (see BenchmarkExport.kt).
      */
     fun exportResult(filesDir: File, chain: String): File? {
-        val result = lastResultField ?: return null
-        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-        val dir = File(filesDir, "benchmarks").apply { mkdirs() }
-        val file = File(dir, "atomic-benchmark-$stamp.json")
-        val json = buildExportJson(result, chain)
+        val json = exportJson(chain) ?: return null
+        val dir = File(filesDir, EXPORT_DOWNLOADS_SUBFOLDER).apply { mkdirs() }
+        val file = File(dir, exportFileName())
         return runCatching {
             file.writeText(json)
             file
@@ -315,4 +341,26 @@ object Benchmark {
         out.append("}\n")
         return out.toString()
     }
+}
+
+/**
+ * Where a benchmark export actually landed. The notice shown after
+ * an export always names the true location — see [ExportOutcome.noticeText].
+ */
+sealed interface ExportOutcome {
+    /** In the shared Downloads folder, under Download/benchmarks. */
+    data class Downloads(val name: String) : ExportOutcome
+
+    /** In the app's private filesDir/benchmarks/ (older Android, or Downloads failed). */
+    data class Private(val name: String) : ExportOutcome
+
+    /** No result to export, or every write failed. */
+    object Failed : ExportOutcome
+}
+
+/** The notice shown after an export — always the true location, never a guess. */
+fun ExportOutcome.noticeText(): String = when (this) {
+    is ExportOutcome.Downloads -> "Saved to Downloads/benchmarks/$name"
+    is ExportOutcome.Private -> "Saved to app storage/benchmarks/$name"
+    ExportOutcome.Failed -> "Export failed"
 }
