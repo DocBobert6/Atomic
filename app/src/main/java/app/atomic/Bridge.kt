@@ -57,6 +57,19 @@ object Bridge {
         layer4: java.nio.ByteBuffer,
         meta: java.nio.ByteBuffer,
     ): Boolean
+    // Tile dedup (Phase 2.2). nativeGetTiles fills one direct
+    // ByteBuffer with the 4 BG tile-key grids (81920 bytes: 4 layers
+    // x 160 rows x 32 cols of u32 keys) plus one direct ByteBuffer
+    // with the invalidation state (32 palette generations + 3072
+    // VRAM-slot generations + epoch + flags, 12424 bytes). Returns
+    // false when tiles are unavailable (the caller falls back to the
+    // full-screen MMPX pass for the frame). Call after
+    // nativeGetLayers, on the emulation thread, when dedup is on.
+    external fun nativeTilesAvailable(): Boolean
+    external fun nativeGetTiles(
+        grid: java.nio.ByteBuffer,
+        versions: java.nio.ByteBuffer,
+    ): Boolean
     external fun nativeReadAudio(samples: ShortArray, maxFrames: Int): Int
     external fun nativeSetAudioDiscard(discard: Boolean)
     external fun nativeSetInput(mask: Int)

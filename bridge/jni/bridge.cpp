@@ -25,6 +25,14 @@
 // until the renderer exists). When layers are unavailable the bridge
 // reports false and the app falls back to the composited frame.
 //
+// Tile dedup (Phase 2.2): the same header also exports the tile-key
+// grids (4 BG layers x 160 rows x 32 cols of u32 keys) + the
+// invalidation state (palette generations, VRAM-slot generations,
+// epoch, flags). nativeTilesAvailable / nativeGetTiles expose it,
+// copying both straight into the caller's direct ByteBuffers with no
+// conversion. When tiles are unavailable the bridge reports false and
+// the app falls back to the full-screen MMPX pass for the frame.
+//
 // Rules this file lives by:
 //   * Every libretro call runs under g_coreMutex, so UI-thread calls
 //     (save states, battery saves, options) can never race the
@@ -113,6 +121,15 @@ constexpr int kLayerCount = ATOMIC_LAYERS_COUNT;
 constexpr int kMetaStructSize = 144;  // AtomicScanlineMeta, bytes
 uint16_t g_layerColors[kLayerCount][kFramePixels];
 uint8_t g_layerFlags[kLayerCount][kFramePixels];
+
+// Tile dedup (Phase 2.2): the core's tile-key grids (4 BG layers x
+// 160 rows x 32 cols of u32 keys, 81920 bytes) plus the invalidation
+// state (32 palette generations + 3072 VRAM-slot generations + epoch
+// + flags, 12424 bytes). nativeGetTiles copies both straight into
+// the caller's direct ByteBuffers — no conversion, no temp buffers.
+constexpr int kTileGridBytes = 81920;
+constexpr int kTileVersionsBytes =
+    (ATOMIC_TILES_PALETTE_GENS + ATOMIC_TILES_VRAM_SLOTS) * 4 + 4 + 4;
 
 // Audio ring: 65536 stereo frames (~1 s at the core's 65536 Hz).
 // Written by the core's audio callback (emu thread), drained by
@@ -1068,6 +1085,70 @@ Java_app_atomic_Bridge_nativeGetLayers(JNIEnv* env, jobject /* thiz */,
             out[p * 4 + 2] = static_cast<uint8_t>(argb & 0xFF);
             out[p * 4 + 3] = g_layerFlags[i][p];
         }
+    }
+    return JNI_TRUE;
+}
+
+// ------------------------------------------------------------------
+// Tile dedup (Phase 2.2).
+// ------------------------------------------------------------------
+
+JNIEXPORT jboolean JNICALL
+Java_app_atomic_Bridge_nativeTilesAvailable(JNIEnv* /* env */, jobject /* thiz */) {
+    std::lock_guard<std::mutex> lock(g_coreMutex);
+    return atomic_tiles_available() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_app_atomic_Bridge_nativeGetTiles(JNIEnv* env, jobject /* thiz */,
+                                      jobject grid, jobject versions) {
+    // One direct ByteBuffer with the 4 BG tile-key grids (81920
+    // bytes) plus one with the invalidation state (32 palette
+    // generations, 3072 VRAM-slot generations, epoch, flags).
+    // Fills them from the core for the frame retro_run just
+    // produced. Returns false when tiles are unavailable (caller
+    // falls back to the full-screen MMPX pass for the frame) or the
+    // buffers are too small / not direct. The flags word is cleared
+    // on read by the core, so a second read in the same frame would
+    // see it clear — call once per frame, after nativeGetLayers.
+    if (grid == nullptr || versions == nullptr) {
+        return JNI_FALSE;
+    }
+    uint8_t* gridDst =
+        static_cast<uint8_t*>(env->GetDirectBufferAddress(grid));
+    if (gridDst == nullptr) return JNI_FALSE;
+    uint8_t* versionsDst =
+        static_cast<uint8_t*>(env->GetDirectBufferAddress(versions));
+    if (versionsDst == nullptr) return JNI_FALSE;
+
+    std::lock_guard<std::mutex> lock(g_coreMutex);
+    clearError();
+    // The grid layout is a core contract: if the core ever changes
+    // its size, refuse rather than write a mismatched layout into
+    // the caller's buffer.
+    const size_t gridSize = atomic_tiles_grid_size();
+    if (gridSize != static_cast<size_t>(kTileGridBytes)) {
+        setError("Tile grid size changed in the core.");
+        return JNI_FALSE;
+    }
+    if (env->GetDirectBufferCapacity(grid) <
+        static_cast<jlong>(gridSize)) {
+        return JNI_FALSE;
+    }
+    if (env->GetDirectBufferCapacity(versions) <
+        static_cast<jlong>(kTileVersionsBytes)) {
+        return JNI_FALSE;
+    }
+    if (!atomic_tiles_get_grid(
+            reinterpret_cast<uint32_t*>(gridDst))) {
+        return JNI_FALSE;
+    }
+    uint32_t* palGen = reinterpret_cast<uint32_t*>(versionsDst);
+    uint32_t* vramGen = palGen + ATOMIC_TILES_PALETTE_GENS;
+    uint32_t* epoch = vramGen + ATOMIC_TILES_VRAM_SLOTS;
+    uint32_t* flags = epoch + 1;
+    if (!atomic_tiles_get_versions(palGen, vramGen, epoch, flags)) {
+        return JNI_FALSE;
     }
     return JNI_TRUE;
 }

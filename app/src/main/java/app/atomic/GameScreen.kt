@@ -181,6 +181,13 @@ fun GameScreen(
             // only sets a volatile slot and requests a render).
             layersEnabled = { renderer.preset.layersEnabled },
             onLayers = { layers -> renderer.setLayers(layers) },
+            // Tile dedup (Phase 2.2): the session reads the
+            // resolved preset each frame, like layers. Dedup is
+            // inert when layers are off (the session never fetches
+            // tiles then), and the tiles ride straight to the
+            // renderer alongside the layers.
+            tileDedupEnabled = { renderer.preset.tileDedupEnabled },
+            onTiles = { tiles -> renderer.setTiles(tiles) },
         )
     }
 

@@ -7,7 +7,7 @@ with the **mGBA** core, version **0.11.0**.
 
 - Upstream project: https://github.com/mgba-emu/mgba
 - Fork used by Atomic: https://github.com/DocBobert6/mgba (public)
-- Pinned commit: `c437357d0a038bb9efd4ba4d9bd73e84ac820aa2`
+- Pinned commit: `3644ff5fd1eec052d17c5b7e172b7661c715c693`
 - Licence: Mozilla Public License, version 2.0 (MPL-2.0).
   The core's `LICENSE` file is the full MPL-2.0 text.
 
@@ -18,7 +18,7 @@ checks out the pinned commit, and builds it:
 
 ```
 git clone --filter=blob:none https://github.com/DocBobert6/mgba.git core/mgba
-git -C core/mgba checkout c437357d0a038bb9efd4ba4d9bd73e84ac820aa2
+git -C core/mgba checkout 3644ff5fd1eec052d17c5b7e172b7661c715c693
 cmake -S core/mgba -B build-core \
   -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
   -DANDROID_ABI=arm64-v8a \
@@ -67,6 +67,39 @@ second set of corrected layer planes, never in place). There is no
 new libretro core option — the toggle is an Atomic-only API call, so
 the 17-option audit is unchanged. The patch is MPL-2.0, like the
 rest of the core.
+
+## The Atomic patch (Phase 2.2, alpha.9)
+
+On top of the 2.1 patch (parent commit
+`c437357d0a038bb9efd4ba4d9bd73e84ac820aa2`), on the fork's
+`atomic/phase-2.2` branch, the pinned commit adds tile dedup: a
+per-layer, per-scanline tile-key grid for the four BG layers, plus
+the invalidation versions the app-side atlas keys on. The record
+point is the tile fetch in the mode-0 draw (`software-mode0.c`),
+where the map data is already in scope: for each drawn 8×8 tile it
+stores one u32 key (VRAM char byte-address, palette, 8bpp depth,
+H/V flip, BG/OBJ tag) into a 4 × 160 × 32 grid (81,920 bytes —
+columns are stored at index col+1 so the leading/trailing partial
+tiles fit). Mosaic loops record nothing (mosaic layers fall back).
+`WriteVRAM` bumps a per-32-byte-slot generation (all VRAM writes
+funnel through it — CPU stores and DMA alike) and `WritePalette`
+bumps a per-palette generation; a global epoch is bumped in
+`Reset`, so a save-state load invalidates the whole atlas. The
+grid is per-scanline, so raster scroll, windows and wraparound are
+captured exactly with no scroll arithmetic on the app side. OBJ is
+excluded (no grid — it keeps its full MMPX pass) and bitmap modes
+have no tiles at all.
+
+The patch exposes four more `atomic_*` functions (twelve in total):
+`atomic_tiles_available`, `atomic_tiles_get_grid`,
+`atomic_tiles_get_versions`, `atomic_tiles_grid_size`. The versions
+getter returns 32 palette generations, 3072 VRAM-slot generations,
+the epoch, and a flags word (bit 0: grid overflow — the app drops
+dedup for the frame), and clears the overflow flag on read. The
+app upscales each unique 8×8 tile once into a shared 1024×1024
+atlas and stamps it everywhere, instead of MMPX-upscaling whole
+layers — the picture is pixel-identical to the 2.1 layer path
+(proved by the host CPU oracle and the device screenshot diff).
 
 Atomic talks to the core through the libretro API, a public
 standard defined in mgba's own tree

@@ -76,6 +76,13 @@ sealed interface SessionState {
  *  still applies. Defaults to false: the Phase 1 chain.
  * @param onLayers called on the emulation thread with each delivered
  *  layer frame, when layer mode is on and the core supports it.
+ * @param tileDedupEnabled whether tile dedup is wanted (Phase 2.2);
+ *  read once per frame, like [layersEnabled]. Only read when layers
+ *  are on — dedup is inert when layers are off. Defaults to false.
+ * @param onTiles called on the emulation thread with each delivered
+ *  tile frame, when dedup is on and the core supports it. Any fetch
+ *  failure skips tiles for that frame (the renderer falls back to
+ *  the full-screen MMPX pass for the frame).
  */
 class PlayerSession(
     context: Context,
@@ -85,6 +92,8 @@ class PlayerSession(
     private val onState: (SessionState) -> Unit,
     private val layersEnabled: () -> Boolean = { false },
     private val onLayers: (LayerFrame) -> Unit = {},
+    private val tileDedupEnabled: () -> Boolean = { false },
+    private val onTiles: (TileFrame) -> Unit = {},
 ) {
     private val store = AtomicStore(context.filesDir)
     private val systemDir = File(context.filesDir, "system").apply { mkdirs() }
@@ -135,6 +144,30 @@ class PlayerSession(
                 .order(ByteOrder.nativeOrder())
         }.also { layerMetas = it }
         return Pair(sets[layerBackBuffer], metas[layerBackBuffer])
+    }
+
+    /**
+     * Tile-dedup buffers (Phase 2.2), allocated lazily on the first
+     * tile frame so the default (dedup off) path allocates nothing.
+     * Two sets, double-buffered like the layer sets: the session
+     * writes one set while the GL thread reads the other. Each set
+     * is one grid buffer (81920 bytes) + one versions buffer
+     * (12424 bytes).
+     */
+    private var tileSets: Array<ByteBuffer>? = null
+    private var tileVersions: Array<ByteBuffer>? = null
+    private var tileBackBuffer = 0
+
+    private fun tileBuffers(): Pair<ByteBuffer, ByteBuffer> {
+        val grids = tileSets ?: Array(2) {
+            ByteBuffer.allocateDirect(TileFrame.GRID_BYTES)
+                .order(ByteOrder.nativeOrder())
+        }.also { tileSets = it }
+        val versions = tileVersions ?: Array(2) {
+            ByteBuffer.allocateDirect(TileFrame.VERSIONS_BYTES)
+                .order(ByteOrder.nativeOrder())
+        }.also { tileVersions = it }
+        return Pair(grids[tileBackBuffer], versions[tileBackBuffer])
     }
 
     private fun setState(next: SessionState) {
@@ -275,6 +308,14 @@ class PlayerSession(
                         // delivered either way, so a failed layer
                         // fetch degrades to the Phase 1 picture.
                         deliverLayers()
+                        // Tile dedup (Phase 2.2): after the layers,
+                        // when the preset wants dedup and the core
+                        // supports it, fetch the tile grids for this
+                        // frame. A failed tile fetch just skips
+                        // tiles for the frame — the layer path is
+                        // untouched and the renderer falls back to
+                        // the full-screen MMPX pass for the frame.
+                        deliverTiles()
                     }
                 }
             }
@@ -316,6 +357,29 @@ class PlayerSession(
         if (!ok) return
         onLayers(LayerFrame(buffers, meta))
         layerBackBuffer = 1 - layerBackBuffer
+    }
+
+    /**
+     * Tile-dedup delivery for one frame (Phase 2.2). Runs after
+     * [deliverLayers], only when layers are on and the preset wants
+     * dedup. When on and the core reports tiles available, fills the
+     * current tile buffer set and hands it to [onTiles]. Never throws
+     * and never blocks the frame: any failure just skips tiles for
+     * this frame (the layer path is untouched — the renderer falls
+     * back to the full-screen MMPX pass for the frame).
+     */
+    private fun deliverTiles() {
+        if (!layersActive) return
+        val want = runCatching { tileDedupEnabled() }.getOrDefault(false)
+        if (!want) return
+        if (!runCatching { Bridge.nativeTilesAvailable() }.getOrDefault(false)) return
+        val (grid, versions) = tileBuffers()
+        val ok = runCatching {
+            Bridge.nativeGetTiles(grid, versions)
+        }.getOrDefault(false)
+        if (!ok) return
+        onTiles(TileFrame(grid, versions))
+        tileBackBuffer = 1 - tileBackBuffer
     }
 
     private fun frameIntervalNanos(avInfo: IntArray): Long {

@@ -27,6 +27,12 @@ data class GamePreset(
      * composited frame. Null = use the global default (off).
      */
     val layersEnabled: Boolean? = null,
+    /**
+     * Tile dedup (Phase 2.2): upscale each unique 8x8 tile once and
+     * reuse it everywhere, instead of MMPX-upscaling whole layers.
+     * Null = use the global default (off). Inert when layers are off.
+     */
+    val tileDedupEnabled: Boolean? = null,
 )
 
 /** Global display defaults, as stored by Settings. */
@@ -39,6 +45,10 @@ data class GlobalDisplayDefaults(
     /** Per-layer framebuffers (Phase 2.1). Default OFF: the Phase 1
      *  chain is the default picture, exactly as in alpha.7. */
     val layersEnabled: Boolean = false,
+    /** Tile dedup (Phase 2.2). Default OFF. Inert when layers are
+     *  off: the picture is pixel-identical to the layer path
+     *  either way. */
+    val tileDedupEnabled: Boolean = false,
 )
 
 object PresetStore {
@@ -74,6 +84,7 @@ object PresetStore {
             renderResolution = defaults.renderResolution
                 .takeIf { it in RESOLUTIONS } ?: RESOLUTION_AUTO,
             layersEnabled = preset.layersEnabled ?: defaults.layersEnabled,
+            tileDedupEnabled = preset.tileDedupEnabled ?: defaults.tileDedupEnabled,
         )
 
     data class ResolvedPreset(
@@ -82,6 +93,7 @@ object PresetStore {
         val deDither: Boolean,
         val renderResolution: String = RESOLUTION_AUTO,
         val layersEnabled: Boolean = false,
+        val tileDedupEnabled: Boolean = false,
     )
 
     /** Minimal JSON writer for the known keys. */
@@ -91,6 +103,7 @@ object PresetStore {
         preset.colorCorrection?.let { parts += "\"colorCorrection\":$it" }
         preset.deDither?.let { parts += "\"deDither\":$it" }
         preset.layersEnabled?.let { parts += "\"layersEnabled\":$it" }
+        preset.tileDedupEnabled?.let { parts += "\"tileDedupEnabled\":$it" }
         return "{${parts.joinToString(",")}}"
     }
 
@@ -101,7 +114,8 @@ object PresetStore {
         val colorCorrection = numberValue(json, "colorCorrection")?.toFloatOrNull()
         val deDither = booleanValue(json, "deDither")
         val layersEnabled = booleanValue(json, "layersEnabled")
-        return GamePreset(upscaler, colorCorrection, deDither, layersEnabled)
+        val tileDedupEnabled = booleanValue(json, "tileDedupEnabled")
+        return GamePreset(upscaler, colorCorrection, deDither, layersEnabled, tileDedupEnabled)
     }
 
     private fun jsonString(value: String): String =

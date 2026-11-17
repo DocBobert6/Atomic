@@ -146,6 +146,29 @@ class LayerFrame(
     }
 }
 
+/** One frame of tile-dedup data (Phase 2.2): the 4 BG tile-key grids
+ *  (81920 bytes: 4 layers x 160 rows x 32 cols of u32 keys) plus the
+ *  invalidation state (12424 bytes). The buffers are owned by the
+ *  session and double-buffered there; the GL thread reads them on the
+ *  frame they arrive, before the session reuses that set.
+ *  Layout of [versions] (u32s, native order): palette generations
+ *  [0..31], VRAM-slot generations [32..3103], epoch [3104], flags
+ *  [3105] (bit 0: grid overflow — drop dedup for the frame). */
+class TileFrame(
+    val grid: ByteBuffer,
+    val versions: ByteBuffer,
+) {
+    companion object {
+        const val GRID_BYTES = 4 * 160 * 32 * 4 // 81920
+        const val PALETTE_GENS = 32
+        const val VRAM_SLOTS = 3072
+        const val VERSIONS_BYTES = (PALETTE_GENS + VRAM_SLOTS) * 4 + 4 + 4 // 12424
+        const val EPOCH_INDEX = PALETTE_GENS + VRAM_SLOTS // u32 index in versions
+        const val FLAGS_INDEX = EPOCH_INDEX + 1
+        const val FLAG_GRID_OVERFLOW = 1
+    }
+}
+
 /**
  * Frame sink + GL host. The session calls [setFrame] once per
  * emulated frame; the GL view renders on demand (RENDERMODE_WHEN_DIRTY)
@@ -186,6 +209,15 @@ class DisplayRenderer {
     var pendingLayers: LayerFrame? = null
         private set
 
+    /** The next tile-dedup frame for the GL thread, or null. Set by
+     *  the session when dedup is on and the core delivered tiles;
+     *  the GL thread reads it alongside [pendingLayers] and clears
+     *  the slot. Null means "no tile frame for this frame" — the
+     *  layer chain runs without dedup (the full-screen MMPX pass). */
+    @Volatile
+    var pendingTiles: TileFrame? = null
+        private set
+
     /** True once the GL chain has failed; the player falls back to the
      *  Compose Image path. Set only on the GL thread. */
     @Volatile
@@ -222,6 +254,20 @@ class DisplayRenderer {
      *  clears the pending slot if no newer layer frame has arrived. */
     fun clearPendingLayers(frame: LayerFrame) {
         if (pendingLayers === frame) pendingLayers = null
+    }
+
+    /** Hands a tile-dedup frame to the GL thread (Phase 2.2). The
+     *  tile frame rides alongside its layer frame; the GL thread
+     *  reads both on the frame they arrive. */
+    fun setTiles(frame: TileFrame) {
+        pendingTiles = frame
+        glView?.requestRender()
+    }
+
+    /** Called by the GL thread once it has read [frame]. Only
+     *  clears the pending slot if no newer tile frame has arrived. */
+    fun clearPendingTiles(frame: TileFrame) {
+        if (pendingTiles === frame) pendingTiles = null
     }
 
     /** Called by the GL view's owner once the view exists. */

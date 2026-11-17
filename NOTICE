@@ -19,7 +19,7 @@ Mozilla Public License, version 2.0 (MPL-2.0).
 
 Source for the core, as used by Atomic, is available at
 https://github.com/DocBobert6/mgba
-(pinned commit c437357d0a038bb9efd4ba4d9bd73e84ac820aa2, mGBA 0.11.0
+(pinned commit 3644ff5fd1eec052d17c5b7e172b7661c715c693, mGBA 0.11.0
 plus the Atomic Phase 2.1 per-layer framebuffer patch; see CORE.md).
 The core is built from that fork.
 

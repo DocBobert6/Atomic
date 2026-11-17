@@ -209,6 +209,33 @@ class AtomicGlRenderer(
      *  texelFetch. */
     private var metaTexture = 0
     private var metaTextureAllocated = false
+    /** Tile-dedup atlas (Phase 2.2): one shared 1024x1024 RGBA8
+     *  texture + FBO, 16x16 slots -> 4,096 slots. Created in
+     *  onSurfaceCreated like the layer textures; storage is
+     *  allocated once (null data) and never re-allocated. NEAREST +
+     *  CLAMP_TO_EDGE (the stamp copies texel-exact). The atlas is
+     *  NOT part of the per-frame target pool: it persists across
+     *  frames (that is the point), and only a fresh GL context
+     *  (onSurfaceCreated) drops it. */
+    private var atlasTexture = 0
+    private var atlasFbo = 0
+    private var atlasAllocated = false
+    /** CPU-side atlas slot table (pure Kotlin; no GL state). */
+    private val tileAtlas = TileAtlas()
+    /** The epoch / colour-correction the atlas was filled under. A
+     *  change drops the whole atlas (§3.4). Null = atlas empty. */
+    private var atlasEpoch: Int? = null
+    private var atlasCc: Float? = null
+    /** Whether dedup ran on the previous layer frame. When dedup is
+     *  newly enabled after being off, the atlas is dropped first
+     *  (§3.4: never serve entries filled under a different toggle
+     *  state). */
+    private var atlasFresh = false
+    /** Scratch vertex buffers for the fill (batched) and stamp
+     *  draws, allocated once at max size and reused across frames
+     *  so the hot path allocates nothing. */
+    private var fillVertBuffer: FloatBuffer? = null
+    private var stampVertBuffer: FloatBuffer? = null
     private var quadBuffer: FloatBuffer? = null
     /** Same quad with the texcoords swapped vertically: clip-space
      *  top samples v=1 instead of v=0. Used by the final screen pass
@@ -307,6 +334,36 @@ class AtomicGlRenderer(
         layerTexturesAllocated = false
         metaTexture = createSourceTexture()
         metaTextureAllocated = false
+        // Tile-dedup atlas (Phase 2.2): a fresh context means every
+        // texture ID is dead, so the atlas texture + FBO are rebuilt
+        // here and the slot table is dropped with them (§3.4:
+        // context loss drops the atlas). If the FBO is incomplete
+        // on this device, dedup stays off (the layer chain falls
+        // back to the full-screen MMPX pass) — the picture stays
+        // correct.
+        atlasTexture = createSourceTexture()
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, atlasTexture)
+        GLES30.glTexImage2D(
+            GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8,
+            TileAtlas.ATLAS_SIZE, TileAtlas.ATLAS_SIZE, 0,
+            GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null,
+        )
+        val atlasFboIds = IntArray(1)
+        GLES30.glGenFramebuffers(1, atlasFboIds, 0)
+        atlasFbo = atlasFboIds[0]
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, atlasFbo)
+        GLES30.glFramebufferTexture2D(
+            GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+            GLES30.GL_TEXTURE_2D, atlasTexture, 0,
+        )
+        atlasAllocated =
+            GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) ==
+                GLES30.GL_FRAMEBUFFER_COMPLETE
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        tileAtlas.dropAll()
+        atlasEpoch = null
+        atlasCc = null
+        atlasFresh = false
         quadBuffer = makeQuad()
         flippedQuadBuffer = makeQuad(flipped = true)
     }
@@ -329,7 +386,16 @@ class AtomicGlRenderer(
         // draws from it. Otherwise the Phase 1 chain draws from the
         // composited Bitmap (which the session always delivers, so a
         // missing layer frame degrades to the alpha.7 picture).
+        // Tile dedup (Phase 2.2): the tile frame rides alongside
+        // the layer frame, and only when the preset wants dedup.
+        // A missing tile frame is not an error — the layer chain
+        // just runs without dedup for the frame.
         val layers = if (host.preset.layersEnabled) host.pendingLayers else null
+        val tiles = if (host.preset.layersEnabled && host.preset.tileDedupEnabled) {
+            host.pendingTiles
+        } else {
+            null
+        }
         val bitmap = host.pendingFrame
         if (layers == null && bitmap == null && frameCount == 0) {
             clearCharcoal()
@@ -338,11 +404,15 @@ class AtomicGlRenderer(
         if (layers != null) {
             uploadLayers(layers)
             host.clearPendingLayers(layers)
+            val tileData = tiles?.let {
+                host.clearPendingTiles(it)
+                runCatching { TileFrameData.from(it, layers) }.getOrNull()
+            }
             // The composited Bitmap arrived too, but the layer chain
             // does not use it; clear it so it does not linger.
             if (bitmap != null) host.clearPendingFrame(bitmap)
             frameCount++
-            runCatching { runLayerChain() }.onFailure { e ->
+            runCatching { runLayerChain(tileData) }.onFailure { e ->
                 Log.w(TAG, "layer chain failed, falling back to plain bitmap", e)
                 failed = true
                 host.onGlFailed()
@@ -477,8 +547,21 @@ class AtomicGlRenderer(
      * passes (5 upscale + 1 composite), an even count, so the game
      * target is un-flipped and the final RCAS pass needs no flip
      * (see composite.frag for the orientation bookkeeping).
+     *
+     * Tile dedup (Phase 2.2): when [tileData] is present and the
+     * preset wants dedup, each eligible BG layer is stamped from
+     * the atlas instead of MMPX-upscaled (see [stampLayer]).
+     * Ineligible layers (affine, bitmap, mosaic, mode-switch,
+     * grid-overflow, fill-cap exhaustion) and OBJ keep their
+     * full-screen MMPX pass, so the per-target FBO-pass count is
+     * unchanged: each 2x target is still written by exactly one
+     * FBO pass (stamp or MMPX) and read by the composite. Atlas
+     * fills are separate FBO passes into the atlas, never counted
+     * in the chain parity (§5.3) — a fill writes the atlas, not a
+     * 2x target, and neither fill nor stamp touches
+     * [chainNeedsFinalFlip] or the chain pass count.
      */
-    private fun runLayerChain() {
+    private fun runLayerChain(tileData: TileFrameData?) {
         val preset = host.preset
         val resolvedHeight = resolveTargetHeight(
             preset.renderResolution, surfaceWidth, surfaceHeight,
@@ -498,6 +581,38 @@ class AtomicGlRenderer(
         clearCharcoal()
         framePool.beginFrame()
 
+        // Tile dedup (Phase 2.2): resolve the atlas state for this
+        // frame. A missing tile frame, a dead atlas FBO, or a grid
+        // overflow all mean "no dedup this frame" — the layers below
+        // just take the MMPX pass, exactly as in alpha.8.
+        var dedupData: TileFrameData? = null
+        var eligible = BooleanArray(TileKey.LAYERS)
+        if (tileData != null && preset.tileDedupEnabled && atlasAllocated) {
+            if (!atlasFresh) {
+                // Newly enabled after being off: drop entries filled
+                // under a different toggle state (§3.4).
+                tileAtlas.dropAll()
+                atlasEpoch = null
+                atlasCc = null
+                atlasFresh = true
+            }
+            if (atlasEpoch != null && atlasEpoch != tileData.epoch) {
+                tileAtlas.dropAll() // save-state load / renderer reset
+            }
+            if (atlasCc != null && atlasCc != preset.colorCorrection) {
+                tileAtlas.dropAll() // colour-correction toggle
+            }
+            atlasEpoch = tileData.epoch
+            atlasCc = preset.colorCorrection
+            tileAtlas.beginFrame(frameCount)
+            dedupData = tileData
+            if (!tileData.gridOverflow) {
+                eligible = DedupEligibility.eligibleLayers(tileData.metaBytes)
+            }
+        } else {
+            atlasFresh = false
+        }
+
         // Per-layer 2x upscale. The 2x targets use linear filtering:
         // the composite samples their colour bilinearly (flags come
         // via texelFetch, so the filter does not touch them). Each
@@ -508,10 +623,17 @@ class AtomicGlRenderer(
             val target = getTarget(
                 GAME_WIDTH * 2, GAME_HEIGHT * 2, layerTextures[i], linearFilter = true,
             )
-            drawPass(
-                PassSpec("layerupscale2x", "common.vert", "layer-upscale-2x.frag", 2f, 2f),
-                layerTextures[i], GAME_WIDTH, GAME_HEIGHT, target,
-            )
+            val stamped = if (i < TileKey.LAYERS && eligible[i] && dedupData != null) {
+                stampLayer(i, dedupData, target)
+            } else {
+                false
+            }
+            if (!stamped) {
+                drawPass(
+                    PassSpec("layerupscale2x", "common.vert", "layer-upscale-2x.frag", 2f, 2f),
+                    layerTextures[i], GAME_WIDTH, GAME_HEIGHT, target,
+                )
+            }
             layer2x[i] = target.texture
         }
 
@@ -582,6 +704,275 @@ class AtomicGlRenderer(
             )
         }
         metaTextureAllocated = true
+    }
+
+    // ---- Tile dedup (Phase 2.2) ------------------------------------
+
+    /**
+     * Stamps one eligible BG layer from the atlas into its 2x
+     * [target], returning true when the target is fully stamped.
+     * Returns false when the layer must fall back to its
+     * full-screen MMPX pass — that happens only when the fill cap
+     * is exhausted (the misses exceed the remaining fills this
+     * frame). The cap check runs BEFORE any fill, so a fallback
+     * layer is never half-stamped: the target is written by exactly
+     * one FBO pass either way (stamp or MMPX), preserving the
+     * chain parity (§5.3).
+     *
+     * Per frame and layer: compute the 600 cell keys (TileKey),
+     * look each up in the atlas, fill the misses (one batched draw
+     * into the atlas FBO, reusing layer-upscale-2x.frag unchanged),
+     * then stamp all 600 cells (one draw into the target).
+     */
+    private fun stampLayer(layer: Int, data: TileFrameData, target: GlTarget): Boolean {
+        val flags = data.flags[layer]
+        val hofs = data.bgHofs[layer]
+        val vofs = data.bgVofs[layer]
+        val keys = LongArray(TileKey.CELLS_X * TileKey.CELLS_Y)
+        var ki = 0
+        for (cy in 0 until TileKey.CELLS_Y) {
+            for (cx in 0 until TileKey.CELLS_X) {
+                keys[ki++] = TileKey.cellKey(
+                    data.grid, flags, data.palGen, data.vramGen, data.epoch,
+                    hofs, vofs, layer, cx, cy,
+                )
+            }
+        }
+        // Pass 1: look up; collect the misses. A miss is a cell
+        // whose key is not in the atlas (new tile, scrolled-in tile,
+        // or a palette/VRAM write changed the key — lazy
+        // invalidation, §3.4).
+        val slots = IntArray(keys.size)
+        val missIdx = IntArray(keys.size)
+        var nMiss = 0
+        for (i in keys.indices) {
+            val slot = tileAtlas.lookup(keys[i])
+            if (slot >= 0) slots[i] = slot else missIdx[nMiss++] = i
+        }
+        // Cap check first: if the misses exceed the remaining fills
+        // this frame, the whole layer falls back (no partial stamp).
+        if (nMiss > TileAtlas.FILL_CAP_PER_FRAME - tileAtlas.fillsUsed) {
+            return false
+        }
+        // Pass 2: allocate slots for the misses (two cells can share
+        // one key — the second allocate returns the first's slot
+        // without a second fill).
+        val fills = ArrayList<Triple<Int, Int, Int>>(nMiss)
+        for (j in 0 until nMiss) {
+            val i = missIdx[j]
+            val slot = tileAtlas.allocate(keys[i])
+            if (slot < 0) return false // cap reached (defensive)
+            slots[i] = slot
+            val cx = i % TileKey.CELLS_X
+            val cy = i / TileKey.CELLS_X
+            if (fills.none { it.third == slot }) {
+                fills.add(Triple(cx, cy, slot))
+            }
+        }
+        if (fills.isNotEmpty()) {
+            drawFillQuads(layerTextures[layer], fills)
+        }
+        drawStampQuads(layerTextures[layer], target, slots)
+        return true
+    }
+
+    /**
+     * Fills the atlas slots for [fills] (each a (cx, cy, slot))
+     * with one batched draw into the atlas FBO, reusing
+     * layer-upscale-2x.frag unchanged. Each quad covers one 16x16
+     * slot; its UVs are the cell's 8x8 region in the layer texture,
+     * so the shader's ±2 halo reads the true neighbours from the
+     * layer texture (the fill's source is the layer texture, not
+     * an isolated tile texture — §2.2). The viewport is the whole
+     * atlas; each quad's clip-space position is its slot rect.
+     * This is an FBO pass into the atlas, never counted in the
+     * chain parity (§5.3).
+     */
+    private fun drawFillQuads(layerTex: Int, fills: List<Triple<Int, Int, Int>>) {
+        val verts = fillVertBuffer ?: ByteBuffer
+            .allocateDirect(TileAtlas.FILL_CAP_PER_FRAME * 6 * 6 * 4)
+            .order(ByteOrder.nativeOrder()).asFloatBuffer()
+            .also { fillVertBuffer = it }
+        verts.clear()
+        for ((cx, cy, slot) in fills) {
+            val (sx, sy) = tileAtlas.slotOrigin(slot)
+            val x0 = 2f * sx / TileAtlas.ATLAS_SIZE - 1f
+            val x1 = 2f * (sx + TileAtlas.SLOT_PX) / TileAtlas.ATLAS_SIZE - 1f
+            val y0 = 2f * sy / TileAtlas.ATLAS_SIZE - 1f
+            val y1 = 2f * (sy + TileAtlas.SLOT_PX) / TileAtlas.ATLAS_SIZE - 1f
+            val u0 = cx * 8f / GAME_WIDTH
+            val u1 = (cx * 8 + 8f) / GAME_WIDTH
+            val v0 = cy * 8f / GAME_HEIGHT // region top (clip-top samples v=0)
+            val v1 = (cy * 8 + 8f) / GAME_HEIGHT
+            // Two triangles: (BL, BR, TL) and (TL, BR, TR).
+            putQuad6(verts, x0, y0, u0, v1, x1, y0, u1, v1, x0, y1, u0, v0, x1, y1, u1, v0)
+        }
+        verts.flip()
+        val program = getProgram("common.vert", "layer-upscale-2x.frag")
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, atlasFbo)
+        GLES30.glViewport(0, 0, TileAtlas.ATLAS_SIZE, TileAtlas.ATLAS_SIZE)
+        GLES30.glUseProgram(program.id)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, layerTex)
+        setSampler(program.id, "uTexture", 0)
+        setVec2(program.id, "uTexel", 1f / GAME_WIDTH, 1f / GAME_HEIGHT)
+        bindQuadAttribs(program.id, verts, strideFloats = 6, uvOffset = 4, uv2Offset = -1)
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, fills.size * 6)
+        unbindQuadAttribs(program.id)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+    }
+
+    /**
+     * Stamps all 600 cells of one layer from the atlas into
+     * [target] with one draw. Each quad covers one 16x16 cell of
+     * the 2x target; its atlas UVs are the cell's slot rect
+     * (vertically flipped — the fill's FBO pass flipped the slot
+     * once, and the stamp must agree with it, §5.3) and its layer
+     * UVs are the MMPX pass's own vTexCoord at the cell's edges,
+     * so each output pixel reads its centre texel's flag from the
+     * 1x flag plane (the 2x2 replication). One FBO pass into the
+     * target — the same single write the MMPX pass would make.
+     */
+    private fun drawStampQuads(layerTex: Int, target: GlTarget, slots: IntArray) {
+        val verts = stampVertBuffer ?: ByteBuffer
+            .allocateDirect(TileKey.CELLS_X * TileKey.CELLS_Y * 6 * 8 * 4)
+            .order(ByteOrder.nativeOrder()).asFloatBuffer()
+            .also { stampVertBuffer = it }
+        verts.clear()
+        for (cy in 0 until TileKey.CELLS_Y) {
+            for (cx in 0 until TileKey.CELLS_X) {
+                val slot = slots[cy * TileKey.CELLS_X + cx]
+                val (sx, sy) = tileAtlas.slotOrigin(slot)
+                val x0 = 2f * (cx * 16) / (GAME_WIDTH * 2) - 1f
+                val x1 = 2f * (cx * 16 + 16) / (GAME_WIDTH * 2) - 1f
+                // The cell's memory rows in the 2x target (the FBO
+                // pass flips once: logical row oy lives at memory
+                // row 319-oy, so cell row cy occupies memory rows
+                // [304-16*cy, 320-16*cy)).
+                val y0 = 2f * (304 - cy * 16) / (GAME_HEIGHT * 2) - 1f
+                val y1 = 2f * (320 - cy * 16) / (GAME_HEIGHT * 2) - 1f
+                // Atlas UVs (flipped: clip-top samples the slot's
+                // bottom memory row, which holds logical row 0).
+                val au0 = sx / TileAtlas.ATLAS_SIZE.toFloat()
+                val au1 = (sx + TileAtlas.SLOT_PX) / TileAtlas.ATLAS_SIZE.toFloat()
+                val av0 = sy / TileAtlas.ATLAS_SIZE.toFloat()
+                val av1 = (sy + TileAtlas.SLOT_PX) / TileAtlas.ATLAS_SIZE.toFloat()
+                // Layer UVs (standard: the MMPX pass's vTexCoord at
+                // the cell's edges — clip-top is the cell's top row).
+                val lu0 = (cx * 16) / (GAME_WIDTH * 2).toFloat()
+                val lu1 = (cx * 16 + 16) / (GAME_WIDTH * 2).toFloat()
+                val lv0 = (cy * 16) / (GAME_HEIGHT * 2).toFloat()
+                val lv1 = (cy * 16 + 16) / (GAME_HEIGHT * 2).toFloat()
+                putQuad8(
+                    verts,
+                    x0, y0, au0, av0, lu0, lv1,
+                    x1, y0, au1, av0, lu1, lv1,
+                    x0, y1, au0, av1, lu0, lv0,
+                    x1, y1, au1, av1, lu1, lv0,
+                )
+            }
+        }
+        verts.flip()
+        val program = getProgram("stamp.vert", "stamp.frag")
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, target.fbo)
+        GLES30.glViewport(0, 0, target.width, target.height)
+        GLES30.glUseProgram(program.id)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, atlasTexture)
+        setSampler(program.id, "uAtlas", 0)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, layerTex)
+        setSampler(program.id, "uLayer", 1)
+        bindQuadAttribs(program.id, verts, strideFloats = 8, uvOffset = 4, uv2Offset = 6)
+        GLES30.glDrawArrays(
+            GLES30.GL_TRIANGLES, 0,
+            TileKey.CELLS_X * TileKey.CELLS_Y * 6,
+        )
+        unbindQuadAttribs(program.id)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+    }
+
+    /** Appends one quad (two triangles) to a 6-floats-per-vertex
+     *  buffer (pos xyzw + uv). Corners: BL, BR, TL, TR. */
+    private fun putQuad6(
+        buf: FloatBuffer,
+        x0: Float, y0: Float, u0: Float, v0: Float,
+        x1: Float, y1: Float, u1: Float, v1: Float,
+        x2: Float, y2: Float, u2: Float, v2: Float,
+        x3: Float, y3: Float, u3: Float, v3: Float,
+    ) {
+        // (BL, BR, TL), (TL, BR, TR)
+        buf.put(x0).put(y0).put(0f).put(1f).put(u0).put(v0)
+        buf.put(x1).put(y1).put(0f).put(1f).put(u1).put(v1)
+        buf.put(x2).put(y2).put(0f).put(1f).put(u2).put(v2)
+        buf.put(x2).put(y2).put(0f).put(1f).put(u2).put(v2)
+        buf.put(x1).put(y1).put(0f).put(1f).put(u1).put(v1)
+        buf.put(x3).put(y3).put(0f).put(1f).put(u3).put(v3)
+    }
+
+    /** Appends one quad (two triangles) to an 8-floats-per-vertex
+     *  buffer (pos xyzw + atlas uv + layer uv). Corners: BL, BR,
+     *  TL, TR. Each corner's six values are (x, y, atlasU,
+     *  atlasV, layerU, layerV). */
+    private fun putQuad8(
+        buf: FloatBuffer,
+        x0: Float, y0: Float, au0: Float, av0: Float, lu0: Float, lv0: Float,
+        x1: Float, y1: Float, au1: Float, av1: Float, lu1: Float, lv1: Float,
+        x2: Float, y2: Float, au2: Float, av2: Float, lu2: Float, lv2: Float,
+        x3: Float, y3: Float, au3: Float, av3: Float, lu3: Float, lv3: Float,
+    ) {
+        buf.put(x0).put(y0).put(0f).put(1f).put(au0).put(av0).put(lu0).put(lv0)
+        buf.put(x1).put(y1).put(0f).put(1f).put(au1).put(av1).put(lu1).put(lv1)
+        buf.put(x2).put(y2).put(0f).put(1f).put(au2).put(av2).put(lu2).put(lv2)
+        buf.put(x2).put(y2).put(0f).put(1f).put(au2).put(av2).put(lu2).put(lv2)
+        buf.put(x1).put(y1).put(0f).put(1f).put(au1).put(av1).put(lu1).put(lv1)
+        buf.put(x3).put(y3).put(0f).put(1f).put(au3).put(av3).put(lu3).put(lv3)
+    }
+
+    /** Binds the vertex attributes for a custom quad buffer:
+     *  VertexCoord (vec4) at offset 0, TexCoord (vec2) at
+     *  [uvOffset], TexCoord2 (vec2) at [uv2Offset] (-1 = absent).
+     *  Stride is [strideFloats] floats. */
+    private fun bindQuadAttribs(
+        programId: Int,
+        verts: FloatBuffer,
+        strideFloats: Int,
+        uvOffset: Int,
+        uv2Offset: Int,
+    ) {
+        val posLoc = GLES30.glGetAttribLocation(programId, "VertexCoord")
+        val texLoc = GLES30.glGetAttribLocation(programId, "TexCoord")
+        val tex2Loc = GLES30.glGetAttribLocation(programId, "TexCoord2")
+        if (posLoc >= 0) {
+            verts.position(0)
+            GLES30.glEnableVertexAttribArray(posLoc)
+            GLES30.glVertexAttribPointer(
+                posLoc, 4, GLES30.GL_FLOAT, false, strideFloats * 4, verts,
+            )
+        }
+        if (texLoc >= 0) {
+            verts.position(uvOffset)
+            GLES30.glEnableVertexAttribArray(texLoc)
+            GLES30.glVertexAttribPointer(
+                texLoc, 2, GLES30.GL_FLOAT, false, strideFloats * 4, verts,
+            )
+        }
+        if (uv2Offset >= 0 && tex2Loc >= 0) {
+            verts.position(uv2Offset)
+            GLES30.glEnableVertexAttribArray(tex2Loc)
+            GLES30.glVertexAttribPointer(
+                tex2Loc, 2, GLES30.GL_FLOAT, false, strideFloats * 4, verts,
+            )
+        }
+    }
+
+    private fun unbindQuadAttribs(programId: Int) {
+        val posLoc = GLES30.glGetAttribLocation(programId, "VertexCoord")
+        val texLoc = GLES30.glGetAttribLocation(programId, "TexCoord")
+        val tex2Loc = GLES30.glGetAttribLocation(programId, "TexCoord2")
+        if (posLoc >= 0) GLES30.glDisableVertexAttribArray(posLoc)
+        if (texLoc >= 0) GLES30.glDisableVertexAttribArray(texLoc)
+        if (tex2Loc >= 0) GLES30.glDisableVertexAttribArray(tex2Loc)
     }
 
     /**

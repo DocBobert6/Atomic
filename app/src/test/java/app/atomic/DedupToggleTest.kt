@@ -1,0 +1,82 @@
+package app.atomic
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+// Atomic — tile-dedup toggle tests (Phase 2.2, pure Kotlin).
+//
+// The toggle follows the layersEnabled pattern exactly: a global
+// default (OFF) in GlobalDisplayDefaults, a per-game override in
+// GamePreset, resolved by PresetStore.resolve, persisted in the
+// preset JSON. The Android SharedPreferences half (SettingsStore)
+// is not unit-testable on the JVM; the pure half is pinned here.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+class DedupToggleTest {
+
+    @Test
+    fun globalDefaultIsOff() {
+        val defaults = GlobalDisplayDefaults()
+        assertFalse(defaults.tileDedupEnabled)
+        val resolved = PresetStore.resolve(GamePreset(), defaults)
+        assertFalse(resolved.tileDedupEnabled)
+    }
+
+    @Test
+    fun perGamePresetCanEnable() {
+        val resolved = PresetStore.resolve(
+            GamePreset(tileDedupEnabled = true),
+            GlobalDisplayDefaults(),
+        )
+        assertTrue(resolved.tileDedupEnabled)
+    }
+
+    @Test
+    fun perGamePresetCanDisableOverGlobal() {
+        val resolved = PresetStore.resolve(
+            GamePreset(tileDedupEnabled = false),
+            GlobalDisplayDefaults(tileDedupEnabled = true),
+        )
+        assertFalse(resolved.tileDedupEnabled)
+    }
+
+    @Test
+    fun globalCanEnableWhenPresetIsSilent() {
+        val resolved = PresetStore.resolve(
+            GamePreset(),
+            GlobalDisplayDefaults(tileDedupEnabled = true),
+        )
+        assertTrue(resolved.tileDedupEnabled)
+    }
+
+    @Test
+    fun jsonRoundTrip() {
+        val preset = GamePreset(tileDedupEnabled = true)
+        val json = PresetStore.toJson(preset)
+        assertTrue(json.contains("\"tileDedupEnabled\":true"))
+        assertEquals(true, PresetStore.fromJson(json).tileDedupEnabled)
+
+        val off = GamePreset(tileDedupEnabled = false)
+        val jsonOff = PresetStore.toJson(off)
+        assertTrue(jsonOff.contains("\"tileDedupEnabled\":false"))
+        assertEquals(false, PresetStore.fromJson(jsonOff).tileDedupEnabled)
+
+        // A preset that never mentions dedup stays null (inherits).
+        val silent = GamePreset(upscaler = PresetStore.UPSCALER_MMPX)
+        assertEquals(null, PresetStore.fromJson(PresetStore.toJson(silent)).tileDedupEnabled)
+    }
+
+    @Test
+    fun dedupAndLayersResolveIndependently() {
+        // Dedup on + layers off is a legal (inert) combination:
+        // the session never fetches tiles when layers are off.
+        val resolved = PresetStore.resolve(
+            GamePreset(tileDedupEnabled = true, layersEnabled = false),
+            GlobalDisplayDefaults(),
+        )
+        assertTrue(resolved.tileDedupEnabled)
+        assertFalse(resolved.layersEnabled)
+    }
+}

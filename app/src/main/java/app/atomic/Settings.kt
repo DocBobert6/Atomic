@@ -46,7 +46,7 @@ import kotlinx.coroutines.delay
 // except render resolution, which is global only in this build.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-const val CORE_PIN = "c437357d0a038bb9efd4ba4d9bd73e84ac820aa2"
+const val CORE_PIN = "3644ff5fd1eec052d17c5b7e172b7661c715c693"
 const val CORE_VERSION = "mGBA 0.11.0"
 const val CORE_FORK_URL = "https://github.com/DocBobert6/mgba"
 const val APP_VERSION = "0.1.0-alpha.8"
@@ -96,6 +96,18 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_LAYERS_ENABLED, false)
         set(value) = prefs.edit().putBoolean(KEY_LAYERS_ENABLED, value).apply()
 
+    /**
+     * Tile dedup (Phase 2.2): upscale each unique 8x8 tile once and
+     * reuse it everywhere, instead of MMPX-upscaling whole layers.
+     * Pure performance win — the picture is pixel-identical to the
+     * layer path. Default OFF. Inert when layers are off. Applies
+     * on the next game launch, like the other display settings. A
+     * per-game preset may override it.
+     */
+    var tileDedupEnabled: Boolean
+        get() = prefs.getBoolean(KEY_TILE_DEDUP_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_TILE_DEDUP_ENABLED, value).apply()
+
     /** Audio volume, 0..100 percent. Placeholder wiring: the player
      *  reads this when it builds its AudioTrack in a later build. */
     var volumePercent: Int
@@ -108,6 +120,7 @@ class SettingsStore(context: Context) {
         deDither = deDither,
         renderResolution = renderResolution,
         layersEnabled = layersEnabled,
+        tileDedupEnabled = tileDedupEnabled,
     )
 
     companion object {
@@ -116,6 +129,7 @@ class SettingsStore(context: Context) {
         const val KEY_DE_DITHER = "de_dither"
         const val KEY_RENDER_RESOLUTION = "render_resolution"
         const val KEY_LAYERS_ENABLED = "layers_enabled"
+        const val KEY_TILE_DEDUP_ENABLED = "tile_dedup_enabled"
         const val KEY_VOLUME = "volume"
     }
 }
@@ -136,6 +150,7 @@ fun SettingsScreen(
     var colorCorrection by remember { mutableFloatStateOf(settings.colorCorrectionPercent.toFloat()) }
     var deDither by remember { mutableStateOf(settings.deDither) }
     var layersEnabled by remember { mutableStateOf(settings.layersEnabled) }
+    var tileDedupEnabled by remember { mutableStateOf(settings.tileDedupEnabled) }
     var volume by remember { mutableFloatStateOf(settings.volumePercent.toFloat()) }
     var notice by remember { mutableStateOf<String?>(null) }
 
@@ -205,6 +220,23 @@ fun SettingsScreen(
             "Composites the BG and sprite layers on the GPU at display " +
                 "resolution, instead of upscaling the finished frame. " +
                 "Experimental — off by default. Applies on the next launch.",
+            color = AtomicColors.muted,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        ToggleRow(
+            label = "Tile dedup",
+            checked = tileDedupEnabled,
+            onChange = {
+                tileDedupEnabled = it
+                settings.tileDedupEnabled = it
+            },
+        )
+        Text(
+            "Upscales each unique 8x8 tile once and reuses it everywhere, " +
+                "instead of upscaling whole layers. Same picture — faster. " +
+                "Needs per-layer framebuffers on. Experimental — off by " +
+                "default. Applies on the next launch.",
             color = AtomicColors.muted,
             fontSize = 13.sp,
             modifier = Modifier.padding(top = 8.dp),

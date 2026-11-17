@@ -7,8 +7,9 @@ no texture packs, no AI, no CRT/LCD modes.
 - **Package:** `app.atomic` · **Licence:** GPL-3.0 (see `LICENSE`)
 - **Emulation core:** mGBA, MPL-2.0 — built from the fork
   [DocBobert6/mgba](https://github.com/DocBobert6/mgba), pinned commit
-  `c437357d0a038bb9efd4ba4d9bd73e84ac820aa2` (mGBA 0.11.0 plus the
-  Atomic Phase 2.1 per-layer framebuffer patch).
+  `3644ff5fd1eec052d17c5b7e172b7661c715c693` (mGBA 0.11.0 plus the
+  Atomic Phase 2.1 per-layer framebuffer and Phase 2.2 tile-dedup
+  patches).
   See `CORE.md` for the pin, the build route, and the bridge options.
   Third-party notices live in `NOTICE` (also in-app, under Licences).
 - **Picture (Phase 1):** GBA colour correction in the core, before
@@ -22,6 +23,11 @@ no texture packs, no AI, no CRT/LCD modes.
   each BG and OBJ captured pre-blend and composited once at the
   display resolution (Settings → Per-layer framebuffers, off by
   default). See `CORE.md` for the core patch.
+- **Picture (Phase 2.2, experimental):** tile dedup — each unique
+  8×8 tile is upscaled once into a shared atlas and stamped
+  everywhere, instead of upscaling whole layers (Settings → Tile
+  dedup, off by default, needs per-layer framebuffers on). Same
+  picture, faster. See `CORE.md` for the core patch.
 - **Device gate:** the in-app benchmark harness (Developer screen)
   measures frame delivery on the device; the Phase 1 gate is
   avg ≥ 59.5 fps, p95 ≤ 18.0 ms, dropped ≤ 1% over a 600-frame
