@@ -77,6 +77,19 @@ object Benchmark {
     @Volatile
     var drawPath: String = "plain-bitmap"
 
+    /**
+     * The internal render target height (pixels) the GL chain
+     * actually rendered at when the last capture was taken — the
+     * resolved height for the Render resolution setting (see
+     * resolveTargetHeight), copied from the renderer each frame
+     * (see GameScreen). Default is the stage-1 target; on the
+     * plain-bitmap fallback path it stays at the last GL value (or
+     * the default before any GL frame), and the draw path recorded
+     * alongside it says which path produced the frames.
+     */
+    @Volatile
+    var outputTargetHeightPx: Int = OutputTarget.HEIGHT_1080P
+
     /** Title of the game running when the last capture was taken. */
     @Volatile
     var currentGame: String? = null
@@ -281,7 +294,7 @@ object Benchmark {
         field("game", str(captureGame ?: currentGame))
         field("chain", str(chain))
         field("draw_path", str(drawPath))
-        field("output_target_height_px", OutputTarget.CURRENT_HEIGHT.toString())
+        field("output_target_height_px", outputTargetHeightPx.toString())
         field("capture_frames", result.frames.toString())
         field("capture_target_frames", result.targetFrames.toString())
         field("capture_completed", result.completed.toString())

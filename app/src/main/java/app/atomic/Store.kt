@@ -28,6 +28,8 @@ data class GlobalDisplayDefaults(
     val upscaler: String = PresetStore.UPSCALER_SCALFX,
     val colorCorrection: Float = 0.5f,
     val deDither: Boolean = true,
+    /** Render resolution setting (auto / 1080p / 4k); see PresetStore. */
+    val renderResolution: String = PresetStore.RESOLUTION_AUTO,
 )
 
 object PresetStore {
@@ -35,6 +37,21 @@ object PresetStore {
     const val UPSCALER_MMPX = "mmpx"
     const val UPSCALER_XBRZ = "xbrz"
     val UPSCALERS = listOf(UPSCALER_SCALFX, UPSCALER_MMPX, UPSCALER_XBRZ)
+
+    /**
+     * Render resolution settings (alpha.7, Robert's choice: a Settings
+     * choice, not a toggle). Auto follows the display (the plan's
+     * rule: 4K on a 4K display, the phone's panel on the phone);
+     * 1080p locks the 6.75x internal path; 4K forces the 13.5x
+     * internal render, downsampled to the panel on a 1080p display
+     * (supersampling). The setting is global only in this build: a
+     * per-game preset does not override it. See resolveTargetHeight()
+     * in DisplayRenderer.kt for how a setting becomes a target height.
+     */
+    const val RESOLUTION_AUTO = "auto"
+    const val RESOLUTION_1080P = "1080p"
+    const val RESOLUTION_4K = "4k"
+    val RESOLUTIONS = listOf(RESOLUTION_AUTO, RESOLUTION_1080P, RESOLUTION_4K)
 
     fun defaultPreset(): GamePreset = GamePreset()
 
@@ -45,12 +62,15 @@ object PresetStore {
             colorCorrection = (preset.colorCorrection ?: defaults.colorCorrection)
                 .coerceIn(0f, 1f),
             deDither = preset.deDither ?: defaults.deDither,
+            renderResolution = defaults.renderResolution
+                .takeIf { it in RESOLUTIONS } ?: RESOLUTION_AUTO,
         )
 
     data class ResolvedPreset(
         val upscaler: String,
         val colorCorrection: Float,
         val deDither: Boolean,
+        val renderResolution: String = RESOLUTION_AUTO,
     )
 
     /** Minimal JSON writer for the three known keys. */

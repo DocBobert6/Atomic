@@ -181,9 +181,14 @@ fun GameScreen(
             // Keep the harness's draw-path label current (the chain
             // name only changes when the preset does, so this writes
             // only on change; the per-frame cost is one short string
-            // next to setFrame's bitmap copy).
+            // next to setFrame's bitmap copy). The active target
+            // height rides along the same way, so a capture's JSON
+            // is unambiguous about which resolution it was measured
+            // at (0 = the renderer has not drawn yet).
             val path = renderer.drawPath()
             if (path != Benchmark.drawPath) Benchmark.drawPath = path
+            val height = renderer.glRenderer?.activeTargetHeight ?: 0
+            if (height > 0) Benchmark.outputTargetHeightPx = height
         }
     }
 

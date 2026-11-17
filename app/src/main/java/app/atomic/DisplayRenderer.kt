@@ -11,9 +11,13 @@ import android.opengl.GLSurfaceView
 // when GL is unavailable or the chain fails to initialise.
 //
 // Framing is a parameter, not a constant: the final resample target
-// is 1080p now and 4K later (see CORE.md). In both stages the rule
-// is the same — scale to the limiting dimension, keep the 3:2 game
-// aspect exactly, pillarbox the sides, never stretch or crop.
+// comes from the Render resolution setting (Auto / 1080p / 4K, see
+// resolveTargetHeight). In every case the rule is the same — scale
+// to the limiting dimension, keep the 3:2 game aspect exactly,
+// pillarbox the sides, never stretch or crop. The internal render
+// target and the on-screen rect are separate: on a 1080p display
+// with 4K forced, the chain renders at 3240x2160 and the final
+// pass downsamples it to the 1620x1080 screen rect (supersampling).
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /** The GBA's native picture: 240 x 160, exactly 3:2. */
@@ -28,11 +32,40 @@ object OutputTarget {
     /** Stage 2 (later): 4K — 13.5x, game area 3240x2160. */
     const val HEIGHT_4K = 2160
 
-    /** The current stage's target. Change this one constant for 4K:
-     *  the chain is resolution-independent, so nothing else moves —
-     *  Framing.gameArea() and the JINC2 target follow it. */
+    /**
+     * The stage-1 default target, used when no setting has resolved
+     * a height yet (benchmark default, framing default). The active
+     * height at runtime comes from the Render resolution setting via
+     * [resolveTargetHeight]; this constant is not the active target.
+     */
     const val CURRENT_HEIGHT = HEIGHT_1080P
 }
+
+/**
+ * Resolves a Render resolution setting to the internal render
+ * target height, in pixels, for a display of [displayWidth] x
+ * [displayHeight]. Pure, so the rule is unit-testable (see
+ * RenderResolutionTest).
+ *
+ *   * "1080p" locks the 6.75x path (target 1080), whatever the display.
+ *   * "4k" forces the 13.5x path (target 2160), whatever the display.
+ *   * "auto" (and any unknown value) follows the display: the
+ *     limiting dimension as a height — 1080 on a 1080p display,
+ *     2160 on a 4K display, the display's own game-area height on
+ *     anything else (e.g. 1440 on a 1440p display).
+ */
+fun resolveTargetHeight(setting: String, displayWidth: Int, displayHeight: Int): Int =
+    when (setting) {
+        PresetStore.RESOLUTION_1080P -> OutputTarget.HEIGHT_1080P
+        PresetStore.RESOLUTION_4K -> OutputTarget.HEIGHT_4K
+        else -> {
+            val scale = minOf(
+                displayWidth.toFloat() / GAME_WIDTH,
+                displayHeight.toFloat() / GAME_HEIGHT,
+            ).coerceAtLeast(1f)
+            (GAME_HEIGHT * scale).toInt()
+        }
+    }
 
 /**
  * Framing math, shared by the GL renderer and the fallback path.
@@ -63,6 +96,26 @@ object Framing {
             height = height,
             offsetX = (displayWidth - width) / 2,
             offsetY = (displayHeight - height) / 2,
+        )
+    }
+
+    /**
+     * The internal render target for a resolved height: the GBA
+     * picture scaled by targetHeight/160, with no display involved.
+     * 1080 -> 1620x1080, 2160 -> 3240x2160. The JINC2 pass renders
+     * into this size; the final pass then draws it into the
+     * on-screen [gameArea] rect (a downsample when the target is
+     * taller than the display allows, e.g. 4K forced on a 1080p
+     * display — supersampling — and 1:1 otherwise).
+     */
+    fun targetGameArea(targetHeight: Int): Area {
+        val scale = (targetHeight.coerceAtLeast(1) / GAME_HEIGHT.toFloat())
+            .coerceAtLeast(1f)
+        return Area(
+            width = (GAME_WIDTH * scale).toInt(),
+            height = (GAME_HEIGHT * scale).toInt(),
+            offsetX = 0,
+            offsetY = 0,
         )
     }
 

@@ -48,9 +48,21 @@ import javax.microedition.khronos.opengles.GL10
 // Cost shape (the survey's budget): the expensive pattern work runs
 // at 1x-3x intermediates (240x160 / 720x480 / 480x320); only JINC2
 // and RCAS touch full game-area resolution — two full-res passes,
-// not ten. The chain is resolution-independent: 4K later means only
-// OutputTarget.CURRENT_HEIGHT changes (1620x1080 -> 3240x2160);
-// Framing.gameArea() and the JINC2 target follow it.
+// not ten. The chain is resolution-independent: the Render
+// resolution setting (Auto / 1080p / 4K) resolves a target height
+// (see resolveTargetHeight), JINC2 renders into the internal game
+// area at that height, and the final pass draws it into the
+// on-screen game-area rect. On a 1080p display with 4K forced the
+// final pass downsamples 3240x2160 to 1620x1080 (supersampling);
+// the game target uses linear filtering so that downsample is a
+// real filter, not a point sample.
+//
+// A resolution change must rebuild the render-target pool (see
+// runChain): the pool is keyed by size, and the game target lives
+// at the internal area size, so a stale pool across a change would
+// hand the chain a target of the old size. The pool is dropped and
+// rebuilt whenever the resolved height changes — never reused
+// across the change.
 //
 // Shaders live in app/src/main/assets/shaders/. The libretro passes
 // (ScaleFX, rAA, JINC2, RCAS) are MIT adaptations to ES 3.00 — see
@@ -193,6 +205,17 @@ class AtomicGlRenderer(
     private var surfaceHeight = 0
     private var frameCount = 0
 
+    /**
+     * The resolved internal target height the current render-target
+     * pool was built for (0 = not yet resolved on this context).
+     * Set in runChain(); a change there drops and rebuilds the pool
+     * (see runChain). Read by the player to record the active
+     * resolution in the benchmark output.
+     */
+    @Volatile
+    var activeTargetHeight: Int = 0
+        private set
+
     /** Last chain actually drawn (or "" before the first frame). */
     @Volatile
     var activeChain: String = ""
@@ -251,10 +274,13 @@ class AtomicGlRenderer(
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
         // A (re)created surface means a fresh GL context: every program
         // and target ID from a previous context is dead. Drop them so
-        // they are rebuilt; do not try to delete the dead IDs.
+        // they are rebuilt; do not try to delete the dead IDs. The
+        // target height resets too, so runChain() rebuilds the pool
+        // for the resolved height on the first frame.
         programs.clear()
         targets.clear()
         framePool.beginFrame()
+        activeTargetHeight = 0
         srcTexture = createSourceTexture()
         srcAllocated = false
         quadBuffer = makeQuad()
@@ -296,10 +322,38 @@ class AtomicGlRenderer(
 
     private fun runChain() {
         val preset = host.preset
-        val area = Framing.gameArea(surfaceWidth, surfaceHeight)
-        if (area.width <= 0 || area.height <= 0) {
+        // Resolve the internal target height from the Render
+        // resolution setting and the surface size (Auto follows the
+        // display; 1080p / 4K force their heights). The on-screen
+        // rect is the display-limited game area at that height; the
+        // internal area is the JINC2 output size at that height.
+        // They are equal except when the display is smaller than the
+        // target (4K forced on a 1080p display: 3240x2160 rendered,
+        // 1620x1080 shown — supersampling).
+        val resolvedHeight = resolveTargetHeight(
+            preset.renderResolution, surfaceWidth, surfaceHeight,
+        )
+        val screenArea = Framing.gameArea(surfaceWidth, surfaceHeight, resolvedHeight)
+        val internalArea = Framing.targetGameArea(resolvedHeight)
+        if (screenArea.width <= 0 || screenArea.height <= 0 ||
+            internalArea.width <= 0 || internalArea.height <= 0
+        ) {
             clearCharcoal()
             return
+        }
+        // Resolution change: the render-target pool is keyed by
+        // size, and the game target lives at the internal area size
+        // — so drop every target and rebuild for the new size. A
+        // stale pool across a change would hand the chain a target
+        // of the old size (the alpha.6 pool corruption, per size).
+        // This also covers rotation with Auto, where the surface
+        // size (and so the resolved height) changes under a running
+        // renderer. Settings changed mid-game apply on the next
+        // launch (see GameScreen), so in practice this fires on
+        // rotation and on the first frame.
+        if (resolvedHeight != activeTargetHeight) {
+            releaseTargets()
+            activeTargetHeight = resolvedHeight
         }
         // Pillarbox first: the final pass only draws inside the game
         // area, so the sides must already be charcoal.
@@ -336,22 +390,31 @@ class AtomicGlRenderer(
             curH = outH
         }
 
-        // JINC2-sharper: intermediate -> game area.
-        val gameTarget = getTarget(area.width, area.height, curTex)
+        // JINC2-sharper: intermediate -> internal game area. The
+        // game target uses linear filtering: the final pass samples
+        // it, and when the internal area is larger than the screen
+        // rect (4K forced on a 1080p display) that sample is a
+        // downsample — linear filtering makes it a real filter
+        // (supersampling), not a point sample. At 1:1 the RCAS taps
+        // land on texel centres, so linear and nearest agree.
+        val gameTarget = getTarget(
+            internalArea.width, internalArea.height, curTex, linearFilter = true,
+        )
         drawPass(
             PassSpec("jinc2", "jinc2-sharper.vert", "jinc2-sharper.frag", 1f, 1f),
             curTex, curW, curH, gameTarget,
         )
-        // RCAS: game area -> screen, viewport = the game area rect.
-        // The final pass samples its input flipped whenever the
-        // FBO-pass count is odd (see chainNeedsFinalFlip): each FBO
-        // pass toggles the image vertically, and an odd count leaves
-        // the game target upside down.
+        // RCAS: internal game area -> screen, viewport = the
+        // on-screen game-area rect. The final pass samples its input
+        // flipped whenever the FBO-pass count is odd (see
+        // chainNeedsFinalFlip): each FBO pass toggles the image
+        // vertically, and an odd count leaves the game target upside
+        // down.
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-        GLES30.glViewport(area.offsetX, area.offsetY, area.width, area.height)
+        GLES30.glViewport(screenArea.offsetX, screenArea.offsetY, screenArea.width, screenArea.height)
         drawPassToScreen(
             PassSpec("rcas", "rcas.vert", "rcas.frag", 1f, 1f),
-            gameTarget.texture, area.width, area.height,
+            gameTarget.texture, internalArea.width, internalArea.height,
             flipV = chainNeedsFinalFlip(preset),
         )
         activeChain = chainName()
@@ -498,7 +561,21 @@ class AtomicGlRenderer(
         return id
     }
 
-    private fun getTarget(width: Int, height: Int, vararg excludeTex: Int): GlTarget {
+    private fun getTarget(
+        width: Int,
+        height: Int,
+        vararg excludeTex: Int,
+        /**
+         * Linear min/mag filtering instead of nearest. Only the
+         * JINC2 game target uses this: it is a colour image sampled
+         * by the final pass, and when it is larger than the screen
+         * rect (4K forced on a 1080p display) the final pass
+         * downsamples it — linear filtering makes that a real
+         * filter. Intermediate targets stay nearest: they carry
+         * tag/metric data and shaders that sample texel-exact.
+         */
+        linearFilter: Boolean = false,
+    ): GlTarget {
         val pool = targets.getOrPut(Pair(width, height)) { mutableListOf() }
         val exclude = excludeTex.toSet()
         // Never the input texture, never the extra texture — and
@@ -515,8 +592,9 @@ class AtomicGlRenderer(
         target.fbo = fboIds[0]
         target.texture = texIds[0]
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, target.texture)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST)
+        val filter = if (linearFilter) GLES30.GL_LINEAR else GLES30.GL_NEAREST
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, filter)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, filter)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
         // Metric/tag intermediates (ScaleFX passes 0-3) carry packed

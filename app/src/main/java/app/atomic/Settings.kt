@@ -40,9 +40,10 @@ import kotlinx.coroutines.delay
 
 // Atomic — settings, licences, about, developer.
 //
-// Display choices (upscaler, colour correction, de-dither) are
-// stored here as global defaults and applied by the renderer later;
-// a per-game preset overrides them (see Store.kt).
+// Display choices (upscaler, render resolution, colour correction,
+// de-dither) are stored here as global defaults and applied by the
+// renderer later; a per-game preset overrides them (see Store.kt) —
+// except render resolution, which is global only in this build.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 const val CORE_PIN = "7a12d6d4b9acb14c0ae62c9166b6a2f3d08007f6"
@@ -69,6 +70,21 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_DE_DITHER, true)
         set(value) = prefs.edit().putBoolean(KEY_DE_DITHER, value).apply()
 
+    /**
+     * Render resolution (alpha.7): "auto" (follows the display),
+     * "1080p" (locks the 6.75x internal path) or "4k" (forces the
+     * 13.5x internal render, downsampled to the panel on a 1080p
+     * display). Default Auto. Applies on the next game launch, like
+     * the other display settings.
+     */
+    var renderResolution: String
+        get() = prefs.getString(KEY_RENDER_RESOLUTION, PresetStore.RESOLUTION_AUTO)
+            ?.takeIf { it in PresetStore.RESOLUTIONS } ?: PresetStore.RESOLUTION_AUTO
+        set(value) = prefs.edit().putString(
+            KEY_RENDER_RESOLUTION,
+            value.takeIf { it in PresetStore.RESOLUTIONS } ?: PresetStore.RESOLUTION_AUTO,
+        ).apply()
+
     /** Audio volume, 0..100 percent. Placeholder wiring: the player
      *  reads this when it builds its AudioTrack in a later build. */
     var volumePercent: Int
@@ -79,12 +95,14 @@ class SettingsStore(context: Context) {
         upscaler = upscaler,
         colorCorrection = colorCorrectionPercent / 100f,
         deDither = deDither,
+        renderResolution = renderResolution,
     )
 
     companion object {
         const val KEY_UPSCALER = "upscaler"
         const val KEY_COLOR_CORRECTION = "color_correction"
         const val KEY_DE_DITHER = "de_dither"
+        const val KEY_RENDER_RESOLUTION = "render_resolution"
         const val KEY_VOLUME = "volume"
     }
 }
@@ -101,6 +119,7 @@ fun SettingsScreen(
     val context = LocalContext.current
     val settings = remember { SettingsStore(context.applicationContext) }
     var upscaler by remember { mutableStateOf(settings.upscaler) }
+    var renderResolution by remember { mutableStateOf(settings.renderResolution) }
     var colorCorrection by remember { mutableFloatStateOf(settings.colorCorrectionPercent.toFloat()) }
     var deDither by remember { mutableStateOf(settings.deDither) }
     var volume by remember { mutableFloatStateOf(settings.volumePercent.toFloat()) }
@@ -123,6 +142,27 @@ fun SettingsScreen(
                 upscaler = choice
                 settings.upscaler = choice
             },
+        )
+        Text(
+            "Render resolution",
+            color = AtomicColors.onBackground,
+            fontSize = 15.sp,
+            modifier = Modifier.padding(top = 12.dp, bottom = 8.dp),
+        )
+        ResolutionSelector(
+            selected = renderResolution,
+            onSelect = { choice ->
+                renderResolution = choice
+                settings.renderResolution = choice
+            },
+        )
+        Text(
+            "Auto follows the display. 4K renders at 3240x2160 and " +
+                "downsamples to the panel — sharper on a 1080p screen, " +
+                "heavier on the GPU. Applies on the next launch.",
+            color = AtomicColors.muted,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 8.dp),
         )
         SliderRow(
             label = "Colour correction",
@@ -267,7 +307,8 @@ fun DevScreen(onBack: () -> Unit, onOpenTrace: () -> Unit, modifier: Modifier = 
 
     val chain = "upscaler=${settings.upscaler}, colour=${settings.colorCorrectionPercent}%, " +
         "de-dither=${if (settings.deDither) "on" else "off"}, " +
-        "target=${OutputTarget.CURRENT_HEIGHT}p, draw=${Benchmark.drawPath}"
+        "resolution=${settings.renderResolution}, " +
+        "target=${Benchmark.outputTargetHeightPx}p, draw=${Benchmark.drawPath}"
 
     Column(
         modifier = modifier
@@ -374,7 +415,8 @@ fun DevScreen(onBack: () -> Unit, onOpenTrace: () -> Unit, modifier: Modifier = 
         InfoRow(label = "Upscaler", value = settings.upscaler)
         InfoRow(label = "Colour correction", value = "${settings.colorCorrectionPercent}%")
         InfoRow(label = "De-dither", value = if (settings.deDither) "on" else "off")
-        InfoRow(label = "Output target", value = "${OutputTarget.CURRENT_HEIGHT}p")
+        InfoRow(label = "Render resolution", value = settings.renderResolution)
+        InfoRow(label = "Output target", value = "${Benchmark.outputTargetHeightPx}p")
 
         Spacer(Modifier.height(16.dp))
         Text("Build info", color = AtomicColors.indigo, fontSize = 13.sp, fontWeight = FontWeight.Bold)
@@ -464,6 +506,16 @@ private fun ChainSelector(selected: String, onSelect: (String) -> Unit) {
         ChainOption(label = "ScaleFX", value = PresetStore.UPSCALER_SCALFX, selected = selected, onSelect = onSelect)
         ChainOption(label = "MMPX", value = PresetStore.UPSCALER_MMPX, selected = selected, onSelect = onSelect)
         ChainOption(label = "xBRZ", value = PresetStore.UPSCALER_XBRZ, selected = selected, onSelect = onSelect)
+    }
+}
+
+/** Render resolution choice: Auto / 1080p / 4K (alpha.7). */
+@Composable
+private fun ResolutionSelector(selected: String, onSelect: (String) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ChainOption(label = "Auto", value = PresetStore.RESOLUTION_AUTO, selected = selected, onSelect = onSelect)
+        ChainOption(label = "1080p", value = PresetStore.RESOLUTION_1080P, selected = selected, onSelect = onSelect)
+        ChainOption(label = "4K", value = PresetStore.RESOLUTION_4K, selected = selected, onSelect = onSelect)
     }
 }
 
