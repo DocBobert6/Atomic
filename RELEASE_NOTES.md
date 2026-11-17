@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.5
+# Atomic 0.1.0-alpha.6
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -41,10 +41,13 @@ gentle final sharpen, targeting 1080p first.
 
 ## Bug fixes
 
-- Game import now works: the header check was comparing against
-  the original Game Boy logo instead of the GBA logo, so every
-  real GBA game was rejected. It now validates the full GBA logo,
-  and `.gba` files and `.zip` files import, singly and by folder.
+- De-dither no longer breaks the picture: with de-dither on, games
+  showed random coloured speckles (ScaleFX, xBRZ) or appeared
+  upside down (MMPX). The display chain reused a render target the
+  chain still needed, and the final pass did not correct the
+  vertical flip when de-dither added a pass. Leaving the player is
+  also safer: the session now finishes its threads before unloading
+  the core, so going back no longer risks a crash.
 
 ## Maintenance
 
