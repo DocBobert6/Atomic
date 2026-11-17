@@ -1,0 +1,525 @@
+package app.atomic
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.opengl.GLES30
+import android.opengl.GLSurfaceView
+import android.opengl.GLUtils
+import android.util.Log
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.opengles.GL10
+
+// Atomic — Phase 1 display chain, GLES 3.0 renderer.
+//
+// Chain order (fixed by the plan; never any known-bad ordering):
+//   de-dither @1x (Atomic's own pass; mdapt is NOT used) — optional,
+//     skipped entirely when the preset turns de-dither off
+//   -> upscaler: ScaleFX 3x + rAA (default), or MMPX 2x (per-game)
+//      xBRZ has no verified GPU implementation in this pipeline, so a
+//      preset asking for xbrz falls back to ScaleFX (see chainName())
+//   -> JINC2-sharper resample to the game area (1620x1080 at 1080p)
+//   -> RCAS gentle sharpen LAST, straight to the screen
+//   Interframe blending: OFF, always. Colour correction: NOT here —
+//   it happens in the core (bridge track); this renderer adds no
+//   second gamma/colour pass.
+//
+// Cost shape (the survey's budget): the expensive pattern work runs
+// at 1x-3x intermediates (240x160 / 720x480 / 480x320); only JINC2
+// and RCAS touch full game-area resolution — two full-res passes,
+// not ten. The chain is resolution-independent: 4K later means only
+// OutputTarget.CURRENT_HEIGHT changes (1620x1080 -> 3240x2160);
+// Framing.gameArea() and the JINC2 target follow it.
+//
+// Shaders live in app/src/main/assets/shaders/. The libretro passes
+// (ScaleFX, rAA, JINC2, RCAS) are MIT adaptations to ES 3.00 — see
+// scripts/adapt-shaders.py; dedither + mmpx are Atomic's own code.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+private const val TAG = "AtomicGL"
+
+/** Which extra texture a pass reads besides its main input. */
+private enum class Extra {
+    NONE,
+    /** ScaleFX pass 2 reads the pass-0 metric output. */
+    PASS0,
+    /** ScaleFX pass 4 reads the chain source (the de-dithered frame). */
+    SOURCE,
+}
+
+private data class PassSpec(
+    val name: String,
+    val vertAsset: String,
+    val fragAsset: String,
+    /** Output width/height as a multiple of the input size. */
+    val outScaleX: Float,
+    val outScaleY: Float,
+    val extra: Extra = Extra.NONE,
+)
+
+private class GlTarget(val width: Int, val height: Int) {
+    var fbo = 0
+    var texture = 0
+    var floatFormat = false
+}
+
+private class GlProgram(val vertAsset: String, val fragAsset: String) {
+    var id = 0
+    var compiled = false
+}
+
+/**
+ * The GLES chain. Constructed on the UI thread (it only holds the
+ * asset manager); all GL work happens on the GLSurfaceView thread
+ * inside [onSurfaceCreated]/[onDrawFrame].
+ */
+class AtomicGlRenderer(
+    context: Context,
+    private val host: DisplayRenderer,
+) : GLSurfaceView.Renderer {
+
+    private val assets = context.applicationContext.assets
+
+    private val programs = mutableMapOf<String, GlProgram>()
+    /** One pool per size: a pass must never render into a target whose
+     *  texture it is also reading (an FBO feedback loop is undefined
+     *  behaviour), so getTarget() hands out a different target than
+     *  the pass's input and extra textures. */
+    private val targets = mutableMapOf<Pair<Int, Int>, MutableList<GlTarget>>()
+
+    private var srcTexture = 0
+    private var srcAllocated = false
+    private var quadBuffer: FloatBuffer? = null
+
+    private var surfaceWidth = 0
+    private var surfaceHeight = 0
+    private var frameCount = 0
+
+    /** Last chain actually drawn (or "" before the first frame). */
+    @Volatile
+    var activeChain: String = ""
+        private set
+
+    @Volatile
+    var failed = false
+        private set
+
+    /** The chain for the current preset, e.g. "gl:dedither>scalefx3x+raa>jinc2>rcas". */
+    fun chainName(): String {
+        val preset = host.preset
+        val up = when (preset.upscaler) {
+            PresetStore.UPSCALER_MMPX -> "mmpx2x"
+            PresetStore.UPSCALER_XBRZ -> "scalefx3x+raa[xbrz->scalefx]"
+            else -> "scalefx3x+raa"
+        }
+        val pre = if (preset.deDither) "dedither>" else ""
+        return "gl:$pre$up>jinc2>rcas"
+    }
+
+    // ---- Pass lists -------------------------------------------------
+
+    private fun buildPasses(preset: PresetStore.ResolvedPreset): List<PassSpec> {
+        val passes = mutableListOf<PassSpec>()
+        if (preset.deDither) {
+            passes += PassSpec("dedither", "common.vert", "dedither.frag", 1f, 1f)
+        }
+        when (preset.upscaler) {
+            PresetStore.UPSCALER_MMPX -> {
+                passes += PassSpec("mmpx2x", "common.vert", "mmpx-2x.frag", 2f, 2f)
+            }
+            else -> {
+                // ScaleFX 3x + rAA. xBRZ falls back here: no verified GPU
+                // xBRZ exists in this pipeline (a CPU xBRZ would burn the
+                // emulation thread), so it is left out rather than faked.
+                passes += PassSpec("scalefx0", "scalefx-pass0.vert", "scalefx-pass0.frag", 1f, 1f)
+                passes += PassSpec("scalefx1", "scalefx-pass1.vert", "scalefx-pass1.frag", 1f, 1f)
+                passes += PassSpec("scalefx2", "scalefx-pass2.vert", "scalefx-pass2.frag", 1f, 1f, Extra.PASS0)
+                passes += PassSpec("scalefx3", "scalefx-pass3.vert", "scalefx-pass3.frag", 1f, 1f)
+                passes += PassSpec("scalefx4", "scalefx-pass4.vert", "scalefx-pass4.frag", 3f, 3f, Extra.SOURCE)
+                passes += PassSpec("raa0", "raa-pass0.vert", "raa-pass0.frag", 1f, 1f)
+                passes += PassSpec("raa1", "raa-pass1.vert", "raa-pass1.frag", 1f, 1f)
+            }
+        }
+        // JINC2-sharper to the game area, then RCAS last, to the screen.
+        // Their sizes are absolute (the game area), not a multiple of the
+        // input, so they are appended by runChain(), not here.
+        return passes
+    }
+
+    // ---- GLSurfaceView.Renderer -------------------------------------
+
+    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+        GLES30.glDisable(GLES30.GL_BLEND)
+        GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+        // A (re)created surface means a fresh GL context: every program
+        // and target ID from a previous context is dead. Drop them so
+        // they are rebuilt; do not try to delete the dead IDs.
+        programs.clear()
+        targets.clear()
+        srcTexture = createSourceTexture()
+        srcAllocated = false
+        quadBuffer = makeQuad()
+    }
+
+    override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
+        surfaceWidth = width
+        surfaceHeight = height
+        // The game-area target depends on the surface size; drop all
+        // intermediate targets so they are rebuilt at the new size.
+        releaseTargets()
+    }
+
+    override fun onDrawFrame(gl: GL10?) {
+        if (failed) {
+            clearCharcoal()
+            return
+        }
+        val bitmap = host.pendingFrame
+        if (bitmap == null && frameCount == 0) {
+            clearCharcoal()
+            return
+        }
+        if (bitmap != null) {
+            uploadSource(bitmap)
+            host.clearPendingFrame(bitmap)
+            frameCount++
+        }
+        runCatching { runChain() }.onFailure { e ->
+            Log.w(TAG, "chain failed, falling back to plain bitmap", e)
+            failed = true
+            host.onGlFailed()
+            clearCharcoal()
+        }
+    }
+
+    // ---- Chain execution --------------------------------------------
+
+    private fun runChain() {
+        val preset = host.preset
+        val area = Framing.gameArea(surfaceWidth, surfaceHeight)
+        if (area.width <= 0 || area.height <= 0) {
+            clearCharcoal()
+            return
+        }
+        // Pillarbox first: the final pass only draws inside the game
+        // area, so the sides must already be charcoal.
+        clearCharcoal()
+
+        var curTex = srcTexture
+        var curW = GAME_WIDTH
+        var curH = GAME_HEIGHT
+        // The chain source is the frame as ScaleFX pass 0 saw it: the
+        // de-dithered frame when de-dither is on, else the raw upload.
+        // ScaleFX pass 4 reads it as PassPrev5 (5 passes back).
+        var chainSourceTex = srcTexture
+        var pass0Tex = 0
+
+        for (spec in buildPasses(preset)) {
+            val outW = (curW * spec.outScaleX).toInt()
+            val outH = (curH * spec.outScaleY).toInt()
+            val extraTex = when (spec.extra) {
+                Extra.NONE -> 0
+                Extra.PASS0 -> pass0Tex
+                Extra.SOURCE -> chainSourceTex
+            }
+            // Never the input texture, never the extra texture.
+            val target = getTarget(outW, outH, curTex, extraTex)
+            drawPass(spec, curTex, curW, curH, target, extraTex, GAME_WIDTH, GAME_HEIGHT)
+            if (spec.name == "scalefx0") pass0Tex = target.texture
+            if (spec.name == "dedither") chainSourceTex = target.texture
+            curTex = target.texture
+            curW = outW
+            curH = outH
+        }
+
+        // JINC2-sharper: intermediate -> game area.
+        val gameTarget = getTarget(area.width, area.height, curTex)
+        drawPass(
+            PassSpec("jinc2", "jinc2-sharper.vert", "jinc2-sharper.frag", 1f, 1f),
+            curTex, curW, curH, gameTarget,
+        )
+        // RCAS: game area -> screen, viewport = the game area rect.
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        GLES30.glViewport(area.offsetX, area.offsetY, area.width, area.height)
+        drawPassToScreen(
+            PassSpec("rcas", "rcas.vert", "rcas.frag", 1f, 1f),
+            gameTarget.texture, area.width, area.height,
+        )
+        activeChain = chainName()
+        host.markConsumed()
+        checkGl("runChain")
+    }
+
+    /**
+     * Draws one pass into [target]. The final pass uses
+     * [drawPassToScreen] instead, so its viewport is the game area.
+     */
+    private fun drawPass(
+        spec: PassSpec,
+        inTex: Int,
+        inW: Int,
+        inH: Int,
+        target: GlTarget,
+        extraTex: Int = 0,
+        extraW: Int = 0,
+        extraH: Int = 0,
+    ) {
+        val program = getProgram(spec.vertAsset, spec.fragAsset)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, target.fbo)
+        GLES30.glViewport(0, 0, target.width, target.height)
+        bindAndDraw(program, spec, inTex, inW, inH, target.width, target.height, extraTex, extraW, extraH)
+    }
+
+    private fun drawPassToScreen(
+        spec: PassSpec,
+        inTex: Int,
+        inW: Int,
+        inH: Int,
+    ) {
+        val program = getProgram(spec.vertAsset, spec.fragAsset)
+        // Viewport (the game area) was set by the caller.
+        bindAndDraw(program, spec, inTex, inW, inH, inW, inH)
+    }
+
+    private fun bindAndDraw(
+        program: GlProgram,
+        spec: PassSpec,
+        inTex: Int,
+        inW: Int,
+        inH: Int,
+        outW: Int,
+        outH: Int,
+        extraTex: Int = 0,
+        extraW: Int = 0,
+        extraH: Int = 0,
+    ) {
+        GLES30.glUseProgram(program.id)
+        // Main input on unit 0.
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, inTex)
+        setSampler(program.id, "Texture", 0)
+        setSampler(program.id, "s_p", 0) // jinc2's sampler name
+        setSampler(program.id, "uTexture", 0) // Atomic's own passes
+        // Extra input (ScaleFX pass 2 / pass 4) on unit 1.
+        if (extraTex != 0) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, extraTex)
+            setSampler(program.id, "PassPrev2Texture", 1)
+            setSampler(program.id, "PassPrev5Texture", 1)
+        }
+        // Libretro-style uniforms.
+        setVec2(program.id, "TextureSize", inW.toFloat(), inH.toFloat())
+        setVec2(program.id, "InputSize", inW.toFloat(), inH.toFloat())
+        setVec2(program.id, "OutputSize", outW.toFloat(), outH.toFloat())
+        setVec2(program.id, "PassPrev5TextureSize", inW.toFloat(), inH.toFloat())
+        setVec2(program.id, "PassPrev5InputSize", inW.toFloat(), inH.toFloat())
+        if (extraTex != 0) {
+            setVec2(program.id, "PassPrev2TextureSize", extraW.toFloat(), extraH.toFloat())
+        }
+        setInt(program.id, "FrameCount", frameCount)
+        setInt(program.id, "FrameDirection", 1)
+        setMat4Identity(program.id, "MVPMatrix")
+        // Atomic's own passes use a texel-size uniform instead.
+        setVec2(program.id, "uTexel", 1f / inW, 1f / inH)
+
+        val posLoc = GLES30.glGetAttribLocation(program.id, "VertexCoord")
+        val texLoc = GLES30.glGetAttribLocation(program.id, "TexCoord")
+        val quad = quadBuffer ?: return
+        if (posLoc >= 0) {
+            quad.position(0)
+            GLES30.glEnableVertexAttribArray(posLoc)
+            GLES30.glVertexAttribPointer(posLoc, 4, GLES30.GL_FLOAT, false, 6 * 4, quad)
+        }
+        if (texLoc >= 0) {
+            quad.position(4)
+            GLES30.glEnableVertexAttribArray(texLoc)
+            GLES30.glVertexAttribPointer(texLoc, 2, GLES30.GL_FLOAT, false, 6 * 4, quad)
+        }
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+        if (posLoc >= 0) GLES30.glDisableVertexAttribArray(posLoc)
+        if (texLoc >= 0) GLES30.glDisableVertexAttribArray(texLoc)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+    }
+
+    // ---- Program / target management ---------------------------------
+
+    private fun getProgram(vertAsset: String, fragAsset: String): GlProgram {
+        val key = "$vertAsset|$fragAsset"
+        programs[key]?.let { if (it.compiled) return it }
+        val program = GlProgram(vertAsset, fragAsset)
+        val vertSrc = assets.open("shaders/$vertAsset").bufferedReader().readText()
+        val fragSrc = assets.open("shaders/$fragAsset").bufferedReader().readText()
+        val vert = compileShader(GLES30.GL_VERTEX_SHADER, vertSrc, vertAsset)
+        val frag = compileShader(GLES30.GL_FRAGMENT_SHADER, fragSrc, fragAsset)
+        val id = GLES30.glCreateProgram()
+        GLES30.glAttachShader(id, vert)
+        GLES30.glAttachShader(id, frag)
+        GLES30.glLinkProgram(id)
+        val linkStatus = IntArray(1)
+        GLES30.glGetProgramiv(id, GLES30.GL_LINK_STATUS, linkStatus, 0)
+        if (linkStatus[0] == 0) {
+            val log = GLES30.glGetProgramInfoLog(id)
+            GLES30.glDeleteProgram(id)
+            throw IllegalStateException("link failed for $key: $log")
+        }
+        GLES30.glDeleteShader(vert)
+        GLES30.glDeleteShader(frag)
+        program.id = id
+        program.compiled = true
+        programs[key] = program
+        return program
+    }
+
+    private fun compileShader(type: Int, source: String, name: String): Int {
+        val id = GLES30.glCreateShader(type)
+        GLES30.glShaderSource(id, source)
+        GLES30.glCompileShader(id)
+        val status = IntArray(1)
+        GLES30.glGetShaderiv(id, GLES30.GL_COMPILE_STATUS, status, 0)
+        if (status[0] == 0) {
+            val log = GLES30.glGetShaderInfoLog(id)
+            GLES30.glDeleteShader(id)
+            throw IllegalStateException("compile failed for $name: $log")
+        }
+        return id
+    }
+
+    private fun getTarget(width: Int, height: Int, vararg excludeTex: Int): GlTarget {
+        val pool = targets.getOrPut(Pair(width, height)) { mutableListOf() }
+        pool.firstOrNull { it.texture !in excludeTex }?.let { return it }
+        val target = GlTarget(width, height)
+        val fboIds = IntArray(1)
+        GLES30.glGenFramebuffers(1, fboIds, 0)
+        val texIds = IntArray(1)
+        GLES30.glGenTextures(1, texIds, 0)
+        target.fbo = fboIds[0]
+        target.texture = texIds[0]
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, target.texture)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+        // Metric/tag intermediates (ScaleFX passes 0-3) carry packed
+        // values that need more than 8 bits; try 16F first, fall back
+        // to 8-bit if the FBO is not complete on this device.
+        GLES30.glTexImage2D(
+            GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA16F, width, height, 0,
+            GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT, null,
+        )
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, target.fbo)
+        GLES30.glFramebufferTexture2D(
+            GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+            GLES30.GL_TEXTURE_2D, target.texture, 0,
+        )
+        var status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
+        if (status != GLES30.GL_FRAMEBUFFER_COMPLETE) {
+            GLES30.glTexImage2D(
+                GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8, width, height, 0,
+                GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null,
+            )
+            status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
+            if (status != GLES30.GL_FRAMEBUFFER_COMPLETE) {
+                throw IllegalStateException("FBO incomplete at ${width}x$height: $status")
+            }
+            target.floatFormat = false
+        } else {
+            target.floatFormat = true
+        }
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        pool += target
+        return target
+    }
+
+    private fun releaseTargets() {
+        for (pool in targets.values) {
+            for (target in pool) {
+                GLES30.glDeleteFramebuffers(1, intArrayOf(target.fbo), 0)
+                GLES30.glDeleteTextures(1, intArrayOf(target.texture), 0)
+            }
+        }
+        targets.clear()
+    }
+
+    private fun createSourceTexture(): Int {
+        val texIds = IntArray(1)
+        GLES30.glGenTextures(1, texIds, 0)
+        val tex = texIds[0]
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+        return tex
+    }
+
+    private fun uploadSource(bitmap: Bitmap) {
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, srcTexture)
+        if (!srcAllocated) {
+            GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bitmap, 0)
+            srcAllocated = true
+        } else {
+            GLUtils.texSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, bitmap)
+        }
+    }
+
+    // ---- Small GL helpers --------------------------------------------
+
+    private fun makeQuad(): FloatBuffer {
+        // Triangle strip: BL, BR, TL, TR. Position (x, y, 0, 1) +
+        // texcoord. Bitmaps upload top-row-first, so clip-space top
+        // (y=+1) samples v=0: the texcoords are flipped vertically.
+        val verts = floatArrayOf(
+            -1f, -1f, 0f, 1f, 0f, 1f,
+            1f, -1f, 0f, 1f, 1f, 1f,
+            -1f, 1f, 0f, 1f, 0f, 0f,
+            1f, 1f, 0f, 1f, 1f, 0f,
+        )
+        return ByteBuffer.allocateDirect(verts.size * 4)
+            .order(ByteOrder.nativeOrder()).asFloatBuffer()
+            .apply { put(verts); position(0) }
+    }
+
+    private fun clearCharcoal() {
+        // AtomicColors.charcoal = 0xFF1A191E.
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        GLES30.glViewport(0, 0, surfaceWidth, surfaceHeight)
+        GLES30.glClearColor(0x1A / 255f, 0x19 / 255f, 0x1E / 255f, 1f)
+        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+    }
+
+    private fun setSampler(programId: Int, name: String, unit: Int) {
+        val loc = GLES30.glGetUniformLocation(programId, name)
+        if (loc >= 0) GLES30.glUniform1i(loc, unit)
+    }
+
+    private fun setVec2(programId: Int, name: String, x: Float, y: Float) {
+        val loc = GLES30.glGetUniformLocation(programId, name)
+        if (loc >= 0) GLES30.glUniform2f(loc, x, y)
+    }
+
+    private fun setInt(programId: Int, name: String, value: Int) {
+        val loc = GLES30.glGetUniformLocation(programId, name)
+        if (loc >= 0) GLES30.glUniform1i(loc, value)
+    }
+
+    private fun setMat4Identity(programId: Int, name: String) {
+        val loc = GLES30.glGetUniformLocation(programId, name)
+        if (loc >= 0) {
+            GLES30.glUniformMatrix4fv(loc, 1, false, floatArrayOf(
+                1f, 0f, 0f, 0f,
+                0f, 1f, 0f, 0f,
+                0f, 0f, 1f, 0f,
+                0f, 0f, 0f, 1f,
+            ), 0)
+        }
+    }
+
+    private fun checkGl(where: String) {
+        val err = GLES30.glGetError()
+        if (err != GLES30.GL_NO_ERROR) {
+            Log.w(TAG, "GL error after $where: $err")
+        }
+    }
+}

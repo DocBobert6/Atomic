@@ -1,6 +1,7 @@
 package app.atomic
 
 import android.graphics.Bitmap
+import android.opengl.GLSurfaceView
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.animation.core.animateFloatAsState
@@ -46,6 +47,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.delay
 
 // Atomic — player screen.
@@ -59,16 +61,29 @@ import kotlinx.coroutines.delay
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
- * The player view. Today this draws the session's Bitmap; the real
- * GLSurfaceView renderer replaces this body in a later build, keeping
- * the same call site and the same Bitmap fallback.
+ * The player view. The Phase 1 GLES chain (AtomicGlRenderer) draws the
+ * frame when GL is available; the Compose Image path below is the
+ * no-GL fallback, and stays working if the view cannot be created or
+ * the chain reports failure.
  */
 @Composable
 fun GameGlView(
     bitmap: Bitmap?,
+    renderer: DisplayRenderer,
     onTap: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var useGl by remember { mutableStateOf(true) }
+
+    // The chain reports failure asynchronously from the GL thread.
+    DisposableEffect(renderer) {
+        renderer.onGlUnavailable = {
+            // Called on the GL thread; flip the fallback on the main one.
+            Handler(Looper.getMainLooper()).post { useGl = false }
+        }
+        onDispose { renderer.onGlUnavailable = null }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -76,12 +91,38 @@ fun GameGlView(
             .clickable(onClick = onTap),
         contentAlignment = Alignment.Center,
     ) {
-        bitmap?.let {
-            Image(
-                bitmap = it.asImageBitmap(),
-                contentDescription = "Game picture",
+        if (useGl && !renderer.glFailed) {
+            AndroidView(
+                factory = { ctx ->
+                    runCatching {
+                        val glRenderer = AtomicGlRenderer(ctx.applicationContext, renderer)
+                        renderer.glRenderer = glRenderer
+                        GLSurfaceView(ctx).apply {
+                            setEGLContextClientVersion(3)
+                            setEGLConfigChooser(8, 8, 8, 8, 0, 0)
+                            preserveEGLContextOnPause = true
+                            setRenderer(glRenderer)
+                            renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
+                            renderer.attachGlView(this)
+                        }
+                    }.getOrElse {
+                        // No GLES 3.0 on this device (or view creation
+                        // failed): fall back to the Compose Image path.
+                        Handler(Looper.getMainLooper()).post { useGl = false }
+                        android.view.View(ctx)
+                    }
+                },
+                onRelease = { view -> if (view is GLSurfaceView) view.onPause() },
                 modifier = Modifier.fillMaxSize(),
             )
+        } else {
+            bitmap?.let {
+                Image(
+                    bitmap = it.asImageBitmap(),
+                    contentDescription = "Game picture",
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
     }
 }
@@ -110,12 +151,44 @@ fun GameScreen(
             context = context,
             gameFile = repository.gameFile(entry),
             sha = entry.sha,
-            onFrame = { bitmap -> mainHandler.post { frame = bitmap } },
+            onFrame = { bitmap ->
+                mainHandler.post {
+                    frame = bitmap
+                    // Presented clock (diagnosis only — see Benchmark):
+                    // the frame reaching the player on the main thread.
+                    Benchmark.recordPresented(System.nanoTime())
+                }
+            },
             onState = { state -> mainHandler.post { sessionState = state } },
         )
     }
 
+    // The GL display chain: one renderer per game, preset resolved from
+    // the per-game override (filesDir/presets/<sha>.json) over the
+    // global Settings defaults. Settings changed mid-game apply on the
+    // next launch, not live.
+    val renderer = remember(entry) { DisplayRenderer() }
+    LaunchedEffect(entry) {
+        val settings = SettingsStore(context)
+        renderer.preset = PresetStore.resolve(
+            store.loadPreset(entry.sha),
+            settings.globalDefaults(),
+        )
+    }
+    LaunchedEffect(frame) {
+        frame?.let {
+            renderer.setFrame(it)
+            // Keep the harness's draw-path label current (the chain
+            // name only changes when the preset does, so this writes
+            // only on change; the per-frame cost is one short string
+            // next to setFrame's bitmap copy).
+            val path = renderer.drawPath()
+            if (path != Benchmark.drawPath) Benchmark.drawPath = path
+        }
+    }
+
     DisposableEffect(session) {
+        Benchmark.setCurrentGame(entry.title)
         session.start()
         onDispose { session.stop() }
     }
@@ -147,7 +220,7 @@ fun GameScreen(
         if (!booted) {
             LogoSweepBoot(onDone = { booted = true })
         } else {
-            GameGlView(bitmap = frame, onTap = { touch() })
+            GameGlView(bitmap = frame, renderer = renderer, onTap = { touch() })
             if (overlayVisible) {
                 PlayerOverlay(
                     title = entry.title,
@@ -200,9 +273,47 @@ fun GameScreen(
                         .padding(top = 64.dp),
                 )
             }
+            BenchmarkLiveLine(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 16.dp),
+            )
         }
     }
 }
+
+/**
+ * Live benchmark readout, shown only while a capture is running
+ * (armed from the Developer screen). Polls twice a second; the
+ * numbers come from the rolling ~2 s window, so this costs nothing
+ * per frame. Hidden the rest of the time — normal play is untouched.
+ */
+@Composable
+private fun BenchmarkLiveLine(modifier: Modifier = Modifier) {
+    var summary by remember { mutableStateOf<FrameSummary?>(null) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(500)
+            summary = if (Benchmark.isCapturing) Benchmark.liveSummary() else null
+        }
+    }
+    val live = summary ?: return
+    Text(
+        "BENCH ${Benchmark.captureProgress}/${Benchmark.captureTargetFrames} · " +
+            "${formatFps(live.avgFps)} fps · p95 ${formatMs(live.p95Ms)} · " +
+            "${live.dropped} drops",
+        color = AtomicColors.onBackground,
+        fontSize = 13.sp,
+        style = AtomicMono,
+        modifier = modifier,
+    )
+}
+
+private fun formatFps(value: Double?): String =
+    value?.let { "%.1f".format(it) } ?: "—"
+
+private fun formatMs(value: Double?): String =
+    value?.let { "%.1f ms".format(it) } ?: "—"
 
 /** Short 600 ms Atomic-mark sweep shown when a game launches. */
 @Composable

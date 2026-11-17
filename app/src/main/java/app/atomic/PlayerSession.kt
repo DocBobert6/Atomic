@@ -205,6 +205,12 @@ class PlayerSession(
                         )
                         backBuffer = 1 - backBuffer
                         onFrame(bitmap)
+                        // Benchmark hook (the frame-delivery point):
+                        // one timestamp per delivered frame, no
+                        // allocation. The gate clock lives here, not
+                        // in any one renderer — the stub and the real
+                        // GLES renderer share this path.
+                        Benchmark.recordDelivered(System.nanoTime())
                     }
                 }
             }

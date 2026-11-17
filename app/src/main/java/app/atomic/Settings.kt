@@ -22,8 +22,10 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -34,6 +36,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 
 // Atomic — settings, licences, about, developer.
 //
@@ -221,10 +224,40 @@ fun LicencesScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     }
 }
 
-/** Developer screen: benchmark entry (placeholder for the harness
- *  builder) plus build info. */
+/**
+ * Developer screen: the benchmark harness plus build info.
+ *
+ * The harness measures frame delivery from the emu loop (see
+ * Benchmark): the live readout is a rolling ~2 s window, and a
+ * capture is 600 delivered frames (~10 s at the GBA's 59.73 fps).
+ * Start a capture here, then open a game and play the checkpoint
+ * scene — the capture finishes by itself and the result waits here.
+ * The 60 fps gate is avg ≥ 59.5 fps, p95 ≤ 18.0 ms, drops ≤ 1%.
+ */
 @Composable
 fun DevScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val settings = remember { SettingsStore(context.applicationContext) }
+    var live by remember { mutableStateOf<FrameSummary?>(null) }
+    var capturing by remember { mutableStateOf(false) }
+    var progress by remember { mutableIntStateOf(0) }
+    var result by remember { mutableStateOf<CaptureResult?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(500)
+            live = Benchmark.liveSummary()
+            capturing = Benchmark.isCapturing
+            progress = Benchmark.captureProgress
+            result = Benchmark.lastResult
+        }
+    }
+
+    val chain = "upscaler=${settings.upscaler}, colour=${settings.colorCorrectionPercent}%, " +
+        "de-dither=${if (settings.deDither) "on" else "off"}, " +
+        "target=${OutputTarget.CURRENT_HEIGHT}p, draw=${Benchmark.drawPath}"
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -234,19 +267,139 @@ fun DevScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     ) {
         SettingsTopBar(title = "Developer", onBack = onBack)
         Spacer(Modifier.height(16.dp))
+
         Text("Benchmark", color = AtomicColors.onBackground, fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Text(
-            "The benchmark harness lands in a later build. This screen shows build info for now.",
+            "Frame delivery from the emu loop, on this device. Start a capture, " +
+                "then play the checkpoint scene — it stops by itself after " +
+                "${Benchmark.CAPTURE_FRAMES} frames (about 10 seconds).",
             color = AtomicColors.muted,
             fontSize = 14.sp,
         )
+        Spacer(Modifier.height(12.dp))
+
+        Text("Live (last ~2 s)", color = AtomicColors.indigo, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        BenchmarkLiveLines(live)
+        Spacer(Modifier.height(12.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Button(
+                onClick = {
+                    if (Benchmark.startCapture()) notice = null
+                },
+                enabled = !capturing,
+                colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.indigo),
+            ) {
+                Text("Start capture", color = Color.White)
+            }
+            Button(
+                onClick = { Benchmark.stopCapture() },
+                enabled = capturing,
+                colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.surfaceHigh),
+            ) {
+                Text("Stop", color = Color.White)
+            }
+        }
+        if (capturing) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Capturing… $progress/${Benchmark.captureTargetFrames} frames",
+                color = AtomicColors.onBackground,
+                fontSize = 14.sp,
+                style = AtomicMono,
+            )
+        }
+
+        result?.let { capture ->
+            Spacer(Modifier.height(16.dp))
+            Text("Last capture", color = AtomicColors.indigo, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            BenchmarkResultLines(capture)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                if (Benchmark.passesGate(capture)) "Gate: PASS — holds 60 fps on this device"
+                else "Gate: FAIL — see the numbers above",
+                color = AtomicColors.onBackground,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = {
+                    val file = Benchmark.exportResult(context.filesDir, chain)
+                    notice = if (file != null) "Saved to benchmarks/${file.name}" else "Export failed"
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.surfaceHigh),
+            ) {
+                Text("Export result (JSON)", color = Color.White)
+            }
+        }
+        notice?.let { text ->
+            Spacer(Modifier.height(8.dp))
+            Text(text, color = AtomicColors.muted, fontSize = 14.sp)
+        }
+
         Spacer(Modifier.height(16.dp))
+        Text("Chain under test", color = AtomicColors.indigo, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        InfoRow(label = "Draw path", value = Benchmark.drawPath)
+        InfoRow(label = "Upscaler", value = settings.upscaler)
+        InfoRow(label = "Colour correction", value = "${settings.colorCorrectionPercent}%")
+        InfoRow(label = "De-dither", value = if (settings.deDither) "on" else "off")
+        InfoRow(label = "Output target", value = "${OutputTarget.CURRENT_HEIGHT}p")
+
+        Spacer(Modifier.height(16.dp))
+        Text("Build info", color = AtomicColors.indigo, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         InfoRow(label = "Version", value = APP_VERSION)
         InfoRow(label = "Core", value = CORE_VERSION)
         InfoRow(label = "Core pin", value = CORE_PIN)
         InfoRow(label = "Core source", value = CORE_FORK_URL)
     }
 }
+
+/** Rolling live readout, or a hint when no game has delivered frames yet. */
+@Composable
+private fun BenchmarkLiveLines(live: FrameSummary?) {
+    if (live == null || live.count == 0) {
+        Text("No frames yet — start a game first.", color = AtomicColors.muted, fontSize = 14.sp)
+        return
+    }
+    Text(
+        "${formatBenchFps(live.avgFps)} fps avg · p95 ${formatBenchMs(live.p95Ms)} · " +
+            "worst ${formatBenchMs(live.worstMs)} · ${live.dropped} drops",
+        color = AtomicColors.onBackground,
+        fontSize = 14.sp,
+        style = AtomicMono,
+    )
+}
+
+/** One line per number of the last finished capture. */
+@Composable
+private fun BenchmarkResultLines(capture: CaptureResult) {
+    val lines = listOf(
+        "Frames: ${capture.frames}${if (capture.completed) "" else " (stopped early — partial)"}",
+        "Duration: ${"%.1f".format(capture.durationMs)} ms",
+        "Avg: ${formatBenchFps(capture.avgFps)} fps",
+        "1% low: ${formatBenchFps(capture.onePercentLowFps)} fps",
+        "p95: ${formatBenchMs(capture.p95Ms)}",
+        "p99: ${formatBenchMs(capture.p99Ms)}",
+        "Worst: ${formatBenchMs(capture.worstMs)}",
+        "Dropped: ${capture.dropped} (${"%.1f".format(capture.dropPercent ?: 0.0)}%)",
+        "Presented avg: ${formatBenchFps(capture.presentedAvgFps)} fps",
+    )
+    Column {
+        for (line in lines) {
+            Text(line, color = AtomicColors.onBackground, fontSize = 14.sp, style = AtomicMono)
+        }
+    }
+}
+
+private fun formatBenchFps(value: Double?): String =
+    value?.let { "%.1f".format(it) } ?: "—"
+
+private fun formatBenchMs(value: Double?): String =
+    value?.let { "%.1f ms".format(it) } ?: "—"
 
 @Composable
 private fun SettingsTopBar(title: String, onBack: () -> Unit) {

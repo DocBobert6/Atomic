@@ -53,6 +53,78 @@ picks them up by bumping the pinned commit in two places, together:
 1. `.github/workflows/android.yml` (`CORE_PIN` environment variable)
 2. This file, plus the pin line in `NOTICE`
 
+## Bridge options (`Bridge.nativeSetOption`)
+
+The bridge (`bridge/jni/bridge.cpp`) accepts the 17 `mgba_*` core
+options the pinned core exposes, seeded with the core's own
+defaults. An unknown key is rejected; a changed value is picked up
+by the core on its next frame (via `GET_VARIABLE_UPDATE`).
+
+| Option | Default |
+| --- | --- |
+| `mgba_gb_model` | `Autodetect` |
+| `mgba_use_bios` | `ON` |
+| `mgba_skip_bios` | `OFF` |
+| `mgba_gb_colors` | `Grayscale` |
+| `mgba_gb_colors_preset` | `0` |
+| `mgba_sgb_borders` | `ON` |
+| `mgba_color_correction` | `OFF` (see mapping below) |
+| `mgba_interframe_blending` | `OFF` (forced; see below) |
+| `mgba_audio_low_pass_filter` | `disabled` |
+| `mgba_audio_low_pass_range` | `60` |
+| `mgba_allow_opposing_directions` | `no` |
+| `mgba_solar_sensor_level` | `0` |
+| `mgba_force_gbp` | `OFF` |
+| `mgba_idle_optimization` | `Remove Known` |
+| `mgba_frameskip` | `disabled` |
+| `mgba_frameskip_threshold` | `33` |
+| `mgba_frameskip_interval` | `0` |
+
+### Colour correction: per-game strength mapping
+
+Colour correction happens **in the core**, before any upscaling:
+mgba builds a 16-bit lookup table from its GBA/GBC colour matrix
+plus gamma curve (gamma expansion, 3×3 matrix in linear light,
+gamma compression) and applies it to the frame before the video
+callback. The core's option is discrete — `OFF` / `GBA` / `GBC` /
+`Auto` — while Atomic's per-game strength is a float 0.0–1.0.
+Mapping, decided in the bridge:
+
+- strength `<= 0.0` → `OFF` (no correction)
+- strength `> 0.0` → `GBA` (the full GBA curve, in-core)
+- the literals `OFF`, `GBA`, `GBC`, `Auto` are also accepted
+  verbatim (`Auto` resolves to the GBA curve for GBA content)
+
+There is no partial-strength curve in the core, so the float is
+effectively a per-game on/off with its threshold at 0. The strength
+dial is kept for a future core-side curve parameter; it is never
+faked with a bridge-side blend (that would run after the core,
+against the plan).
+
+### Interframe blending: always OFF
+
+`mgba_interframe_blending` accepts only `OFF`; any other value is
+rejected by `nativeSetOption`. The plan is explicit: blending smears
+motion, the opposite of a clean remaster.
+
+### Other bridge facts
+
+- **Frame:** the core delivers RGB565 (`RETRO_PIXEL_FORMAT_RGB565`,
+  pitch 512 bytes for its 256-wide buffer); the bridge copies each
+  240×160 frame out of the core's buffer immediately and converts it
+  to ARGB_8888 for the Kotlin `Bitmap` path.
+- **Audio:** stereo 16-bit at a fixed 65536 Hz for GBA
+  (`GBA_OUTPUT_RATE`); `nativeGetAvInfo` reports that rate.
+- **Input mask** (libretro `RETRO_DEVICE_ID_JOYPAD` order):
+  bit 0 = B, 1 = Y, 2 = Select, 3 = Start, 4 = Up, 5 = Down,
+  6 = Left, 7 = Right, 8 = A, 9 = X, 10 = L, 11 = R.
+- **RTC:** the core reports a zero-size RTC region for GBA (its RTC
+  lives inside the save state / savedata), so `nativeRtcSize()`
+  returns 0 and the RTC calls return false for GBA games.
+- **Threading:** every libretro call runs under one mutex in the
+  bridge, so UI-thread calls (save states, battery saves, options)
+  can never race the emulation thread's `retro_run`.
+
 ## Framing and resolution staging
 
 The renderer's final resample target is a parameter, not a constant
