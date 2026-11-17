@@ -49,7 +49,7 @@ import kotlinx.coroutines.delay
 const val CORE_PIN = "c437357d0a038bb9efd4ba4d9bd73e84ac820aa2"
 const val CORE_VERSION = "mGBA 0.11.0"
 const val CORE_FORK_URL = "https://github.com/DocBobert6/mgba"
-const val APP_VERSION = "0.1.0-alpha.7"
+const val APP_VERSION = "0.1.0-alpha.8"
 
 /** Global settings, backed by SharedPreferences. */
 class SettingsStore(context: Context) {

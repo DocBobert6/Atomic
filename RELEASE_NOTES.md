@@ -1,12 +1,22 @@
-# Atomic 0.1.0-alpha.7
+# Atomic 0.1.0-alpha.8
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
 in the core, original de-dither at 1x, ScaleFX 3x upscaling, and a
-gentle final sharpen, targeting 1080p first.
+gentle final sharpen, targeting 1080p first. Now with Phase 2.1:
+per-layer framebuffers, an experimental path that captures each BG
+and OBJ layer pre-blend and composites once at the display
+resolution.
 
 ## New features
 
+- Per-layer framebuffers (experimental, off by default): Settings →
+  Per-layer framebuffers. When on, the core captures each BG and OBJ
+  layer before blending, and the app composites them once at the
+  display resolution — a per-layer 2x upscale, one composite pass,
+  and the existing RCAS sharpen last. Applies on the next launch.
+  With the toggle off, the picture is exactly the alpha.7 Phase 1
+  chain.
 - Render resolution setting in Settings → Display: Auto, 1080p, or
   4K. Auto follows the display; 1080p locks the 6.75x internal
   path; 4K forces the 13.5x internal render (3240x2160 game area),
@@ -44,16 +54,14 @@ gentle final sharpen, targeting 1080p first.
   4K stage (13.5x, 3240x2160) is now selectable in Settings as the
   Render resolution, so the Phase 1 gate can be re-run at 4K on a
   1080p display.
+- The core is mGBA 0.11.0 plus the Atomic Phase 2.1 patch (per-layer
+  capture at the composite funnel, pre-blend colours only, with
+  per-scanline metadata); the composited frame path is untouched,
+  so the Phase 1 picture is unchanged when layers are off.
 
 ## Bug fixes
 
-- De-dither no longer breaks the picture: with de-dither on, games
-  showed random coloured speckles (ScaleFX, xBRZ) or appeared
-  upside down (MMPX). The display chain reused a render target the
-  chain still needed, and the final pass did not correct the
-  vertical flip when de-dither added a pass. Leaving the player is
-  also safer: the session now finishes its threads before unloading
-  the core, so going back no longer risks a crash.
+- Various bug fixes and stability improvements.
 
 ## Maintenance
 
