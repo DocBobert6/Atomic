@@ -396,6 +396,12 @@ class AtomicGlRenderer(
         } else {
             null
         }
+        // Layers off: the atlas holds entries from before the toggle.
+        // They would be unreachable anyway (the key carries the
+        // palette/VRAM versions and the epoch), but §3.4 requires a
+        // drop on re-enable, so mark the atlas stale here — the next
+        // dedup frame drops it before stamping.
+        if (layers == null) atlasFresh = false
         val bitmap = host.pendingFrame
         if (layers == null && bitmap == null && frameCount == 0) {
             clearCharcoal()
