@@ -103,6 +103,11 @@ jobs:
           file "$CORE_SO" | grep -q "ELF 64-bit LSB shared object, ARM aarch64"
           test "$(stat -c%s "$CORE_SO")" -gt 102400
           NM="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+          # nm runs once into a file: piping nm into `grep -q` under
+          # pipefail is a false failure — grep exits on the first match,
+          # nm then dies on the closed pipe (exit 74) and pipefail fails
+          # the pipeline even though the symbol was found (2026-11-17).
+          "$NM" -D "$CORE_SO" > core-symbols.txt
           for sym in retro_api_version retro_get_system_info retro_get_system_av_info \
             retro_set_environment retro_set_video_refresh retro_set_audio_sample \
             retro_set_audio_sample_batch retro_set_input_poll retro_set_input_state \
@@ -110,7 +115,7 @@ jobs:
             retro_reset retro_serialize_size retro_serialize retro_unserialize \
             retro_get_memory_data retro_get_memory_size retro_load_game_special \
             retro_get_region retro_cheat_set retro_cheat_reset; do
-            "$NM" -D "$CORE_SO" | grep -q " T $sym\$" || {
+            grep -q " T $sym\$" core-symbols.txt || {
               echo "ERROR: core is missing symbol $sym" >&2
               exit 1
             }
@@ -133,18 +138,13 @@ jobs:
           set -euo pipefail
           BRIDGE_SO="$GITHUB_WORKSPACE/build-bridge/libatomic-bridge.so"
           file "$BRIDGE_SO" | grep -q "ELF 64-bit LSB shared object, ARM aarch64"
+          test "$(stat -c%s "$BRIDGE_SO")" -gt 102400
           NM="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
-          # TEMPORARY DIAGNOSTIC (2026-11-17): CI reports the JNI
-          # symbols missing although a local build of the same source
-          # (cmake 3.28 and 4.4.5) exports all 21. Show what this
-          # .so actually contains before the loop runs.
-          ls -la "$BRIDGE_SO"
-          echo "--- dynamic JNI symbols ---"
-          "$NM" -D "$BRIDGE_SO" | grep " T Java_app_atomic_Bridge_" || echo "(none in -D)"
-          echo "--- dynamic T-symbol count ---"
-          "$NM" -D "$BRIDGE_SO" | grep -c " T " || true
-          echo "--- all-symbol JNI count ---"
-          "$NM" "$BRIDGE_SO" | grep -c " T Java_app_atomic_Bridge_" || true
+          # nm runs once into a file: piping nm into `grep -q` under
+          # pipefail is a false failure — grep exits on the first match,
+          # nm then dies on the closed pipe (exit 74) and pipefail fails
+          # the pipeline even though the symbol was found (2026-11-17).
+          "$NM" -D "$BRIDGE_SO" > bridge-symbols.txt
           # Every JNI entry point Bridge.kt declares, no drift.
           for sym in Java_app_atomic_Bridge_nativeInit Java_app_atomic_Bridge_nativeLoadGame \
             Java_app_atomic_Bridge_nativeGetAvInfo Java_app_atomic_Bridge_nativeRunFrame \
@@ -157,7 +157,7 @@ jobs:
             Java_app_atomic_Bridge_nativeReadRtc Java_app_atomic_Bridge_nativeWriteRtc \
             Java_app_atomic_Bridge_nativeUnloadGame Java_app_atomic_Bridge_nativeDeinit \
             Java_app_atomic_Bridge_nativeLastError; do
-            "$NM" -D "$BRIDGE_SO" | grep -q " T $sym\$" || {
+            grep -q " T $sym\$" bridge-symbols.txt || {
               echo "ERROR: bridge is missing symbol $sym" >&2
               exit 1
             }
