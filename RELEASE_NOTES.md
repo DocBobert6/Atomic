@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.6
+# Atomic 0.1.0-alpha.7
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -7,6 +7,11 @@ gentle final sharpen, targeting 1080p first.
 
 ## New features
 
+- Render resolution setting in Settings → Display: Auto, 1080p, or
+  4K. Auto follows the display; 1080p locks the 6.75x internal
+  path; 4K forces the 13.5x internal render (3240x2160 game area),
+  downsampled to the panel on a 1080p display. The benchmark
+  records which resolution a capture was measured at.
 - Cartridge-tray game library: import your own `.gba` files, with
   generated cartridge labels and per-game display presets.
 - Minimal player with a fading touch overlay, shoulder tabs, and a
@@ -36,8 +41,9 @@ gentle final sharpen, targeting 1080p first.
   horizontal tray and the player fills the height with pillarboxed
   sides, keeping the 3:2 game picture exact.
 - First framing target is 1080p (6.75x, 1620x1080 game area); the
-  final resample target is a parameter, so the 4K stage (13.5x,
-  3240x2160) needs no replanning.
+  4K stage (13.5x, 3240x2160) is now selectable in Settings as the
+  Render resolution, so the Phase 1 gate can be re-run at 4K on a
+  1080p display.
 
 ## Bug fixes
 
