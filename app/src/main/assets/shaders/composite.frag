@@ -37,6 +37,7 @@ uniform sampler2D uLayer3;
 uniform sampler2D uLayer4;
 uniform sampler2D uMeta;
 uniform vec2 uLayerSize; // 2x layer size, e.g. 480x320
+uniform vec2 uTargetSize; // composite target size, e.g. 1620x1080
 
 out vec4 FragColor;
 
@@ -117,6 +118,46 @@ vec3 fadeF(vec3 c, int effect, int y) {
     if (effect == BLEND_BRIGHTEN) return brightenF(c, y);
     if (effect == BLEND_DARKEN) return darkenF(c, y);
     return c;
+}
+
+// Phase 2.7: scroll-phase de-shimmer. The reference implementation
+// is ScrollPhase.kt; the host proof (verify-alpha10/shimmer_proof.py)
+// proves the formula and the signs.
+//
+// The composite's fractional bilinear resample (3.375x at 1080p,
+// 6.75x at 4K) is the shimmer source: one GBA px of scroll moves
+// content by a non-integer number of output px, so a tile feature
+// cycles through different bilinear weights frame to frame. Snapping
+// each text BG layer's colour sample to the layer's tile-space phase
+// (from that scanline's bgHofs/bgVofs) makes the resampled frames
+// exact integer translates of each other, so the phase — and the
+// brightness — stops cycling. Anchored at h=0, so tile-aligned scroll
+// is bit-identical to today; only off-phase scroll moves, by
+// < 1 output px. Flags stay unshifted (texelFetch in main); OBJ is
+// never snapped.
+//
+// Signs (host proof, unique 1080p winners): u is sampled at
+// (u - dx) and v at (v + dy) — OPPOSITE signs, because v increases
+// upward on screen in texture space (layer textures are FBO outputs,
+// v=0 is scanline 159) while u increases rightward.
+const float PHASE_SIGN_X = -1.0;
+const float PHASE_SIGN_Y = 1.0;
+
+/** Phase offset for one scroll value, in output px (plan §3). */
+float phaseDeltaOut(int scroll, float s) {
+    float phi = fract((-2.0 * float(scroll % 8) + 0.5) * s - 0.5);
+    float phi0 = fract(0.5 * s - 0.5);
+    return fract(phi0 - phi);
+}
+
+/** Snapped colour-sample UV for BG layer [layer] (0..3) on this
+ *  fragment's scanline (gY). [sScale] is the composite scale in
+ *  2x-texels -> output px (uTargetSize / uLayerSize). */
+vec2 snappedLayerUV(vec2 baseUV, int layer, vec2 sScale) {
+    float dx = phaseDeltaOut(metaU16(44 + 2 * layer), sScale.x) / sScale.x;
+    float dy = phaseDeltaOut(metaU16(52 + 2 * layer), sScale.y) / sScale.y;
+    return baseUV + vec2(PHASE_SIGN_X * dx / uLayerSize.x,
+                         PHASE_SIGN_Y * dy / uLayerSize.y);
 }
 
 // Row state (the current row word + its float colour).
@@ -214,6 +255,7 @@ void main() {
     int bldalpha = metaU16(4);
     int bldy = metaU16(6);
     int backdrop565 = metaU16(8);
+    int mode = dispcnt & 7;
     int blendEffect = metaByte(76);
     int forceTarget1 = metaByte(77);
     int forcedBlank = metaByte(78);
@@ -244,13 +286,33 @@ void main() {
     gRowColor = bd;
 
     // Sample the five layers: colour linear, flags nearest.
+    // Phase 2.7: each text BG layer's colour sample is snapped to
+    // the layer's tile-space phase (see ScrollPhase.kt). The snap is
+    // gated per fragment on the mode and this scanline's mosaic
+    // (plan §4: mode 0 -> BG0-3, mode 1 -> BG0/BG1, modes 2-5 ->
+    // none; any nonzero mosaic field at offset 10 -> no snap).
+    // OBJ keeps the unshifted sample. Flags stay unshifted
+    // (texelFetch below) — they are per-texel rule bits.
     ivec2 texel = ivec2(
         int(clamp(floor(vTexCoord.x * uLayerSize.x), 0.0, uLayerSize.x - 1.0)),
         int(clamp(floor(vTexCoord.y * uLayerSize.y), 0.0, uLayerSize.y - 1.0)));
-    vec3 col0 = texture(uLayer0, vTexCoord).rgb;
-    vec3 col1 = texture(uLayer1, vTexCoord).rgb;
-    vec3 col2 = texture(uLayer2, vTexCoord).rgb;
-    vec3 col3 = texture(uLayer3, vTexCoord).rgb;
+    vec2 sScale = uTargetSize / uLayerSize;
+    vec2 uv0 = vTexCoord;
+    vec2 uv1 = vTexCoord;
+    vec2 uv2 = vTexCoord;
+    vec2 uv3 = vTexCoord;
+    if (metaU16(10) == 0 && (mode == 0 || mode == 1)) {
+        uv0 = snappedLayerUV(vTexCoord, 0, sScale);
+        uv1 = snappedLayerUV(vTexCoord, 1, sScale);
+        if (mode == 0) {
+            uv2 = snappedLayerUV(vTexCoord, 2, sScale);
+            uv3 = snappedLayerUV(vTexCoord, 3, sScale);
+        }
+    }
+    vec3 col0 = texture(uLayer0, uv0).rgb;
+    vec3 col1 = texture(uLayer1, uv1).rgb;
+    vec3 col2 = texture(uLayer2, uv2).rgb;
+    vec3 col3 = texture(uLayer3, uv3).rgb;
     vec3 col4 = texture(uLayer4, vTexCoord).rgb;
     int fl0 = int(texelFetch(uLayer0, texel, 0).a * 255.0 + 0.5);
     int fl1 = int(texelFetch(uLayer1, texel, 0).a * 255.0 + 0.5);
@@ -260,7 +322,6 @@ void main() {
     vec3 cols[5] = vec3[5](col0, col1, col2, col3, col4);
     int fls[5] = int[5](fl0, fl1, fl2, fl3, fl4);
 
-    int mode = dispcnt & 7;
     int winCtrl = metaByte(95 + seg);
     int objwinCtrl = metaByte(101);
     int effCtrl = effectiveControl(x, seg);

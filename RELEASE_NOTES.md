@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.9
+# Atomic 0.1.0-alpha.10
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -8,7 +8,10 @@ per-layer framebuffers, an experimental path that captures each BG
 and OBJ layer pre-blend and composites once at the display
 resolution. Now with Phase 2.2: tile dedup, which upscales each
 unique 8x8 tile once and stamps it everywhere instead of upscaling
-whole layers — the same picture, faster.
+whole layers — the same picture, faster. Phase 2.7 adds
+scroll-phase de-shimmer to the layer path: each text BG layer's
+composite sample is snapped to that layer's tile-space phase, so
+scrolling backgrounds stop shimmering.
 
 ## New features
 
@@ -58,6 +61,16 @@ whole layers — the same picture, faster.
 
 ## Improvements
 
+- Scrolling backgrounds in the per-layer path no longer shimmer:
+  each text BG layer's composite sample is now snapped to that
+  layer's tile-space phase, so a tile (and a dither cell) always
+  lands on the same output-pixel phase as scroll advances instead
+  of cycling through bilinear weights. Static frames at tile-aligned
+  scroll are bit-identical to before; off-phase scroll moves by
+  less than one output pixel. The Phase 1 chain is unchanged and
+  still shimmers when per-layer framebuffers are off, and sprite
+  edges may still breathe while sprites move (per-sprite sub-pixel
+  positioning is off by design).
 - Landscape-first layouts throughout: the library lays out as a
   horizontal tray and the player fills the height with pillarboxed
   sides, keeping the 3:2 game picture exact.

@@ -28,6 +28,11 @@ no texture packs, no AI, no CRT/LCD modes.
   everywhere, instead of upscaling whole layers (Settings → Tile
   dedup, off by default, needs per-layer framebuffers on). Same
   picture, faster. See `CORE.md` for the core patch.
+- **Picture (Phase 2.7, experimental):** scroll-phase de-shimmer —
+  each text BG layer's composite sample is snapped to the layer's
+  tile-space phase, so scrolling backgrounds stop shimmering
+  (rides the per-layer framebuffers toggle, off by default; no new
+  setting, no new pass). See `PHASE-2-7-PLAN.md` in gba-4k-plan.
 - **Device gate:** the in-app benchmark harness (Developer screen)
   measures frame delivery on the device; the Phase 1 gate is
   avg ≥ 59.5 fps, p95 ≤ 18.0 ms, dropped ≤ 1% over a 600-frame

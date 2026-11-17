@@ -1004,6 +1004,14 @@ class AtomicGlRenderer(
             program.id, "uLayerSize",
             (GAME_WIDTH * 2).toFloat(), (GAME_HEIGHT * 2).toFloat(),
         )
+        // Phase 2.7: the composite derives its resample scale from
+        // the target size (uTargetSize / uLayerSize); the shader
+        // cannot derive it — vTexCoord is normalised and no other
+        // input carries the target size.
+        setVec2(
+            program.id, "uTargetSize",
+            target.width.toFloat(), target.height.toFloat(),
+        )
         setMat4Identity(program.id, "MVPMatrix")
         val posLoc = GLES30.glGetAttribLocation(program.id, "VertexCoord")
         val texLoc = GLES30.glGetAttribLocation(program.id, "TexCoord")
