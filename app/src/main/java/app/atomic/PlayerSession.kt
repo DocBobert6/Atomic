@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.util.Log
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -40,6 +41,15 @@ object GbaInput {
     const val L = 1 shl 10
     const val R = 1 shl 11
 }
+
+/** Whether the core may be unloaded on stop: only once the
+ *  emulation thread has actually exited. Unloading underneath a
+ *  thread still inside a native frame is a native crash — the
+ *  "keeps stopping" on leaving the player. When the thread is
+ *  still alive after the join, the core is left loaded instead:
+ *  a leak, not a crash, and the next start re-inits. */
+internal fun shouldUnloadCore(coreReady: Boolean, emuThreadAlive: Boolean): Boolean =
+    coreReady && !emuThreadAlive
 
 sealed interface SessionState {
     data object Idle : SessionState
@@ -119,17 +129,27 @@ class PlayerSession(
         if (!running.getAndSet(false)) return
         paused.set(false)
         writeBatterySave()
+        // Join first, unload second. The emulation thread may still
+        // be inside a native frame when stop() runs, and unloading
+        // the core underneath it is a native crash; the audio thread
+        // may still be inside track.write, so the AudioTrack is
+        // stopped only after it has exited too. The joins are
+        // bounded; if the emulation thread is still alive afterwards
+        // the core is left loaded rather than unloaded under it.
+        emuThread?.join(2000)
+        audioThread?.join(2000)
+        val emuAlive = emuThread?.isAlive == true
+        emuThread = null
+        audioThread = null
         audioTrack?.stop()
         audioTrack?.release()
         audioTrack = null
-        emuThread?.join(2000)
-        audioThread?.join(2000)
-        emuThread = null
-        audioThread = null
         runCatching {
-            if (coreReady.get()) {
+            if (shouldUnloadCore(coreReady.get(), emuAlive)) {
                 Bridge.nativeUnloadGame()
                 Bridge.nativeDeinit()
+            } else if (emuAlive) {
+                Log.w("AtomicSession", "emu thread still alive after join; core left loaded")
             }
         }
         setState(SessionState.Idle)

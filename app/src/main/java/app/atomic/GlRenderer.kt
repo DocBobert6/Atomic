@@ -26,6 +26,25 @@ import javax.microedition.khronos.opengles.GL10
 //   it happens in the core (bridge track); this renderer adds no
 //   second gamma/colour pass.
 //
+// Two rules the chain must never break again (alpha.6; both were
+// broken and both showed on Robert's Pixel 10a):
+//   1. Target pool: a render target is never handed out twice in
+//      one frame. The chain re-reads some textures later in the
+//      same frame (ScaleFX pass 4 reads the chain source; pass 2
+//      reads the pass-0 output), so the old first-fit reuse let
+//      ScaleFX pass 1 render into the chain-source texture with
+//      de-dither on — pass 4 then sampled tag data as colours and
+//      the screen filled with random RGB speckles. See
+//      selectReusableTarget() and the per-frame used set.
+//   2. Orientation: every FBO pass toggles the image vertically
+//      (an FBO texture's v=0 is the bottom row of what was
+//      rendered; a bitmap texture's v=0 is the top row), so the
+//      final screen pass must sample its input flipped whenever
+//      the FBO-pass count is odd — which is exactly when de-dither
+//      is on. Without that, MMPX + de-dither shows upside down
+//      (and ScaleFX + de-dither would too, once the speckles are
+//      gone). See chainNeedsFinalFlip().
+//
 // Cost shape (the survey's budget): the expensive pattern work runs
 // at 1x-3x intermediates (240x160 / 720x480 / 480x320); only JINC2
 // and RCAS touch full game-area resolution — two full-res passes,
@@ -71,6 +90,71 @@ private class GlProgram(val vertAsset: String, val fragAsset: String) {
 }
 
 /**
+ * Pure target-pool selection: the first available texture that is
+ * neither an input of the current pass nor already handed out this
+ * frame, or null when a new target must be created. Kept pure so
+ * the pool rule is unit-testable without GL (see GlChainTest).
+ */
+internal fun selectReusableTarget(
+    textures: List<Int>,
+    exclude: Set<Int>,
+    usedThisFrame: Set<Int>,
+): Int? = textures.firstOrNull { it !in exclude && it !in usedThisFrame }
+
+/**
+ * Pure per-frame bookkeeping for render-target reuse. The renderer
+ * owns the GL objects; this class owns only the rule: a target is
+ * never handed out twice in one frame, because the chain re-reads
+ * some textures later in the same frame (ScaleFX pass 4 reads the
+ * chain source; pass 2 reads the pass-0 output). [beginFrame]
+ * resets the used set; the pools themselves persist across frames.
+ */
+internal class FrameTargetPool {
+    private val usedThisFrame = mutableSetOf<Int>()
+
+    fun beginFrame() {
+        usedThisFrame.clear()
+    }
+
+    /** The first texture in [textures] that may be reused for a pass
+     *  whose inputs are [exclude], or null when a new target must be
+     *  created. A reused texture is marked handed out. */
+    fun select(textures: List<Int>, exclude: Set<Int>): Int? {
+        val tex = selectReusableTarget(textures, exclude, usedThisFrame)
+        if (tex != null) usedThisFrame += tex
+        return tex
+    }
+
+    /** Record a freshly created texture as handed out this frame. */
+    fun recordCreated(texture: Int) {
+        usedThisFrame += texture
+    }
+}
+
+/**
+ * How many FBO passes the chain for [preset] runs before the final
+ * screen pass. Every FBO pass toggles the image vertically (an FBO
+ * texture's v=0 is the bottom row of what was rendered; a bitmap
+ * texture's v=0 is the top row), so the parity of this count decides
+ * whether the final pass must sample its input flipped.
+ */
+internal fun chainFboPassCount(preset: PresetStore.ResolvedPreset): Int {
+    var count = 0
+    if (preset.deDither) count++
+    count += when (preset.upscaler) {
+        PresetStore.UPSCALER_MMPX -> 1 // mmpx 2x
+        else -> 7 // scalefx0-4 + raa0-1 (xBRZ falls back to ScaleFX)
+    }
+    count++ // jinc2; rcas renders to the screen, not an FBO
+    return count
+}
+
+/** True when the final screen pass must sample its input flipped
+ *  vertically, i.e. when the FBO-pass count is odd. */
+internal fun chainNeedsFinalFlip(preset: PresetStore.ResolvedPreset): Boolean =
+    chainFboPassCount(preset) % 2 == 1
+
+/**
  * The GLES chain. Constructed on the UI thread (it only holds the
  * asset manager); all GL work happens on the GLSurfaceView thread
  * inside [onSurfaceCreated]/[onDrawFrame].
@@ -89,9 +173,21 @@ class AtomicGlRenderer(
      *  the pass's input and extra textures. */
     private val targets = mutableMapOf<Pair<Int, Int>, MutableList<GlTarget>>()
 
+    /** Texture ids handed out as render targets in the current frame.
+     *  A target is never handed out twice in one frame: the chain
+     *  re-reads some textures later in the same frame (ScaleFX pass 4
+     *  reads the chain source; pass 2 reads the pass-0 output), so
+     *  reusing one as another pass's output would clobber data the
+     *  chain still needs. Cleared at the top of runChain(). */
+    private val framePool = FrameTargetPool()
+
     private var srcTexture = 0
     private var srcAllocated = false
     private var quadBuffer: FloatBuffer? = null
+    /** Same quad with the texcoords swapped vertically: clip-space
+     *  top samples v=1 instead of v=0. Used by the final screen pass
+     *  when the FBO-pass count is odd (see chainNeedsFinalFlip). */
+    private var flippedQuadBuffer: FloatBuffer? = null
 
     private var surfaceWidth = 0
     private var surfaceHeight = 0
@@ -158,9 +254,11 @@ class AtomicGlRenderer(
         // they are rebuilt; do not try to delete the dead IDs.
         programs.clear()
         targets.clear()
+        framePool.beginFrame()
         srcTexture = createSourceTexture()
         srcAllocated = false
         quadBuffer = makeQuad()
+        flippedQuadBuffer = makeQuad(flipped = true)
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -207,6 +305,10 @@ class AtomicGlRenderer(
         // area, so the sides must already be charcoal.
         clearCharcoal()
 
+        // Fresh frame: no target handed out yet. (The pool itself
+        // persists across frames; only the per-frame used set resets.)
+        framePool.beginFrame()
+
         var curTex = srcTexture
         var curW = GAME_WIDTH
         var curH = GAME_HEIGHT
@@ -241,11 +343,16 @@ class AtomicGlRenderer(
             curTex, curW, curH, gameTarget,
         )
         // RCAS: game area -> screen, viewport = the game area rect.
+        // The final pass samples its input flipped whenever the
+        // FBO-pass count is odd (see chainNeedsFinalFlip): each FBO
+        // pass toggles the image vertically, and an odd count leaves
+        // the game target upside down.
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glViewport(area.offsetX, area.offsetY, area.width, area.height)
         drawPassToScreen(
             PassSpec("rcas", "rcas.vert", "rcas.frag", 1f, 1f),
             gameTarget.texture, area.width, area.height,
+            flipV = chainNeedsFinalFlip(preset),
         )
         activeChain = chainName()
         host.markConsumed()
@@ -277,10 +384,11 @@ class AtomicGlRenderer(
         inTex: Int,
         inW: Int,
         inH: Int,
+        flipV: Boolean = false,
     ) {
         val program = getProgram(spec.vertAsset, spec.fragAsset)
         // Viewport (the game area) was set by the caller.
-        bindAndDraw(program, spec, inTex, inW, inH, inW, inH)
+        bindAndDraw(program, spec, inTex, inW, inH, inW, inH, flipV = flipV)
     }
 
     private fun bindAndDraw(
@@ -294,6 +402,10 @@ class AtomicGlRenderer(
         extraTex: Int = 0,
         extraW: Int = 0,
         extraH: Int = 0,
+        /** Sample the input vertically flipped (clip-space top reads
+         *  v=1). Only the final screen pass uses this, to undo an
+         *  odd FBO-pass count. */
+        flipV: Boolean = false,
     ) {
         GLES30.glUseProgram(program.id)
         // Main input on unit 0.
@@ -326,7 +438,7 @@ class AtomicGlRenderer(
 
         val posLoc = GLES30.glGetAttribLocation(program.id, "VertexCoord")
         val texLoc = GLES30.glGetAttribLocation(program.id, "TexCoord")
-        val quad = quadBuffer ?: return
+        val quad = (if (flipV) flippedQuadBuffer else quadBuffer) ?: return
         if (posLoc >= 0) {
             quad.position(0)
             GLES30.glEnableVertexAttribArray(posLoc)
@@ -388,7 +500,13 @@ class AtomicGlRenderer(
 
     private fun getTarget(width: Int, height: Int, vararg excludeTex: Int): GlTarget {
         val pool = targets.getOrPut(Pair(width, height)) { mutableListOf() }
-        pool.firstOrNull { it.texture !in excludeTex }?.let { return it }
+        val exclude = excludeTex.toSet()
+        // Never the input texture, never the extra texture — and
+        // never a texture already handed out this frame (see the
+        // per-frame used set above).
+        framePool.select(pool.map { it.texture }, exclude)?.let { tex ->
+            return pool.first { it.texture == tex }
+        }
         val target = GlTarget(width, height)
         val fboIds = IntArray(1)
         GLES30.glGenFramebuffers(1, fboIds, 0)
@@ -429,6 +547,7 @@ class AtomicGlRenderer(
         }
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         pool += target
+        framePool.recordCreated(target.texture)
         return target
     }
 
@@ -440,6 +559,7 @@ class AtomicGlRenderer(
             }
         }
         targets.clear()
+        framePool.beginFrame()
     }
 
     private fun createSourceTexture(): Int {
@@ -466,15 +586,24 @@ class AtomicGlRenderer(
 
     // ---- Small GL helpers --------------------------------------------
 
-    private fun makeQuad(): FloatBuffer {
+    private fun makeQuad(flipped: Boolean = false): FloatBuffer {
         // Triangle strip: BL, BR, TL, TR. Position (x, y, 0, 1) +
         // texcoord. Bitmaps upload top-row-first, so clip-space top
         // (y=+1) samples v=0: the texcoords are flipped vertically.
-        val verts = floatArrayOf(
+        // When [flipped] is true the texcoords are swapped instead,
+        // so clip-space top samples v=1: used by the final screen
+        // pass when the FBO-pass count is odd (see
+        // chainNeedsFinalFlip).
+        val verts = if (!flipped) floatArrayOf(
             -1f, -1f, 0f, 1f, 0f, 1f,
             1f, -1f, 0f, 1f, 1f, 1f,
             -1f, 1f, 0f, 1f, 0f, 0f,
             1f, 1f, 0f, 1f, 1f, 0f,
+        ) else floatArrayOf(
+            -1f, -1f, 0f, 1f, 0f, 0f,
+            1f, -1f, 0f, 1f, 1f, 0f,
+            -1f, 1f, 0f, 1f, 0f, 1f,
+            1f, 1f, 0f, 1f, 1f, 1f,
         )
         return ByteBuffer.allocateDirect(verts.size * 4)
             .order(ByteOrder.nativeOrder()).asFloatBuffer()
