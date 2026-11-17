@@ -7,6 +7,8 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.util.Log
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -69,6 +71,11 @@ sealed interface SessionState {
  * @param sha the ROM's SHA-256, the key for presets, states, saves.
  * @param onFrame called on the emulation thread with each new frame.
  * @param onState called whenever the session state changes.
+ * @param layersEnabled whether the per-layer path is wanted (Phase
+ *  2.1); read once per frame, so a preset resolved after construction
+ *  still applies. Defaults to false: the Phase 1 chain.
+ * @param onLayers called on the emulation thread with each delivered
+ *  layer frame, when layer mode is on and the core supports it.
  */
 class PlayerSession(
     context: Context,
@@ -76,6 +83,8 @@ class PlayerSession(
     private val sha: String,
     private val onFrame: (Bitmap) -> Unit,
     private val onState: (SessionState) -> Unit,
+    private val layersEnabled: () -> Boolean = { false },
+    private val onLayers: (LayerFrame) -> Unit = {},
 ) {
     private val store = AtomicStore(context.filesDir)
     private val systemDir = File(context.filesDir, "system").apply { mkdirs() }
@@ -100,6 +109,33 @@ class PlayerSession(
         Bitmap.createBitmap(GAME_WIDTH, GAME_HEIGHT, Bitmap.Config.ARGB_8888),
     )
     private var backBuffer = 0
+
+    /**
+     * Per-layer buffers (Phase 2.1), allocated lazily on the first
+     * layer frame so the default (layers off) path allocates nothing.
+     * Two sets, double-buffered like the frame Bitmaps: the session
+     * writes one set while the GL thread uploads the other. Each set
+     * is 5 layer buffers (240*160 RGBA8888) + 1 metadata buffer
+     * (160 * 144 bytes).
+     */
+    private var layerSets: Array<Array<ByteBuffer>>? = null
+    private var layerMetas: Array<ByteBuffer>? = null
+    private var layerBackBuffer = 0
+    private var layersActive = false
+
+    private fun layerBuffers(): Pair<Array<ByteBuffer>, ByteBuffer> {
+        val sets = layerSets ?: Array(2) {
+            Array(LayerFrame.LAYER_COUNT) {
+                ByteBuffer.allocateDirect(LayerFrame.LAYER_BYTES)
+                    .order(ByteOrder.nativeOrder())
+            }
+        }.also { layerSets = it }
+        val metas = layerMetas ?: Array(2) {
+            ByteBuffer.allocateDirect(LayerFrame.META_BYTES)
+                .order(ByteOrder.nativeOrder())
+        }.also { layerMetas = it }
+        return Pair(sets[layerBackBuffer], metas[layerBackBuffer])
+    }
 
     private fun setState(next: SessionState) {
         state = next
@@ -231,6 +267,14 @@ class PlayerSession(
                         // in any one renderer — the stub and the real
                         // GLES renderer share this path.
                         Benchmark.recordDelivered(System.nanoTime())
+                        // Per-layer framebuffers (Phase 2.1): when
+                        // the preset wants layers and the core
+                        // supports them, fetch the layer planes for
+                        // this frame and hand them to the renderer.
+                        // The composited Bitmap above is still
+                        // delivered either way, so a failed layer
+                        // fetch degrades to the Phase 1 picture.
+                        deliverLayers()
                     }
                 }
             }
@@ -245,6 +289,33 @@ class PlayerSession(
                 }
             }
         }
+    }
+
+    /**
+     * Per-layer delivery for one frame (Phase 2.1). Turns core capture
+     * on/off to match the preset, and when on and the core reports
+     * layers available, fills the current layer buffer set and hands
+     * it to [onLayers]. Never throws and never blocks the frame: any
+     * failure just skips layers for this frame (the composited Bitmap
+     * still carries the picture).
+     */
+    private fun deliverLayers() {
+        val want = runCatching { layersEnabled() }.getOrDefault(false)
+        if (want != layersActive) {
+            runCatching { Bridge.nativeSetLayersEnabled(want) }
+            layersActive = want
+        }
+        if (!want) return
+        if (!runCatching { Bridge.nativeLayersAvailable() }.getOrDefault(false)) return
+        val (buffers, meta) = layerBuffers()
+        val ok = runCatching {
+            Bridge.nativeGetLayers(
+                buffers[0], buffers[1], buffers[2], buffers[3], buffers[4], meta,
+            )
+        }.getOrDefault(false)
+        if (!ok) return
+        onLayers(LayerFrame(buffers, meta))
+        layerBackBuffer = 1 - layerBackBuffer
     }
 
     private fun frameIntervalNanos(avInfo: IntArray): Long {

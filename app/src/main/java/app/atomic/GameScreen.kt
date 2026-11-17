@@ -146,6 +146,20 @@ fun GameScreen(
     var message by remember { mutableStateOf<String?>(null) }
     var inputMask by remember { mutableIntStateOf(0) }
 
+    // The GL display chain: one renderer per game, preset resolved from
+    // the per-game override (filesDir/presets/<sha>.json) over the
+    // global Settings defaults. Settings changed mid-game apply on the
+    // next launch, not live. The renderer is created before the
+    // session so the session's layer callbacks can hand frames to it.
+    val renderer = remember(entry) { DisplayRenderer() }
+    LaunchedEffect(entry) {
+        val settings = SettingsStore(context)
+        renderer.preset = PresetStore.resolve(
+            store.loadPreset(entry.sha),
+            settings.globalDefaults(),
+        )
+    }
+
     val session = remember(entry) {
         PlayerSession(
             context = context,
@@ -160,21 +174,16 @@ fun GameScreen(
                 }
             },
             onState = { state -> mainHandler.post { sessionState = state } },
+            // Per-layer framebuffers (Phase 2.1): the session reads
+            // the resolved preset each frame, so a preset resolved
+            // after construction still applies. Layers are handed
+            // straight to the renderer (no main-thread hop: setLayers
+            // only sets a volatile slot and requests a render).
+            layersEnabled = { renderer.preset.layersEnabled },
+            onLayers = { layers -> renderer.setLayers(layers) },
         )
     }
 
-    // The GL display chain: one renderer per game, preset resolved from
-    // the per-game override (filesDir/presets/<sha>.json) over the
-    // global Settings defaults. Settings changed mid-game apply on the
-    // next launch, not live.
-    val renderer = remember(entry) { DisplayRenderer() }
-    LaunchedEffect(entry) {
-        val settings = SettingsStore(context)
-        renderer.preset = PresetStore.resolve(
-            store.loadPreset(entry.sha),
-            settings.globalDefaults(),
-        )
-    }
     LaunchedEffect(frame) {
         frame?.let {
             renderer.setFrame(it)

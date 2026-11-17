@@ -5,9 +5,10 @@ anyone's ever seen on a GBA game that wasn't officially remastered —
 no texture packs, no AI, no CRT/LCD modes.
 
 - **Package:** `app.atomic` · **Licence:** GPL-3.0 (see `LICENSE`)
-- **Emulation core:** mGBA, MPL-2.0 — built stock from the fork
+- **Emulation core:** mGBA, MPL-2.0 — built from the fork
   [DocBobert6/mgba](https://github.com/DocBobert6/mgba), pinned commit
-  `7a12d6d4b9acb14c0ae62c9166b6a2f3d08007f6` (mGBA 0.11.0).
+  `c437357d0a038bb9efd4ba4d9bd73e84ac820aa2` (mGBA 0.11.0 plus the
+  Atomic Phase 2.1 per-layer framebuffer patch).
   See `CORE.md` for the pin, the build route, and the bridge options.
   Third-party notices live in `NOTICE` (also in-app, under Licences).
 - **Picture (Phase 1):** GBA colour correction in the core, before
@@ -17,6 +18,10 @@ no texture packs, no AI, no CRT/LCD modes.
   Framing is 1080p first (6.75×, game area 1620×1080, 3:2 exact,
   pillarbox sides), with 4K (13.5×, 3240×2160) as the same chain at a
   different final target — see `OutputTarget.CURRENT_HEIGHT`.
+- **Picture (Phase 2.1, experimental):** per-layer framebuffers —
+  each BG and OBJ captured pre-blend and composited once at the
+  display resolution (Settings → Per-layer framebuffers, off by
+  default). See `CORE.md` for the core patch.
 - **Device gate:** the in-app benchmark harness (Developer screen)
   measures frame delivery on the device; the Phase 1 gate is
   avg ≥ 59.5 fps, p95 ≤ 18.0 ms, dropped ≤ 1% over a 600-frame

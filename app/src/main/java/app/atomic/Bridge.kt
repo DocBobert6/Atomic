@@ -39,6 +39,24 @@ object Bridge {
 
     external fun nativeRunFrame()
     external fun nativeGetFrame(pixels: IntArray, dims: IntArray): Boolean
+
+    // Per-layer framebuffers (Phase 2.1). nativeGetLayers fills five
+    // direct ByteBuffers (BG0-3, then OBJ), each 240*160 RGBA8888
+    // bytes with the core's flag byte in the alpha channel, plus one
+    // direct ByteBuffer with the 160 per-scanline metadata structs
+    // (160 * 144 bytes). Returns false when layers are unavailable
+    // (the caller falls back to the composited frame). Call after
+    // nativeGetFrame, on the emulation thread, when layer mode is on.
+    external fun nativeSetLayersEnabled(enabled: Boolean)
+    external fun nativeLayersAvailable(): Boolean
+    external fun nativeGetLayers(
+        layer0: java.nio.ByteBuffer,
+        layer1: java.nio.ByteBuffer,
+        layer2: java.nio.ByteBuffer,
+        layer3: java.nio.ByteBuffer,
+        layer4: java.nio.ByteBuffer,
+        meta: java.nio.ByteBuffer,
+    ): Boolean
     external fun nativeReadAudio(samples: ShortArray, maxFrames: Int): Int
     external fun nativeSetAudioDiscard(discard: Boolean)
     external fun nativeSetInput(mask: Int)

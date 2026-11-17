@@ -7,18 +7,18 @@ with the **mGBA** core, version **0.11.0**.
 
 - Upstream project: https://github.com/mgba-emu/mgba
 - Fork used by Atomic: https://github.com/DocBobert6/mgba (public)
-- Pinned commit: `7a12d6d4b9acb14c0ae62c9166b6a2f3d08007f6`
+- Pinned commit: `c437357d0a038bb9efd4ba4d9bd73e84ac820aa2`
 - Licence: Mozilla Public License, version 2.0 (MPL-2.0).
   The core's `LICENSE` file is the full MPL-2.0 text.
 
 ## How it is built
 
 The core is **not vendored** in this repository. CI clones the fork,
-checks out the pinned commit, and builds it stock and untouched:
+checks out the pinned commit, and builds it:
 
 ```
 git clone --filter=blob:none https://github.com/DocBobert6/mgba.git core/mgba
-git -C core/mgba checkout 7a12d6d4b9acb14c0ae62c9166b6a2f3d08007f6
+git -C core/mgba checkout c437357d0a038bb9efd4ba4d9bd73e84ac820aa2
 cmake -S core/mgba -B build-core \
   -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
   -DANDROID_ABI=arm64-v8a \
@@ -35,15 +35,48 @@ cmake --build build-core
 - Output: `mgba_libretro.so` (the libretro core)
 
 This is mgba upstream's own documented CMake route for building the
-libretro core (`-DLIBMGBA_ONLY=ON -DBUILD_LIBRETRO=ON`); Atomic adds
-nothing to the core build itself.
+libretro core (`-DLIBMGBA_ONLY=ON -DBUILD_LIBRETRO=ON`).
 
-Atomic talks to the core only through the libretro API, a public
+## The Atomic patch (Phase 2.1, alpha.8)
+
+The pinned commit is **not** stock mGBA: it carries one Atomic patch
+on top of upstream mGBA 0.11.0 (parent commit
+`7a12d6d4b9acb14c0ae62c9166b6a2f3d08007f6`), on the fork's
+`atomic/phase-2.1` branch. The patch adds per-layer framebuffers to
+the software renderer — the capture point is the composite funnel
+(`GBAVideoSoftwareRendererDrawScanline` and the `_composite*`
+helpers), which is the only place pixels are written. It captures
+the **pre-blend** colour of each BG/OBJ pixel (never through
+`mColorMix5Bit`, `_brighten`, `_darken`, or `variantPalette`) into
+five 240×160 RGB565 planes plus a flag-byte plane per layer and a
+144-byte per-scanline metadata struct (mode, priorities, blend
+effect, BLDA/BLDB/BLDY, backdrop, window ranges/controls, OBJWIN
+mask, mosaic, scroll and affine parameters). The composited
+`outputBuffer` path is untouched, so the normal frame is still
+produced exactly as before and serves as the fallback.
+
+The patch exposes eight `atomic_*` functions from the libretro core
+(`src/platform/libretro/libretro-atomic.c`, exported via `link.T`):
+`atomic_layers_available`, `atomic_layers_set_enabled`,
+`atomic_layers_get_enabled`, `atomic_layers_get_pixels`,
+`atomic_layers_get_metadata`, `atomic_layers_metadata_size`, and the
+two colour-correction functions
+`atomic_layers_apply_color_correction` /
+`atomic_layers_clear_color_correction` (the LUT is applied to a
+second set of corrected layer planes, never in place). There is no
+new libretro core option — the toggle is an Atomic-only API call, so
+the 17-option audit is unchanged. The patch is MPL-2.0, like the
+rest of the core.
+
+Atomic talks to the core through the libretro API, a public
 standard defined in mgba's own tree
-(`src/platform/libretro/libretro.h`). The Kotlin `Bridge` object
+(`src/platform/libretro/libretro.h`), plus the `atomic_*` layer API
+above. The Kotlin `Bridge` object
 (`app/src/main/java/app/atomic/Bridge.kt`) is a thin JNI binding over
 those operations: init, load game, run frame, read frame, read audio,
-set input, set option, save states, save RAM, RTC, unload, deinit.
+set input, set option, save states, save RAM, RTC, unload, deinit,
+and the three layer functions (`nativeSetLayersEnabled`,
+`nativeLayersAvailable`, `nativeGetLayers`).
 
 ## Changing the core
 

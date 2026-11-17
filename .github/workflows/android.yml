@@ -1,6 +1,6 @@
 # Atomic — Android CI.
 #
-# Pipeline: licence/notice check -> core pin audit -> stock mGBA core
+# Pipeline: licence/notice check -> core pin audit -> patched mGBA core
 # build -> bridge build -> symbol verification -> unit tests (with the
 # Robolectric startup gate) -> debug APK -> 255-register dex guard ->
 # tag-gated signed release APK -> GitHub release.
@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 env:
-  CORE_PIN: 7a12d6d4b9acb14c0ae62c9166b6a2f3d08007f6
+  CORE_PIN: c437357d0a038bb9efd4ba4d9bd73e84ac820aa2
   CORE_FORK: https://github.com/DocBobert6/mgba.git
   CORE_VERSION: 0.11.0
 
@@ -83,8 +83,14 @@ jobs:
           for opt in mgba_use_bios mgba_skip_bios mgba_color_correction; do
             grep -q "$opt" "$OPTIONS_FILE"
           done
+          # The Atomic layer-capture patch (Phase 2.1) must be present:
+          # the version script exports the atomic_* symbols, and the
+          # layer API source exists.
+          grep -q "atomic_\*;" core/mgba/src/platform/libretro/link.T
+          test -f core/mgba/src/platform/libretro/libretro-atomic.c
+          grep -q "atomic_layers_available" core/mgba/src/platform/libretro/libretro-atomic.c
 
-      - name: Build the stock core
+      - name: Build the patched core
         run: |
           set -euo pipefail
           cmake -S core/mgba -B build-core \
@@ -115,6 +121,19 @@ jobs:
             retro_reset retro_serialize_size retro_serialize retro_unserialize \
             retro_get_memory_data retro_get_memory_size retro_load_game_special \
             retro_get_region retro_cheat_set retro_cheat_reset; do
+            grep -q " T $sym\$" core-symbols.txt || {
+              echo "ERROR: core is missing symbol $sym" >&2
+              exit 1
+            }
+          done
+          # The Atomic layer-capture API (Phase 2.1): five layer
+          # functions, the metadata size, and the two colour-
+          # correction functions — all exported via link.T.
+          for sym in atomic_layers_available atomic_layers_set_enabled \
+            atomic_layers_get_enabled atomic_layers_get_pixels \
+            atomic_layers_get_metadata atomic_layers_metadata_size \
+            atomic_layers_apply_color_correction \
+            atomic_layers_clear_color_correction; do
             grep -q " T $sym\$" core-symbols.txt || {
               echo "ERROR: core is missing symbol $sym" >&2
               exit 1
@@ -156,7 +175,8 @@ jobs:
             Java_app_atomic_Bridge_nativeWriteSaveRam Java_app_atomic_Bridge_nativeRtcSize \
             Java_app_atomic_Bridge_nativeReadRtc Java_app_atomic_Bridge_nativeWriteRtc \
             Java_app_atomic_Bridge_nativeUnloadGame Java_app_atomic_Bridge_nativeDeinit \
-            Java_app_atomic_Bridge_nativeLastError; do
+            Java_app_atomic_Bridge_nativeLastError Java_app_atomic_Bridge_nativeSetLayersEnabled \
+            Java_app_atomic_Bridge_nativeLayersAvailable Java_app_atomic_Bridge_nativeGetLayers; do
             grep -q " T $sym\$" bridge-symbols.txt || {
               echo "ERROR: bridge is missing symbol $sym" >&2
               exit 1

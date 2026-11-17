@@ -21,6 +21,12 @@ data class GamePreset(
     val upscaler: String? = null,
     val colorCorrection: Float? = null,
     val deDither: Boolean? = null,
+    /**
+     * Per-layer framebuffers (Phase 2.1): composite the BG/OBJ layers
+     * on the GPU at display resolution instead of upscaling the
+     * composited frame. Null = use the global default (off).
+     */
+    val layersEnabled: Boolean? = null,
 )
 
 /** Global display defaults, as stored by Settings. */
@@ -30,6 +36,9 @@ data class GlobalDisplayDefaults(
     val deDither: Boolean = true,
     /** Render resolution setting (auto / 1080p / 4k); see PresetStore. */
     val renderResolution: String = PresetStore.RESOLUTION_AUTO,
+    /** Per-layer framebuffers (Phase 2.1). Default OFF: the Phase 1
+     *  chain is the default picture, exactly as in alpha.7. */
+    val layersEnabled: Boolean = false,
 )
 
 object PresetStore {
@@ -64,6 +73,7 @@ object PresetStore {
             deDither = preset.deDither ?: defaults.deDither,
             renderResolution = defaults.renderResolution
                 .takeIf { it in RESOLUTIONS } ?: RESOLUTION_AUTO,
+            layersEnabled = preset.layersEnabled ?: defaults.layersEnabled,
         )
 
     data class ResolvedPreset(
@@ -71,24 +81,27 @@ object PresetStore {
         val colorCorrection: Float,
         val deDither: Boolean,
         val renderResolution: String = RESOLUTION_AUTO,
+        val layersEnabled: Boolean = false,
     )
 
-    /** Minimal JSON writer for the three known keys. */
+    /** Minimal JSON writer for the known keys. */
     fun toJson(preset: GamePreset): String {
         val parts = mutableListOf<String>()
         preset.upscaler?.let { parts += "\"upscaler\":${jsonString(it)}" }
         preset.colorCorrection?.let { parts += "\"colorCorrection\":$it" }
         preset.deDither?.let { parts += "\"deDither\":$it" }
+        preset.layersEnabled?.let { parts += "\"layersEnabled\":$it" }
         return "{${parts.joinToString(",")}}"
     }
 
-    /** Minimal JSON reader for the three known keys. Unknown keys are
+    /** Minimal JSON reader for the known keys. Unknown keys are
      *  ignored; malformed values fall back to null (global default). */
     fun fromJson(json: String): GamePreset {
         val upscaler = stringValue(json, "upscaler")
         val colorCorrection = numberValue(json, "colorCorrection")?.toFloatOrNull()
         val deDither = booleanValue(json, "deDither")
-        return GamePreset(upscaler, colorCorrection, deDither)
+        val layersEnabled = booleanValue(json, "layersEnabled")
+        return GamePreset(upscaler, colorCorrection, deDither, layersEnabled)
     }
 
     private fun jsonString(value: String): String =

@@ -46,7 +46,7 @@ import kotlinx.coroutines.delay
 // except render resolution, which is global only in this build.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-const val CORE_PIN = "7a12d6d4b9acb14c0ae62c9166b6a2f3d08007f6"
+const val CORE_PIN = "c437357d0a038bb9efd4ba4d9bd73e84ac820aa2"
 const val CORE_VERSION = "mGBA 0.11.0"
 const val CORE_FORK_URL = "https://github.com/DocBobert6/mgba"
 const val APP_VERSION = "0.1.0-alpha.7"
@@ -85,6 +85,17 @@ class SettingsStore(context: Context) {
             value.takeIf { it in PresetStore.RESOLUTIONS } ?: PresetStore.RESOLUTION_AUTO,
         ).apply()
 
+    /**
+     * Per-layer framebuffers (Phase 2.1): composite the BG/OBJ layers
+     * on the GPU at display resolution instead of upscaling the
+     * composited frame. Default OFF: the Phase 1 chain is the
+     * default picture. Applies on the next game launch, like the
+     * other display settings. A per-game preset may override it.
+     */
+    var layersEnabled: Boolean
+        get() = prefs.getBoolean(KEY_LAYERS_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_LAYERS_ENABLED, value).apply()
+
     /** Audio volume, 0..100 percent. Placeholder wiring: the player
      *  reads this when it builds its AudioTrack in a later build. */
     var volumePercent: Int
@@ -96,6 +107,7 @@ class SettingsStore(context: Context) {
         colorCorrection = colorCorrectionPercent / 100f,
         deDither = deDither,
         renderResolution = renderResolution,
+        layersEnabled = layersEnabled,
     )
 
     companion object {
@@ -103,6 +115,7 @@ class SettingsStore(context: Context) {
         const val KEY_COLOR_CORRECTION = "color_correction"
         const val KEY_DE_DITHER = "de_dither"
         const val KEY_RENDER_RESOLUTION = "render_resolution"
+        const val KEY_LAYERS_ENABLED = "layers_enabled"
         const val KEY_VOLUME = "volume"
     }
 }
@@ -122,6 +135,7 @@ fun SettingsScreen(
     var renderResolution by remember { mutableStateOf(settings.renderResolution) }
     var colorCorrection by remember { mutableFloatStateOf(settings.colorCorrectionPercent.toFloat()) }
     var deDither by remember { mutableStateOf(settings.deDither) }
+    var layersEnabled by remember { mutableStateOf(settings.layersEnabled) }
     var volume by remember { mutableFloatStateOf(settings.volumePercent.toFloat()) }
     var notice by remember { mutableStateOf<String?>(null) }
 
@@ -178,6 +192,22 @@ fun SettingsScreen(
                 deDither = it
                 settings.deDither = it
             },
+        )
+        ToggleRow(
+            label = "Per-layer framebuffers",
+            checked = layersEnabled,
+            onChange = {
+                layersEnabled = it
+                settings.layersEnabled = it
+            },
+        )
+        Text(
+            "Composites the BG and sprite layers on the GPU at display " +
+                "resolution, instead of upscaling the finished frame. " +
+                "Experimental — off by default. Applies on the next launch.",
+            color = AtomicColors.muted,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 8.dp),
         )
 
         SectionTitle("Audio")

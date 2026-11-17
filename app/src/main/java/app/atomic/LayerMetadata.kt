@@ -1,0 +1,229 @@
+package app.atomic
+
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+// Atomic — Phase 2.1 per-scanline metadata (pure Kotlin).
+//
+// Decodes the 144-byte AtomicScanlineMeta the core captures per
+// scanline (see the fork's atomic-layers.h for the layout; the host
+// oracle decodes the same struct). The struct is little-endian with
+// no padding: 32-bit fields first, then 16-bit, then 8-bit.
+//
+// Offsets (bytes): 0 dispcnt u16, 2 bldcnt u16, 4 bldalpha u16,
+// 6 bldy u16, 8 backdrop u16, 10 mosaic u16, 12 bgRefX[2] s32,
+// 20 bgRefY[2] s32, 28 bgSx[2] s32, 36 bgSy[2] s32, 44 bgHofs[4] u16,
+// 52 bgVofs[4] u16, 60 bgPa[2] s16, 64 bgPb[2] s16, 68 bgPc[2] s16,
+// 72 bgPd[2] s16, 76 blendEffect u8, 77 forceTarget1 u8,
+// 78 forcedBlank u8, 79 stereo u8, 80 nWindows u8, 81 reserved0 u8,
+// 82 bgPriority[4] u8, 86 bgEnabled[4] u8, 90 winEndX[5] u8,
+// 95 winControl[5] u8, 100 winoutControl u8, 101 objwinControl u8,
+// 102 objwinMask[30] u8 (LSB-first: bit x&7 of byte x>>3),
+// 132 reserved[12] u8.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/** One scanline's metadata, decoded from 144 bytes. */
+data class ScanlineMeta(
+    val dispcnt: Int,
+    val bldcnt: Int,
+    val bldalpha: Int,
+    val bldy: Int,
+    val backdrop: Int,
+    val mosaic: Int,
+    val bgRefX: IntArray,
+    val bgRefY: IntArray,
+    val bgSx: IntArray,
+    val bgSy: IntArray,
+    val bgHofs: IntArray,
+    val bgVofs: IntArray,
+    val bgPa: IntArray,
+    val bgPb: IntArray,
+    val bgPc: IntArray,
+    val bgPd: IntArray,
+    val blendEffect: Int,
+    val forceTarget1: Int,
+    val forcedBlank: Int,
+    val stereo: Int,
+    val nWindows: Int,
+    val bgPriority: IntArray,
+    val bgEnabled: IntArray,
+    val winEndX: IntArray,
+    val winControl: IntArray,
+    val winoutControl: Int,
+    val objwinControl: Int,
+    val objwinMask: ByteArray,
+) {
+    /** DISPCNT bit 15: the OBJWIN slow path is in use. */
+    val slow: Int get() = (dispcnt shr 15) and 1
+
+    /** Window segment index containing pixel [x]. */
+    fun segmentOf(x: Int): Int {
+        for (w in 0 until nWindows) {
+            if (x < winEndX[w]) return w
+        }
+        return (nWindows - 1).coerceAtLeast(0)
+    }
+
+    /** Blend-enable bit (bit 5) of a window control byte. */
+    fun blendEnabled(control: Int): Boolean = ((control shr 5) and 1) != 0
+
+    /** OBJ-enable bit (bit 4) of a window control byte. */
+    fun objEnabled(control: Int): Boolean = ((control shr 4) and 1) != 0
+
+    /** OBJWIN mask bit for pixel [x] (1 = inside the OBJ window). */
+    fun objwinBit(x: Int): Int = (objwinMask[x shr 3].toInt() shr (x and 7)) and 1
+
+    /** The window control in force at [x]: the OBJWIN control inside
+     *  the OBJ window, else the segment's control. */
+    fun effectiveControl(x: Int): Int =
+        if (objwinBit(x) != 0) objwinControl else winControl[segmentOf(x)]
+
+    companion object {
+        const val SIZE_BYTES = 144
+        const val SCANLINES = 160
+        const val FRAME_BYTES = SIZE_BYTES * SCANLINES
+
+        /** Decodes one struct at [offset] in [bytes] (little-endian). */
+        fun decode(bytes: ByteArray, offset: Int = 0): ScanlineMeta {
+            require(bytes.size - offset >= SIZE_BYTES) {
+                "metadata buffer too small for one ScanlineMeta"
+            }
+            val b = ByteBuffer.wrap(bytes, offset, SIZE_BYTES)
+                .order(ByteOrder.LITTLE_ENDIAN)
+            val dispcnt = b.short.toInt() and 0xFFFF
+            val bldcnt = b.short.toInt() and 0xFFFF
+            val bldalpha = b.short.toInt() and 0xFFFF
+            val bldy = b.short.toInt() and 0xFFFF
+            val backdrop = b.short.toInt() and 0xFFFF
+            val mosaic = b.short.toInt() and 0xFFFF
+            val bgRefX = IntArray(2) { b.int }
+            val bgRefY = IntArray(2) { b.int }
+            val bgSx = IntArray(2) { b.int }
+            val bgSy = IntArray(2) { b.int }
+            val bgHofs = IntArray(4) { b.short.toInt() and 0xFFFF }
+            val bgVofs = IntArray(4) { b.short.toInt() and 0xFFFF }
+            val bgPa = IntArray(2) { b.short.toInt() }
+            val bgPb = IntArray(2) { b.short.toInt() }
+            val bgPc = IntArray(2) { b.short.toInt() }
+            val bgPd = IntArray(2) { b.short.toInt() }
+            val blendEffect = b.get().toInt() and 0xFF
+            val forceTarget1 = b.get().toInt() and 0xFF
+            val forcedBlank = b.get().toInt() and 0xFF
+            val stereo = b.get().toInt() and 0xFF
+            val nWindows = b.get().toInt() and 0xFF
+            b.get() // reserved0
+            val bgPriority = IntArray(4) { b.get().toInt() and 0xFF }
+            val bgEnabled = IntArray(4) { b.get().toInt() and 0xFF }
+            val winEndX = IntArray(5) { b.get().toInt() and 0xFF }
+            val winControl = IntArray(5) { b.get().toInt() and 0xFF }
+            val winoutControl = b.get().toInt() and 0xFF
+            val objwinControl = b.get().toInt() and 0xFF
+            val objwinMask = ByteArray(30)
+            b.get(objwinMask)
+            return ScanlineMeta(
+                dispcnt, bldcnt, bldalpha, bldy, backdrop, mosaic,
+                bgRefX, bgRefY, bgSx, bgSy, bgHofs, bgVofs,
+                bgPa, bgPb, bgPc, bgPd,
+                blendEffect, forceTarget1, forcedBlank, stereo, nWindows,
+                bgPriority, bgEnabled, winEndX, winControl,
+                winoutControl, objwinControl, objwinMask,
+            )
+        }
+    }
+
+    // Data-class equality on arrays needs content comparison; the
+    // generated equals/hashCode would compare array identity. These
+    // are only used by tests, so keep them explicit and cheap.
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is ScanlineMeta) return false
+        return dispcnt == other.dispcnt && bldcnt == other.bldcnt &&
+            bldalpha == other.bldalpha && bldy == other.bldy &&
+            backdrop == other.backdrop && mosaic == other.mosaic &&
+            bgRefX.contentEquals(other.bgRefX) &&
+            bgRefY.contentEquals(other.bgRefY) &&
+            bgSx.contentEquals(other.bgSx) &&
+            bgSy.contentEquals(other.bgSy) &&
+            bgHofs.contentEquals(other.bgHofs) &&
+            bgVofs.contentEquals(other.bgVofs) &&
+            bgPa.contentEquals(other.bgPa) &&
+            bgPb.contentEquals(other.bgPb) &&
+            bgPc.contentEquals(other.bgPc) &&
+            bgPd.contentEquals(other.bgPd) &&
+            blendEffect == other.blendEffect &&
+            forceTarget1 == other.forceTarget1 &&
+            forcedBlank == other.forcedBlank &&
+            stereo == other.stereo && nWindows == other.nWindows &&
+            bgPriority.contentEquals(other.bgPriority) &&
+            bgEnabled.contentEquals(other.bgEnabled) &&
+            winEndX.contentEquals(other.winEndX) &&
+            winControl.contentEquals(other.winControl) &&
+            winoutControl == other.winoutControl &&
+            objwinControl == other.objwinControl &&
+            objwinMask.contentEquals(other.objwinMask)
+    }
+
+    override fun hashCode(): Int {
+        var result = dispcnt
+        result = 31 * result + bldcnt
+        result = 31 * result + bldalpha
+        result = 31 * result + bldy
+        result = 31 * result + backdrop
+        result = 31 * result + mosaic
+        result = 31 * result + bgRefX.contentHashCode()
+        result = 31 * result + bgRefY.contentHashCode()
+        result = 31 * result + bgSx.contentHashCode()
+        result = 31 * result + bgSy.contentHashCode()
+        result = 31 * result + bgHofs.contentHashCode()
+        result = 31 * result + bgVofs.contentHashCode()
+        result = 31 * result + bgPa.contentHashCode()
+        result = 31 * result + bgPb.contentHashCode()
+        result = 31 * result + bgPc.contentHashCode()
+        result = 31 * result + bgPd.contentHashCode()
+        result = 31 * result + blendEffect
+        result = 31 * result + forceTarget1
+        result = 31 * result + forcedBlank
+        result = 31 * result + stereo
+        result = 31 * result + nWindows
+        result = 31 * result + bgPriority.contentHashCode()
+        result = 31 * result + bgEnabled.contentHashCode()
+        result = 31 * result + winEndX.contentHashCode()
+        result = 31 * result + winControl.contentHashCode()
+        result = 31 * result + winoutControl
+        result = 31 * result + objwinControl
+        result = 31 * result + objwinMask.contentHashCode()
+        return result
+    }
+}
+
+/** Which draw path the renderer takes for a frame. Pure, so the
+ *  layer toggle is unit-testable (see LayerToggleTest). */
+enum class LayerMode {
+    /** Layers off in the preset: the Phase 1 chain, as in alpha.7. */
+    OFF,
+
+    /** Layers on and the core delivered a layer frame: the GPU
+     *  per-layer composite. */
+    LAYERS,
+
+    /** Layers on but no layer frame arrived (core unavailable):
+     *  the Phase 1 chain — the picture stays correct. */
+    FALLBACK,
+}
+
+/**
+ * Resolves the draw path for a frame. [layersEnabled] is the
+ * resolved preset; [layersAvailable] is what the core reported
+ * (nativeLayersAvailable); [hasLayerFrame] is whether a layer frame
+ * was delivered for this frame. Layers win only when all three
+ * hold; anything else is the Phase 1 chain.
+ */
+fun resolveLayerMode(
+    layersEnabled: Boolean,
+    layersAvailable: Boolean,
+    hasLayerFrame: Boolean,
+): LayerMode = when {
+    !layersEnabled -> LayerMode.OFF
+    layersAvailable && hasLayerFrame -> LayerMode.LAYERS
+    else -> LayerMode.FALLBACK
+}

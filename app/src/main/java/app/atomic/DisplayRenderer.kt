@@ -2,6 +2,7 @@ package app.atomic
 
 import android.graphics.Bitmap
 import android.opengl.GLSurfaceView
+import java.nio.ByteBuffer
 
 // Atomic — display path (Phase 1: real GLES renderer).
 //
@@ -124,6 +125,27 @@ object Framing {
         targetHeight.toFloat() / GAME_HEIGHT
 }
 
+/** One frame of per-layer data (Phase 2.1): five RGBA8888 layer
+ *  buffers (BG0-3, then OBJ), each 240*160*4 bytes with the core's
+ *  flag byte in the alpha channel, plus the 160 per-scanline metadata
+ *  structs (160 * 144 bytes). The buffers are owned by the session
+ *  and double-buffered there; the GL thread uploads them on the
+ *  frame they arrive, before the session reuses that set. */
+class LayerFrame(
+    val layers: Array<ByteBuffer>,
+    val meta: ByteBuffer,
+) {
+    init {
+        require(layers.size == LAYER_COUNT) { "a LayerFrame holds exactly 5 layers" }
+    }
+
+    companion object {
+        const val LAYER_COUNT = 5
+        const val LAYER_BYTES = GAME_WIDTH * GAME_HEIGHT * 4
+        const val META_BYTES = ScanlineMeta.FRAME_BYTES
+    }
+}
+
 /**
  * Frame sink + GL host. The session calls [setFrame] once per
  * emulated frame; the GL view renders on demand (RENDERMODE_WHEN_DIRTY)
@@ -155,6 +177,15 @@ class DisplayRenderer {
     var pendingFrame: Bitmap? = null
         private set
 
+    /** The next per-layer frame for the GL thread to upload, or null.
+     *  Set by the session when layer mode is on and the core
+     *  delivered layers; the GL thread uploads it and clears the
+     *  slot. Null means "no layer frame for this frame" — the GL
+     *  thread then draws the Phase 1 chain from [pendingFrame]. */
+    @Volatile
+    var pendingLayers: LayerFrame? = null
+        private set
+
     /** True once the GL chain has failed; the player falls back to the
      *  Compose Image path. Set only on the GL thread. */
     @Volatile
@@ -179,6 +210,18 @@ class DisplayRenderer {
      *  clears the pending slot if no newer frame has arrived since. */
     fun clearPendingFrame(bitmap: Bitmap) {
         if (pendingFrame === bitmap) pendingFrame = null
+    }
+
+    /** Hands a per-layer frame to the GL thread (Phase 2.1). */
+    fun setLayers(frame: LayerFrame) {
+        pendingLayers = frame
+        glView?.requestRender()
+    }
+
+    /** Called by the GL thread once it has uploaded [frame]. Only
+     *  clears the pending slot if no newer layer frame has arrived. */
+    fun clearPendingLayers(frame: LayerFrame) {
+        if (pendingLayers === frame) pendingLayers = null
     }
 
     /** Called by the GL view's owner once the view exists. */

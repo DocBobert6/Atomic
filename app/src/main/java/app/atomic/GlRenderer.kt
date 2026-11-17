@@ -195,6 +195,20 @@ class AtomicGlRenderer(
 
     private var srcTexture = 0
     private var srcAllocated = false
+    /** Per-layer source textures (Phase 2.1): one RGBA8 240x160
+     *  texture per layer (colour in RGB, the core's flag byte in A),
+     *  NEAREST so the MMPX upscale sees exact texel values. Created
+     *  in onSurfaceCreated like srcTexture; storage is allocated on
+     *  the first layer upload, then updated with texSubImage2D. */
+    private val layerTextures = IntArray(LayerFrame.LAYER_COUNT)
+    private var layerTexturesAllocated = false
+    /** Metadata texture (Phase 2.1): RGBA8, 36 texels wide x 160
+     *  rows = the 144-byte AtomicScanlineMeta per scanline. The row
+     *  stride (144 bytes) is divisible by 4, so the default unpack
+     *  alignment is correct. NEAREST; the composite reads it with
+     *  texelFetch. */
+    private var metaTexture = 0
+    private var metaTextureAllocated = false
     private var quadBuffer: FloatBuffer? = null
     /** Same quad with the texcoords swapped vertically: clip-space
      *  top samples v=1 instead of v=0. Used by the final screen pass
@@ -236,6 +250,12 @@ class AtomicGlRenderer(
         val pre = if (preset.deDither) "dedither>" else ""
         return "gl:$pre$up>jinc2>rcas"
     }
+
+    /** The per-layer chain (Phase 2.1): per-layer 2x upscale, one
+     *  composite at the internal game area, RCAS last. JINC2 drops
+     *  out of the layer path — the composite already resamples to
+     *  the game area. */
+    fun layerChainName(): String = "gl:layers>layerupscale2x>composite>rcas"
 
     // ---- Pass lists -------------------------------------------------
 
@@ -283,6 +303,10 @@ class AtomicGlRenderer(
         activeTargetHeight = 0
         srcTexture = createSourceTexture()
         srcAllocated = false
+        for (i in layerTextures.indices) layerTextures[i] = createSourceTexture()
+        layerTexturesAllocated = false
+        metaTexture = createSourceTexture()
+        metaTextureAllocated = false
         quadBuffer = makeQuad()
         flippedQuadBuffer = makeQuad(flipped = true)
     }
@@ -300,9 +324,30 @@ class AtomicGlRenderer(
             clearCharcoal()
             return
         }
+        // Per-layer path (Phase 2.1): when the preset wants layers
+        // and the session delivered a layer frame, the layer chain
+        // draws from it. Otherwise the Phase 1 chain draws from the
+        // composited Bitmap (which the session always delivers, so a
+        // missing layer frame degrades to the alpha.7 picture).
+        val layers = if (host.preset.layersEnabled) host.pendingLayers else null
         val bitmap = host.pendingFrame
-        if (bitmap == null && frameCount == 0) {
+        if (layers == null && bitmap == null && frameCount == 0) {
             clearCharcoal()
+            return
+        }
+        if (layers != null) {
+            uploadLayers(layers)
+            host.clearPendingLayers(layers)
+            // The composited Bitmap arrived too, but the layer chain
+            // does not use it; clear it so it does not linger.
+            if (bitmap != null) host.clearPendingFrame(bitmap)
+            frameCount++
+            runCatching { runLayerChain() }.onFailure { e ->
+                Log.w(TAG, "layer chain failed, falling back to plain bitmap", e)
+                failed = true
+                host.onGlFailed()
+                clearCharcoal()
+            }
             return
         }
         if (bitmap != null) {
@@ -420,6 +465,166 @@ class AtomicGlRenderer(
         activeChain = chainName()
         host.markConsumed()
         checkGl("runChain")
+    }
+
+    // ---- Per-layer chain (Phase 2.1) ------------------------------
+
+    /**
+     * The per-layer chain: per-layer 2x upscale (MMPX for colour,
+     * nearest for flags) -> one composite at the internal game area
+     * -> RCAS last, to the screen. JINC2 drops out — the composite
+     * already resamples to the game area. The chain runs 6 FBO
+     * passes (5 upscale + 1 composite), an even count, so the game
+     * target is un-flipped and the final RCAS pass needs no flip
+     * (see composite.frag for the orientation bookkeeping).
+     */
+    private fun runLayerChain() {
+        val preset = host.preset
+        val resolvedHeight = resolveTargetHeight(
+            preset.renderResolution, surfaceWidth, surfaceHeight,
+        )
+        val screenArea = Framing.gameArea(surfaceWidth, surfaceHeight, resolvedHeight)
+        val internalArea = Framing.targetGameArea(resolvedHeight)
+        if (screenArea.width <= 0 || screenArea.height <= 0 ||
+            internalArea.width <= 0 || internalArea.height <= 0
+        ) {
+            clearCharcoal()
+            return
+        }
+        if (resolvedHeight != activeTargetHeight) {
+            releaseTargets()
+            activeTargetHeight = resolvedHeight
+        }
+        clearCharcoal()
+        framePool.beginFrame()
+
+        // Per-layer 2x upscale. The 2x targets use linear filtering:
+        // the composite samples their colour bilinearly (flags come
+        // via texelFetch, so the filter does not touch them). Each
+        // upscale writes a distinct target — the pool hands out five
+        // (one per layer) and the composite reads all five.
+        val layer2x = IntArray(LayerFrame.LAYER_COUNT)
+        for (i in 0 until LayerFrame.LAYER_COUNT) {
+            val target = getTarget(
+                GAME_WIDTH * 2, GAME_HEIGHT * 2, layerTextures[i], linearFilter = true,
+            )
+            drawPass(
+                PassSpec("layerupscale2x", "common.vert", "layer-upscale-2x.frag", 2f, 2f),
+                layerTextures[i], GAME_WIDTH, GAME_HEIGHT, target,
+            )
+            layer2x[i] = target.texture
+        }
+
+        // Composite the five 2x layers at the internal game area.
+        // The game target uses linear filtering (same supersampling
+        // reason as the Phase 1 game target).
+        val gameTarget = getTarget(
+            internalArea.width, internalArea.height, *layer2x, linearFilter = true,
+        )
+        drawComposite(layer2x, metaTexture, gameTarget)
+        // RCAS: internal game area -> screen, viewport = the
+        // on-screen game-area rect. Even FBO-pass count, so no flip.
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        GLES30.glViewport(screenArea.offsetX, screenArea.offsetY, screenArea.width, screenArea.height)
+        drawPassToScreen(
+            PassSpec("rcas", "rcas.vert", "rcas.frag", 1f, 1f),
+            gameTarget.texture, internalArea.width, internalArea.height,
+            flipV = false,
+        )
+        activeChain = layerChainName()
+        host.markConsumed()
+        checkGl("runLayerChain")
+    }
+
+    /**
+     * Uploads one LayerFrame into the layer source textures and the
+     * metadata texture. Storage is allocated on the first upload,
+     * then updated in place. The bridge writes the buffers via raw
+     * addresses, so the position/limit are reset here before each
+     * upload (glTexImage2D reads from the buffer's position).
+     */
+    private fun uploadLayers(layers: LayerFrame) {
+        for (i in 0 until LayerFrame.LAYER_COUNT) {
+            val buf = layers.layers[i]
+            buf.position(0)
+            buf.limit(buf.capacity())
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, layerTextures[i])
+            if (!layerTexturesAllocated) {
+                GLES30.glTexImage2D(
+                    GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8,
+                    GAME_WIDTH, GAME_HEIGHT, 0,
+                    GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, buf,
+                )
+            } else {
+                GLES30.glTexSubImage2D(
+                    GLES30.GL_TEXTURE_2D, 0, 0, 0,
+                    GAME_WIDTH, GAME_HEIGHT,
+                    GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, buf,
+                )
+            }
+        }
+        layerTexturesAllocated = true
+        val meta = layers.meta
+        meta.position(0)
+        meta.limit(meta.capacity())
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, metaTexture)
+        if (!metaTextureAllocated) {
+            GLES30.glTexImage2D(
+                GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8,
+                36, ScanlineMeta.SCANLINES, 0,
+                GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, meta,
+            )
+        } else {
+            GLES30.glTexSubImage2D(
+                GLES30.GL_TEXTURE_2D, 0, 0, 0,
+                36, ScanlineMeta.SCANLINES,
+                GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, meta,
+            )
+        }
+        metaTextureAllocated = true
+    }
+
+    /**
+     * The composite pass: five 2x layer textures (units 0-4) plus
+     * the metadata texture (unit 5) into [target]. A dedicated
+     * binder — bindAndDraw only handles two samplers, and this pass
+     * needs six.
+     */
+    private fun drawComposite(layerTexs: IntArray, metaTex: Int, target: GlTarget) {
+        val program = getProgram("common.vert", "composite.frag")
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, target.fbo)
+        GLES30.glViewport(0, 0, target.width, target.height)
+        GLES30.glUseProgram(program.id)
+        for (i in layerTexs.indices) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + i)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, layerTexs[i])
+            setSampler(program.id, "uLayer$i", i)
+        }
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE5)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, metaTex)
+        setSampler(program.id, "uMeta", 5)
+        setVec2(
+            program.id, "uLayerSize",
+            (GAME_WIDTH * 2).toFloat(), (GAME_HEIGHT * 2).toFloat(),
+        )
+        setMat4Identity(program.id, "MVPMatrix")
+        val posLoc = GLES30.glGetAttribLocation(program.id, "VertexCoord")
+        val texLoc = GLES30.glGetAttribLocation(program.id, "TexCoord")
+        val quad = quadBuffer ?: return
+        if (posLoc >= 0) {
+            quad.position(0)
+            GLES30.glEnableVertexAttribArray(posLoc)
+            GLES30.glVertexAttribPointer(posLoc, 4, GLES30.GL_FLOAT, false, 6 * 4, quad)
+        }
+        if (texLoc >= 0) {
+            quad.position(4)
+            GLES30.glEnableVertexAttribArray(texLoc)
+            GLES30.glVertexAttribPointer(texLoc, 2, GLES30.GL_FLOAT, false, 6 * 4, quad)
+        }
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+        if (posLoc >= 0) GLES30.glDisableVertexAttribArray(posLoc)
+        if (texLoc >= 0) GLES30.glDisableVertexAttribArray(texLoc)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
     }
 
     /**

@@ -6,6 +6,25 @@
 // through that API: retro_set_environment / retro_init /
 // retro_load_game / retro_run / retro_serialize / retro_get_memory_*.
 //
+// Per-layer framebuffers (Phase 2.1): the pinned core also exports an
+// Atomic-only atomic_* API (src/platform/libretro/libretro-atomic.h)
+// that captures pre-blend RGB565 layer planes (BG0-3, OBJ) + flag
+// planes + per-scanline metadata from the software renderer.
+// nativeSetLayersEnabled / nativeLayersAvailable / nativeGetLayers
+// expose it. nativeGetLayers fills five direct ByteBuffers with
+// RGBA8888 pixels (colour converted from RGB565, the flag byte packed
+// into the alpha channel) plus one ByteBuffer with the 160 metadata
+// structs. The flag byte is the core's flag format (bit7 covered,
+// bits0-1 OBJ priority, bit2 target1, bit3 target2, bit4
+// semi-transparent, bit5 reblend). The bridge writes the four bytes
+// explicitly as R, G, B, flags in memory order, so the GL upload
+// (GL_RGBA / GL_UNSIGNED_BYTE) reads them correctly on any
+// little-endian target without depending on integer byte order.
+// Capture is off by default and costs nothing while off; enabling it
+// before a game is loaded is safe (the core remembers the request
+// until the renderer exists). When layers are unavailable the bridge
+// reports false and the app falls back to the composited frame.
+//
 // Rules this file lives by:
 //   * Every libretro call runs under g_coreMutex, so UI-thread calls
 //     (save states, battery saves, options) can never race the
@@ -61,6 +80,7 @@
 
 #include <jni.h>
 #include <libretro.h>
+#include <libretro-atomic.h>
 
 #include <android/log.h>
 #include <atomic>
@@ -83,6 +103,16 @@ namespace {
 constexpr int kFrameWidth = 240;   // GBA native width
 constexpr int kFrameHeight = 160;  // GBA native height
 constexpr int kFramePixels = kFrameWidth * kFrameHeight;
+
+// Per-layer capture (Phase 2.1): 5 layers (BG0-3, OBJ), each
+// 240x160. Temp buffers for atomic_layers_get_pixels, filled under
+// g_coreMutex by nativeGetLayers and converted into the caller's
+// direct ByteBuffers. Static (BSS) so a 576 KB frame never sits on
+// the stack.
+constexpr int kLayerCount = ATOMIC_LAYERS_COUNT;
+constexpr int kMetaStructSize = 144;  // AtomicScanlineMeta, bytes
+uint16_t g_layerColors[kLayerCount][kFramePixels];
+uint8_t g_layerFlags[kLayerCount][kFramePixels];
 
 // Audio ring: 65536 stereo frames (~1 s at the core's 65536 Hz).
 // Written by the core's audio callback (emu thread), drained by
@@ -949,6 +979,97 @@ Java_app_atomic_Bridge_nativeDeinit(JNIEnv* /* env */, jobject /* thiz */) {
         retro_deinit();
         g_initialized = false;
     }
+}
+
+// ------------------------------------------------------------------
+// Per-layer framebuffers (Phase 2.1).
+// ------------------------------------------------------------------
+
+JNIEXPORT void JNICALL
+Java_app_atomic_Bridge_nativeSetLayersEnabled(JNIEnv* /* env */, jobject /* thiz */,
+                                              jboolean enabled) {
+    // No game-loaded check: the core remembers the request until the
+    // renderer exists (its deferred setup applies a pending enable
+    // when the renderer is associated), so an early call is safe and
+    // survives a later load. Takes g_coreMutex like every core call.
+    std::lock_guard<std::mutex> lock(g_coreMutex);
+    atomic_layers_set_enabled(enabled == JNI_TRUE ? 1 : 0);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_app_atomic_Bridge_nativeLayersAvailable(JNIEnv* /* env */, jobject /* thiz */) {
+    std::lock_guard<std::mutex> lock(g_coreMutex);
+    return atomic_layers_available() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_app_atomic_Bridge_nativeGetLayers(JNIEnv* env, jobject /* thiz */,
+                                       jobject layer0, jobject layer1,
+                                       jobject layer2, jobject layer3,
+                                       jobject layer4, jobject meta) {
+    // Five direct ByteBuffers (one per layer, BG0-3 then OBJ), each
+    // 240*160 RGBA8888 bytes, plus one direct ByteBuffer holding the
+    // 160 per-scanline metadata structs. Fills them from the core's
+    // layer planes for the frame retro_run just produced. Returns
+    // false when layers are unavailable (caller falls back to the
+    // composited frame) or the buffers are too small / not direct.
+    if (layer0 == nullptr || layer1 == nullptr || layer2 == nullptr ||
+        layer3 == nullptr || layer4 == nullptr || meta == nullptr) {
+        return JNI_FALSE;
+    }
+    jobject layers[kLayerCount] = {layer0, layer1, layer2, layer3, layer4};
+    uint8_t* dst[kLayerCount] = {nullptr, nullptr, nullptr, nullptr, nullptr};
+    for (int i = 0; i < kLayerCount; ++i) {
+        dst[i] = static_cast<uint8_t*>(env->GetDirectBufferAddress(layers[i]));
+        if (dst[i] == nullptr) return JNI_FALSE;
+        if (env->GetDirectBufferCapacity(layers[i]) <
+            static_cast<jlong>(kFramePixels * 4)) {
+            return JNI_FALSE;
+        }
+    }
+    uint8_t* metaDst = static_cast<uint8_t*>(env->GetDirectBufferAddress(meta));
+    if (metaDst == nullptr) return JNI_FALSE;
+
+    std::lock_guard<std::mutex> lock(g_coreMutex);
+    clearError();
+    // The metadata layout is a core contract: if the core ever
+    // changes its size, refuse rather than write a mismatched layout
+    // into the caller's buffer.
+    const size_t metaSize = atomic_layers_metadata_size();
+    if (metaSize != static_cast<size_t>(kMetaStructSize)) {
+        setError("Layer metadata size changed in the core.");
+        return JNI_FALSE;
+    }
+    if (env->GetDirectBufferCapacity(meta) <
+        static_cast<jlong>(ATOMIC_LAYERS_HEIGHT * metaSize)) {
+        return JNI_FALSE;
+    }
+    uint16_t* colors[kLayerCount];
+    uint8_t* flags[kLayerCount];
+    for (int i = 0; i < kLayerCount; ++i) {
+        colors[i] = g_layerColors[i];
+        flags[i] = g_layerFlags[i];
+    }
+    if (!atomic_layers_get_pixels(colors, flags)) return JNI_FALSE;
+    if (!atomic_layers_get_metadata(
+            reinterpret_cast<AtomicScanlineMeta*>(metaDst))) {
+        return JNI_FALSE;
+    }
+    // Convert RGB565 -> RGBA8888, flag byte in the alpha channel.
+    // Bytes are written explicitly as R, G, B, flags in memory order
+    // (see the header comment): the GL upload reads GL_RGBA /
+    // GL_UNSIGNED_BYTE, so the in-memory order is the channel order.
+    for (int i = 0; i < kLayerCount; ++i) {
+        uint8_t* out = dst[i];
+        for (int p = 0; p < kFramePixels; ++p) {
+            const uint32_t argb = convertRgb565(g_layerColors[i][p]);
+            out[p * 4 + 0] = static_cast<uint8_t>((argb >> 16) & 0xFF);
+            out[p * 4 + 1] = static_cast<uint8_t>((argb >> 8) & 0xFF);
+            out[p * 4 + 2] = static_cast<uint8_t>(argb & 0xFF);
+            out[p * 4 + 3] = g_layerFlags[i][p];
+        }
+    }
+    return JNI_TRUE;
 }
 
 JNIEXPORT jstring JNICALL
