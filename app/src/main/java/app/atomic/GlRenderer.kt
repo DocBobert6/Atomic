@@ -167,6 +167,25 @@ internal fun chainNeedsFinalFlip(preset: PresetStore.ResolvedPreset): Boolean =
     chainFboPassCount(preset) % 2 == 1
 
 /**
+ * Fill UV rect for the atlas cell (cx, cy): the (u0, v0, u1, v1)
+ * rect of the cell's 8x8 region in the 240x160 layer texture,
+ * returned as a FloatArray in that order. Pure so the arithmetic
+ * is unit-testable without GL (see TileGridGuardTest). The rect is
+ * exactly the cell region — not inset, not clamped, not
+ * tile-relative — so the 2x shader's ±2 halo reads the true
+ * neighbours from the layer texture (Phase 2.3 guard,
+ * PHASE-2-3-PLAN.md §4.1). Extracted verbatim from [drawFillQuads];
+ * behaviour-identical by construction.
+ */
+internal fun fillUvForCell(cx: Int, cy: Int): FloatArray {
+    val u0 = cx * 8f / GAME_WIDTH
+    val u1 = (cx * 8 + 8f) / GAME_WIDTH
+    val v0 = cy * 8f / GAME_HEIGHT
+    val v1 = (cy * 8 + 8f) / GAME_HEIGHT
+    return floatArrayOf(u0, v0, u1, v1)
+}
+
+/**
  * The GLES chain. Constructed on the UI thread (it only holds the
  * asset manager); all GL work happens on the GLSurfaceView thread
  * inside [onSurfaceCreated]/[onDrawFrame].
@@ -793,6 +812,18 @@ class AtomicGlRenderer(
      * atlas; each quad's clip-space position is its slot rect.
      * This is an FBO pass into the atlas, never counted in the
      * chain parity (§5.3).
+     *
+     * Cross-tile sampling guard (Phase 2.3, PHASE-2-3-PLAN.md
+     * §4.1): "Every 2x producer samples the layer texture — never
+     * an isolated tile texture, never a clamped tile patch." The
+     * fill UVs come from [fillUvForCell], the cell's exact 8x8
+     * region in the layer texture, so the shader's ±2 halo reads
+     * the neighbour tile's texels. Any future change that fills a
+     * slot from anything other than the layer texture reintroduces
+     * the naive per-tile failure (35,504 mismatching pixels,
+     * verify-alpha12/tilegrid_proof.py §2.4) and is a bug by
+     * definition. Host proof: ~/workspace/atomic/verify-alpha12/
+     * tilegrid_proof.py (exit 0, OVERALL: PASS).
      */
     private fun drawFillQuads(layerTex: Int, fills: List<Triple<Int, Int, Int>>) {
         val verts = fillVertBuffer ?: ByteBuffer
@@ -806,10 +837,8 @@ class AtomicGlRenderer(
             val x1 = 2f * (sx + TileAtlas.SLOT_PX) / TileAtlas.ATLAS_SIZE - 1f
             val y0 = 2f * sy / TileAtlas.ATLAS_SIZE - 1f
             val y1 = 2f * (sy + TileAtlas.SLOT_PX) / TileAtlas.ATLAS_SIZE - 1f
-            val u0 = cx * 8f / GAME_WIDTH
-            val u1 = (cx * 8 + 8f) / GAME_WIDTH
-            val v0 = cy * 8f / GAME_HEIGHT // region top (clip-top samples v=0)
-            val v1 = (cy * 8 + 8f) / GAME_HEIGHT
+            // Region top (clip-top samples v=0).
+            val (u0, v0, u1, v1) = fillUvForCell(cx, cy)
             // Two triangles: (BL, BR, TL) and (TL, BR, TR).
             putQuad6(verts, x0, y0, u0, v1, x1, y0, u1, v1, x0, y1, u0, v0, x1, y1, u1, v0)
         }

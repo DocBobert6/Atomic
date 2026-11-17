@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.11
+# Atomic 0.1.0-alpha.12
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction

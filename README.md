@@ -33,6 +33,14 @@ no texture packs, no AI, no CRT/LCD modes.
   tile-space phase, so scrolling backgrounds stop shimmering
   (rides the per-layer framebuffers toggle, off by default; no new
   setting, no new pass). See `PHASE-2-7-PLAN.md` in gba-4k-plan.
+- **Picture (Phase 2.3, experimental):** cross-tile sampling guard —
+  the atlas fill's UVs are pinned to the cell's exact 8x8 region in
+  the layer texture, so the 2x shader's ±2 halo always reads the
+  neighbour tile's texels (no picture change by design — the
+  palette-aware tile-grid prior was investigated and rejected: it
+  changes nothing on real art, or breaks the brick-wall mortar
+  grid; rides the per-layer framebuffers toggle, no new setting,
+  no new pass). See `PHASE-2-3-PLAN.md` in gba-4k-plan.
 - **Device gate:** the in-app benchmark harness (Developer screen)
   measures frame delivery on the device; the Phase 1 gate is
   avg ≥ 59.5 fps, p95 ≤ 18.0 ms, dropped ≤ 1% over a 600-frame
