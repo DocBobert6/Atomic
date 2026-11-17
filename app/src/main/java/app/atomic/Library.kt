@@ -2,8 +2,6 @@ package app.atomic
 
 import android.content.Context
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -35,7 +33,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,6 +53,13 @@ import java.util.zip.ZipInputStream
 // ROM bytes; re-importing the same ROM replaces the copy, it never
 // duplicates it. The system is always GBA: a file is accepted only
 // if its header validates (see RomHeader).
+//
+// Import launchers live in MainActivity (registered in onCreate with
+// the Activity Result API), NOT in this composable: a composable-owned
+// launcher can lose its pending result if the activity is recreated
+// while the picker is open, and alpha.1 failed exactly that way —
+// picker opened, file picked, nothing happened, no message. Every
+// import outcome reports a specific reason; nothing fails silently.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
@@ -67,7 +71,9 @@ import java.util.zip.ZipInputStream
  * validates the 48-byte prefix that is published and verified
  * (CE ED 66 66 ... 33 3E), together with the fixed byte at 0xB2
  * (0x96) and the header checksum at 0xBD, which covers 0xA0-0xBC.
- * Together those three checks reject non-GBA files.
+ * Together those three checks reject non-GBA files. Verified by
+ * LibraryImportTest against a synthetic header built from the
+ * independent standard checksum formula.
  */
 object RomHeader {
     const val HEADER_SIZE = 0xC0
@@ -126,11 +132,56 @@ data class GameEntry(
     val lastPlayedMillis: Long = 0L,
 )
 
+/** Why an import was rejected — every failure path reports one of
+ *  these, so a failed import can always say why. */
+enum class ImportFailure {
+    STREAM_UNAVAILABLE,
+    TOO_SMALL,
+    BAD_HEADER,
+    EMPTY_ZIP,
+    WRITE_ERROR;
+
+    /** User-facing string for this reason. */
+    fun messageRes(): Int = when (this) {
+        STREAM_UNAVAILABLE -> R.string.import_stream_unavailable
+        TOO_SMALL -> R.string.import_too_small
+        BAD_HEADER -> R.string.import_bad_header
+        EMPTY_ZIP -> R.string.import_empty_zip
+        WRITE_ERROR -> R.string.import_write_error
+    }
+}
+
 /** Result of an import attempt, for the UI to report plainly. */
 sealed interface ImportResult {
     data class Added(val entry: GameEntry) : ImportResult
-    data object NotAGame : ImportResult
-    data object Failed : ImportResult
+    data class Rejected(val reason: ImportFailure) : ImportResult
+}
+
+/** Plain summary of a folder import, for the UI message — pure and
+ *  unit-tested. */
+enum class FolderSummary {
+    ADDED_ALL,
+    ADDED_SOME,
+    NONE_FOUND,
+    NONE_ADDED,
+    UNREADABLE,
+}
+
+/** Result of a folder import: how many candidate files were examined
+ *  and how many games were added. `unreadable` means the tree could
+ *  not be listed at all (permission revoked, provider error). */
+data class FolderImportResult(
+    val added: Int,
+    val examined: Int,
+    val unreadable: Boolean = false,
+) {
+    fun summary(): FolderSummary = when {
+        unreadable -> FolderSummary.UNREADABLE
+        examined == 0 -> FolderSummary.NONE_FOUND
+        added == examined -> FolderSummary.ADDED_ALL
+        added > 0 -> FolderSummary.ADDED_SOME
+        else -> FolderSummary.NONE_ADDED
+    }
 }
 
 /**
@@ -160,19 +211,29 @@ class LibraryRepository(private val store: AtomicStore) {
             ?: emptyList()
     }
 
-    /** Imports one file from an input stream. Returns the entry, or
-     *  NotAGame / Failed. A re-import replaces the stored copy. */
+    /** Imports one file from an input stream. Returns the entry, or a
+     *  Rejected with the specific reason. A re-import replaces the
+     *  stored copy. Never throws. */
     fun importStream(fileName: String, openStream: () -> InputStream?): ImportResult {
+        store.ensureDirs()
+        val bytes = when (val read = readRomBytes(fileName, openStream)) {
+            is RomBytes.Ok -> read.bytes
+            RomBytes.StreamUnavailable ->
+                return ImportResult.Rejected(ImportFailure.STREAM_UNAVAILABLE)
+            RomBytes.EmptyZip ->
+                return ImportResult.Rejected(ImportFailure.EMPTY_ZIP)
+        }
+        if (bytes.size < RomHeader.HEADER_SIZE) {
+            return ImportResult.Rejected(ImportFailure.TOO_SMALL)
+        }
+        val header = bytes.copyOf(RomHeader.HEADER_SIZE)
+        val title = RomHeader.parseTitle(header)
+            ?: return ImportResult.Rejected(ImportFailure.BAD_HEADER)
+        val safeName = fileName.substringAfterLast('/').substringAfterLast('\\')
+            .takeIf { it.endsWith(".gba", ignoreCase = true) }
+            ?: "$title.gba"
+        val target = File(store.gamesDir, safeName)
         return try {
-            store.ensureDirs()
-            val bytes = readRomBytes(fileName, openStream) ?: return ImportResult.Failed
-            if (bytes.size < RomHeader.HEADER_SIZE) return ImportResult.NotAGame
-            val header = bytes.copyOf(RomHeader.HEADER_SIZE)
-            val title = RomHeader.parseTitle(header) ?: return ImportResult.NotAGame
-            val safeName = fileName.substringAfterLast('/').substringAfterLast('\\')
-                .takeIf { it.endsWith(".gba", ignoreCase = true) }
-                ?: "$title.gba"
-            val target = File(store.gamesDir, safeName)
             target.writeBytes(bytes)
             ImportResult.Added(
                 GameEntry(
@@ -183,34 +244,58 @@ class LibraryRepository(private val store: AtomicStore) {
                 ),
             )
         } catch (e: Exception) {
-            ImportResult.Failed
+            ImportResult.Rejected(ImportFailure.WRITE_ERROR)
         }
     }
 
     /** Imports every .gba/.zip under a document tree. Returns how many
-     *  games were added; non-GBA files are skipped silently. */
-    fun importFolder(context: Context, treeUri: Uri): Int {
-        val root = DocumentFile.fromTreeUri(context, treeUri) ?: return 0
+     *  candidate files were examined and how many games were added;
+     *  non-GBA files are skipped, and a tree that cannot be listed
+     *  reports unreadable instead of a silent zero. Never throws. */
+    fun importFolder(context: Context, treeUri: Uri): FolderImportResult {
+        val root = try {
+            DocumentFile.fromTreeUri(context, treeUri)
+        } catch (e: Exception) {
+            null
+        } ?: return FolderImportResult(added = 0, examined = 0, unreadable = true)
         var added = 0
-        importFolderRecursive(context, root) { added++ }
-        return added
-    }
-
-    private fun importFolderRecursive(context: Context, dir: DocumentFile, onAdded: () -> Unit) {
-        for (child in dir.listFiles()) {
-            if (child.isDirectory) {
-                importFolderRecursive(context, child, onAdded)
-            } else if (child.isFile) {
-                val name = child.name ?: continue
-                if (!name.endsWith(".gba", ignoreCase = true) &&
-                    !name.endsWith(".zip", ignoreCase = true)
-                ) continue
-                val result = importStream(name) {
-                    context.contentResolver.openInputStream(child.uri)
+        var examined = 0
+        var unreadable = false
+        fun recurse(dir: DocumentFile) {
+            val children = try {
+                dir.listFiles()
+            } catch (e: Exception) {
+                unreadable = true
+                return
+            }
+            for (child in children) {
+                try {
+                    if (child.isDirectory) {
+                        recurse(child)
+                    } else if (child.isFile) {
+                        val name = child.name ?: continue
+                        if (!name.endsWith(".gba", ignoreCase = true) &&
+                            !name.endsWith(".zip", ignoreCase = true)
+                        ) continue
+                        examined++
+                        val result = importStream(name) {
+                            runCatching {
+                                context.contentResolver.openInputStream(child.uri)
+                            }.getOrNull()
+                        }
+                        if (result is ImportResult.Added) added++
+                    }
+                } catch (e: Exception) {
+                    unreadable = true
                 }
-                if (result is ImportResult.Added) onAdded()
             }
         }
+        try {
+            recurse(root)
+        } catch (e: Exception) {
+            unreadable = true
+        }
+        return FolderImportResult(added, examined, unreadable)
     }
 
     /** Removes a game: its copy, its saves, its states, its preset. */
@@ -248,23 +333,37 @@ class LibraryRepository(private val store: AtomicStore) {
         null
     }
 
-    private fun readRomBytes(fileName: String, openStream: () -> InputStream?): ByteArray? {
-        val stream = openStream() ?: return null
-        return stream.use { input ->
-            if (fileName.endsWith(".zip", ignoreCase = true)) {
-                ZipInputStream(input).use { zip ->
-                    var entry = zip.nextEntry
-                    while (entry != null) {
-                        if (!entry.isDirectory &&
-                            entry.name.endsWith(".gba", ignoreCase = true)
-                        ) return zip.readBytes()
-                        entry = zip.nextEntry
+    private sealed interface RomBytes {
+        data class Ok(val bytes: ByteArray) : RomBytes
+        data object StreamUnavailable : RomBytes
+        data object EmptyZip : RomBytes
+    }
+
+    private fun readRomBytes(fileName: String, openStream: () -> InputStream?): RomBytes {
+        val stream = try {
+            openStream()
+        } catch (e: Exception) {
+            null
+        } ?: return RomBytes.StreamUnavailable
+        return try {
+            stream.use { input ->
+                if (fileName.endsWith(".zip", ignoreCase = true)) {
+                    ZipInputStream(input).use { zip ->
+                        var entry = zip.nextEntry
+                        while (entry != null) {
+                            if (!entry.isDirectory &&
+                                entry.name.endsWith(".gba", ignoreCase = true)
+                            ) return RomBytes.Ok(zip.readBytes())
+                            entry = zip.nextEntry
+                        }
+                        RomBytes.EmptyZip
                     }
-                    null
+                } else {
+                    RomBytes.Ok(input.readBytes())
                 }
-            } else {
-                input.readBytes()
             }
+        } catch (e: Exception) {
+            RomBytes.StreamUnavailable
         }
     }
 
@@ -292,50 +391,34 @@ class LibraryRepository(private val store: AtomicStore) {
 // Library UI — horizontal cartridge tray, landscape-first.
 // ---------------------------------------------------------------------------
 
+/**
+ * The import launchers live in MainActivity; this screen only asks
+ * for a pick (onAddGame / onAddFolder) and shows the result message
+ * MainActivity reports. The message sits directly under the header so
+ * it is always laid out — alpha.1 put it after the empty-state Box,
+ * which is fillMaxSize and swallowed it, so a failed import looked
+ * like nothing had happened at all.
+ */
 @Composable
 fun LibraryScreen(
-    store: AtomicStore,
+    repository: LibraryRepository,
     onPlay: (GameEntry) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenLicences: () -> Unit,
+    onAddGame: () -> Unit,
+    onAddFolder: () -> Unit,
+    importMessage: String?,
+    refreshTick: Int,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
-    val repository = remember(store) { LibraryRepository(store) }
     var games by remember { mutableStateOf<List<GameEntry>>(emptyList()) }
-    var message by remember { mutableStateOf<String?>(null) }
     var pendingRemove by remember { mutableStateOf<GameEntry?>(null) }
 
     fun refresh() {
         games = repository.listGames()
     }
 
-    LaunchedEffect(Unit) { refresh() }
-
-    val pickGame = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetContent(),
-    ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        val name = DocumentFile.fromSingleUri(context, uri)?.name ?: "game.gba"
-        val result = repository.importStream(name) {
-            context.contentResolver.openInputStream(uri)
-        }
-        when (result) {
-            is ImportResult.Added -> refresh()
-            ImportResult.NotAGame ->
-                message = context.getString(R.string.not_a_gba_game)
-            ImportResult.Failed ->
-                message = context.getString(R.string.import_failed)
-        }
-    }
-
-    val pickFolder = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocumentTree(),
-    ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        repository.importFolder(context, uri)
-        refresh()
-    }
+    LaunchedEffect(refreshTick) { refresh() }
 
     Column(
         modifier = modifier
@@ -344,11 +427,15 @@ fun LibraryScreen(
             .padding(horizontal = 24.dp, vertical = 16.dp),
     ) {
         LibraryHeader(
-            onAddGame = { pickGame.launch("*/*") },
-            onAddFolder = { pickFolder.launch(null) },
+            onAddGame = onAddGame,
+            onAddFolder = onAddFolder,
             onOpenSettings = onOpenSettings,
             onOpenLicences = onOpenLicences,
         )
+        importMessage?.let { text ->
+            Spacer(Modifier.height(12.dp))
+            Text(text, color = AtomicColors.onBackground, fontSize = 14.sp)
+        }
         Spacer(Modifier.height(16.dp))
         if (games.isEmpty()) {
             LibraryEmptyState()
@@ -361,10 +448,6 @@ fun LibraryScreen(
                 },
                 onRemove = { entry -> pendingRemove = entry },
             )
-        }
-        message?.let { text ->
-            Spacer(Modifier.height(12.dp))
-            Text(text, color = AtomicColors.muted, fontSize = 14.sp)
         }
     }
 
