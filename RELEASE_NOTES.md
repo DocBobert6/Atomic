@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.10
+# Atomic 0.1.0-alpha.11
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -87,7 +87,7 @@ scrolling backgrounds stop shimmering.
 
 ## Bug fixes
 
-- Various bug fixes and stability improvements.
+- Fixed a crash when closing a game while a benchmark capture was running: the audio track was stopped twice — once by the audio thread and once as the game closed — and the second stop crashed the app. The audio track now has exactly one owner, and closing a game also cancels any running capture.
 
 ## Maintenance
 

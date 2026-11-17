@@ -53,6 +53,50 @@ object GbaInput {
 internal fun shouldUnloadCore(coreReady: Boolean, emuThreadAlive: Boolean): Boolean =
     coreReady && !emuThreadAlive
 
+/**
+ * Whether stop() may release the audio track: only once the audio
+ * thread has actually exited AND the track has not already been
+ * released by its owner. The audio thread owns the track and
+ * releases it in its finally block (alpha.11 crash fix); stop()
+ * must never call stop() on a track that thread may already have
+ * released — AudioTrack.release() resets the track to
+ * UNINITIALIZED, and a second stop() throws
+ * IllegalStateException ("stop() called on uninitialized
+ * AudioTrack"), which is exactly the crash in Robert's 2026-11-17
+ * bug report (three times in one day, all at stop():213). The
+ * release-once gate ([AudioTrackReleaseGate]) enforces the
+ * exactly-once rule even if this predicate and the thread race;
+ * the predicate is the decision, the gate is the enforcement.
+ */
+internal fun shouldStopReleaseTrack(audioThreadAlive: Boolean, trackReleased: Boolean): Boolean =
+    !audioThreadAlive && !trackReleased
+
+/**
+ * Release-once gate for the audio track (alpha.11 crash fix).
+ * Exactly one caller ever runs stop()+release(): the first caller
+ * to claim the gate. The audio thread claims it in its finally
+ * block on exit; stop() may claim it only when the audio thread
+ * has already exited without releasing (defensive — with the
+ * finally block that cannot happen, but a thread that dies by an
+ * uncaught exception must never leave a second stop possible).
+ * The AtomicBoolean getAndSet makes a second stop structurally
+ * impossible, not merely caught.
+ */
+internal class AudioTrackReleaseGate {
+    private val claimed = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** True only for the first caller; every later caller gets false. */
+    fun tryClaim(): Boolean = !claimed.getAndSet(true)
+
+    /** True once any caller has claimed the gate. */
+    val isClaimed: Boolean get() = claimed.get()
+
+    /** Arms the gate for a new track (called when audio restarts). */
+    fun reset() {
+        claimed.set(false)
+    }
+}
+
 sealed interface SessionState {
     data object Idle : SessionState
     data object Loading : SessionState
@@ -110,6 +154,9 @@ class PlayerSession(
     private var emuThread: Thread? = null
     private var audioThread: Thread? = null
     private var audioTrack: AudioTrack? = null
+
+    /** Release-once gate for the audio track (alpha.11 crash fix). */
+    private val audioTrackReleaseGate = AudioTrackReleaseGate()
 
     private val pixels = IntArray(GAME_WIDTH * GAME_HEIGHT)
     private val dims = IntArray(2)
@@ -197,6 +244,11 @@ class PlayerSession(
     fun stop() {
         if (!running.getAndSet(false)) return
         paused.set(false)
+        // A running benchmark capture ends with the game: leaving it
+        // armed would keep a stale partial capture (and a stale game
+        // title) for the next launch. This is a lifecycle fix, not
+        // the crash cause.
+        Benchmark.cancelCapture()
         writeBatterySave()
         // Join first, unload second. The emulation thread may still
         // be inside a native frame when stop() runs, and unloading
@@ -208,11 +260,23 @@ class PlayerSession(
         emuThread?.join(2000)
         audioThread?.join(2000)
         val emuAlive = emuThread?.isAlive == true
+        val audioAlive = audioThread?.isAlive == true
         emuThread = null
         audioThread = null
-        audioTrack?.stop()
-        audioTrack?.release()
+        // Audio teardown (alpha.11 crash fix): the audio thread owns
+        // the track and releases it in its finally block. stop()
+        // releases only when the audio thread has exited AND the
+        // track has not already been released — and the release-once
+        // gate makes a second stop() structurally impossible. If
+        // the audio thread is still alive after the bounded join,
+        // do not touch the track: it will release it on exit,
+        // exactly as the core is left loaded when the emulation
+        // thread is still alive.
+        val track = audioTrack
         audioTrack = null
+        if (shouldStopReleaseTrack(audioAlive, audioTrackReleaseGate.isClaimed)) {
+            releaseAudioTrackOnce(track)
+        }
         runCatching {
             if (shouldUnloadCore(coreReady.get(), emuAlive)) {
                 Bridge.nativeUnloadGame()
@@ -222,6 +286,20 @@ class PlayerSession(
             }
         }
         setState(SessionState.Idle)
+    }
+
+    /**
+     * Stops and releases the audio track exactly once, for whichever
+     * owner calls it first (the audio thread's finally block, or
+     * stop() as a defensive fallback). The gate — not a catch —
+     * makes a second stop impossible. Never throws.
+     */
+    private fun releaseAudioTrackOnce(track: AudioTrack?) {
+        if (track == null) return
+        if (audioTrackReleaseGate.tryClaim()) {
+            runCatching { track.stop() }
+            runCatching { track.release() }
+        }
     }
 
     /** Sets the held-buttons mask from the touch overlay. */
@@ -391,6 +469,9 @@ class PlayerSession(
     private fun startAudio(avInfo: IntArray) {
         val sampleRate = if (avInfo.size > 3 && avInfo[3] > 0) avInfo[3] else 48_000
         audioThread = Thread({
+            // A new track arms a fresh gate (a session started twice
+            // must not inherit the previous run's claimed gate).
+            audioTrackReleaseGate.reset()
             val minBuffer = AudioTrack.getMinBufferSize(
                 sampleRate,
                 AudioFormat.CHANNEL_OUT_STEREO,
@@ -416,32 +497,38 @@ class PlayerSession(
             audioTrack = track
             track.play()
             val samples = ShortArray(2048)
-            while (running.get()) {
-                if (paused.get()) {
-                    try {
-                        Thread.sleep(10)
-                    } catch (e: InterruptedException) {
-                        Thread.currentThread().interrupt()
-                        break
+            try {
+                while (running.get()) {
+                    if (paused.get()) {
+                        try {
+                            Thread.sleep(10)
+                        } catch (e: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                            break
+                        }
+                        continue
                     }
-                    continue
-                }
-                val frames = runCatching {
-                    Bridge.nativeReadAudio(samples, samples.size / 2)
-                }.getOrDefault(0)
-                if (frames > 0) {
-                    track.write(samples, 0, frames * 2)
-                } else {
-                    try {
-                        Thread.sleep(2)
-                    } catch (e: InterruptedException) {
-                        Thread.currentThread().interrupt()
-                        break
+                    val frames = runCatching {
+                        Bridge.nativeReadAudio(samples, samples.size / 2)
+                    }.getOrDefault(0)
+                    if (frames > 0) {
+                        track.write(samples, 0, frames * 2)
+                    } else {
+                        try {
+                            Thread.sleep(2)
+                        } catch (e: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                            break
+                        }
                     }
                 }
+            } finally {
+                // Single owner (alpha.11 crash fix): this thread
+                // releases its own track on exit, exactly once.
+                // stop() never calls stop() on a track this thread
+                // may already have released.
+                releaseAudioTrackOnce(track)
             }
-            track.stop()
-            track.release()
         }, "atomic-audio").apply { start() }
     }
 
