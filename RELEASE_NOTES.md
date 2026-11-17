@@ -1,15 +1,26 @@
-# Atomic 0.1.0-alpha.8
+# Atomic 0.1.0-alpha.9
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
 in the core, original de-dither at 1x, ScaleFX 3x upscaling, and a
-gentle final sharpen, targeting 1080p first. Now with Phase 2.1:
+gentle final sharpen, targeting 1080p first. Phase 2.1 added
 per-layer framebuffers, an experimental path that captures each BG
 and OBJ layer pre-blend and composites once at the display
-resolution.
+resolution. Now with Phase 2.2: tile dedup, which upscales each
+unique 8x8 tile once and stamps it everywhere instead of upscaling
+whole layers — the same picture, faster.
 
 ## New features
 
+- Tile dedup (experimental, off by default): Settings → Tile
+  dedup. When on (and per-layer framebuffers are on), the core
+  records a per-layer tile-key grid and the app upscales each
+  unique 8x8 tile once into a shared atlas, then stamps it
+  everywhere a cell needs it — instead of MMPX-upscaling whole
+  layers. The picture is pixel-identical to the layer path; the
+  win is frame time, especially at 4K. Applies on the next
+  launch. Affine, mosaic, raster-band and bitmap layers keep
+  their full-screen pass, and OBJ is never deduped.
 - Per-layer framebuffers (experimental, off by default): Settings →
   Per-layer framebuffers. When on, the core captures each BG and OBJ
   layer before blending, and the app composites them once at the
@@ -56,8 +67,10 @@ resolution.
   1080p display.
 - The core is mGBA 0.11.0 plus the Atomic Phase 2.1 patch (per-layer
   capture at the composite funnel, pre-blend colours only, with
-  per-scanline metadata); the composited frame path is untouched,
-  so the Phase 1 picture is unchanged when layers are off.
+  per-scanline metadata) and the Phase 2.2 patch (per-layer tile-key
+  grid with palette/VRAM versions, recorded at the tile fetch); the
+  composited frame path is untouched, so the Phase 1 picture is
+  unchanged when layers are off.
 
 ## Bug fixes
 
