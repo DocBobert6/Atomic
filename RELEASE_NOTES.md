@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.2
+# Atomic 0.1.0-alpha.3
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -20,6 +20,9 @@ gentle final sharpen, targeting 1080p first.
   games.
 - Settings for the display chain, audio, storage, and developer tools,
   plus Licences and About screens.
+- Import trace screen under Settings → Developer: every step of
+  Add game / Add folder is logged with timestamps, with Copy and
+  Clear, so a failed import can be screenshotted and diagnosed.
 - GBA-only by design: no other system, no network, no accounts.
 
 ## Improvements
@@ -33,9 +36,7 @@ gentle final sharpen, targeting 1080p first.
 
 ## Bug fixes
 
-- Fixed game import: .gba files, .zip files, and whole folders now
-  import, and a failed import now says why instead of failing
-  silently.
+- Various bug fixes and stability improvements.
 
 ## Maintenance
 
