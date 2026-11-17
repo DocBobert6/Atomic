@@ -1,7 +1,10 @@
 # Atomic 0.1.0-alpha.1
 
-First skeleton build of Atomic, a standalone Game Boy Advance
-emulator for Android, built on the mGBA core.
+First release of Atomic, a standalone Game Boy Advance
+emulator for Android, built on the mGBA core — with the
+Phase 1 display chain: GBA colour correction in the core,
+original de-dither at 1x, ScaleFX 3x upscaling, and a gentle
+final sharpen, targeting 1080p first.
 
 ## New features
 
@@ -9,6 +12,13 @@ emulator for Android, built on the mGBA core.
   generated cartridge labels and per-game display presets.
 - Minimal player with a fading touch overlay, shoulder tabs, and a
   short logo-sweep boot when a game launches.
+- Phase 1 display chain, tunable per game: GBA colour correction
+  before upscaling, de-dither at 1x, ScaleFX 3x (+rAA) or MMPX 2x,
+  JINC2-sharper to the game area, gentle RCAS sharpen last.
+- On-device benchmark harness: frame-time capture with a PASS/FAIL
+  gate (avg 59.5 fps, p95 18 ms, drops 1% or less), plus a blind
+  A/B protocol and fixed save-state checkpoints for the four test
+  games.
 - Settings for the display chain, audio, storage, and developer tools,
   plus Licences and About screens.
 - GBA-only by design: no other system, no network, no accounts.
