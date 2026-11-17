@@ -65,15 +65,23 @@ import java.util.zip.ZipInputStream
 /**
  * GBA ROM header checks (offsets are from the start of the file).
  *
- * The logo area (0x04-0x9F, 156 bytes) holds Huffman-compressed data
- * that the BIOS compares against its own copy; the reference
- * documentation does not publish the full 156-byte dump, so Atomic
- * validates the 48-byte prefix that is published and verified
- * (CE ED 66 66 ... 33 3E), together with the fixed byte at 0xB2
- * (0x96) and the header checksum at 0xBD, which covers 0xA0-0xBC.
- * Together those three checks reject non-GBA files. Verified by
- * LibraryImportTest against a synthetic header built from the
- * independent standard checksum formula.
+ * The logo area (0x04-0x9F, 156 bytes) holds the Nintendo logo
+ * bitmap, identical in every GBA ROM; the BIOS compares it against
+ * its own copy. Atomic validates the FULL 156-byte logo, together
+ * with the fixed byte at 0xB2 (0x96) and the header checksum at
+ * 0xBD, which covers 0xA0-0xBC. Together those three checks reject
+ * non-GBA files.
+ *
+ * History: alpha.1-alpha.4 validated only a 48-byte "prefix"
+ * (CE ED 66 66 ... 33 3E) — that is the ORIGINAL GAME BOY (DMG)
+ * logo, a completely different bitmap, so EVERY real GBA ROM was
+ * rejected as BAD_HEADER. The alpha.4 header-bytes trace proved it:
+ * all 13 of Robert's ROMs carry the same 156 bytes at 0x04-0x9F,
+ * the real GBA logo (CRC32 0xD0BEB55E, the value mGBA itself checks
+ * in core.c), with title, fixed byte and checksum all correct.
+ * LibraryImportTest now regresses against Kirby's real 192-byte
+ * header exactly as the trace printed it — never again against a
+ * header built from the code's own constants.
  */
 object RomHeader {
     const val HEADER_SIZE = 0xC0
@@ -83,15 +91,31 @@ object RomHeader {
     const val FIXED_BYTE_VALUE: Byte = 0x96.toByte()
     const val CHECKSUM_OFFSET = 0xBD
 
-    /** Verified first 48 bytes of the Nintendo logo area. */
-    val NINTENDO_LOGO_PREFIX = byteArrayOf(
-        0xCE.toByte(), 0xED.toByte(), 0x66, 0x66, 0xCC.toByte(), 0x0D, 0x00, 0x0B,
-        0x03, 0x73, 0x00, 0x83.toByte(), 0x00, 0x0C, 0x00, 0x0D,
-        0x00, 0x08, 0x11, 0x1F, 0x88.toByte(), 0x89.toByte(), 0x00, 0x0E,
-        0xDC.toByte(), 0xCC.toByte(), 0x6E, 0xE6.toByte(), 0xDD.toByte(), 0xDD.toByte(),
-        0xD9.toByte(), 0x99.toByte(), 0xBB.toByte(), 0xBB.toByte(), 0x67, 0x63,
-        0x6E, 0x0E, 0xEC.toByte(), 0xCC.toByte(), 0xDD.toByte(), 0xDC.toByte(),
-        0x99.toByte(), 0x9F.toByte(), 0xBB.toByte(), 0xB9.toByte(), 0x33, 0x3E,
+    /** The full 156-byte GBA Nintendo logo (offsets 0x04-0x9F).
+     *  Identical in every GBA ROM, retail and homebrew alike. This
+     *  is NOT the 48-byte original Game Boy (DMG) logo — that bitmap
+     *  starts CE ED 66 66 and is a different thing entirely. */
+    val NINTENDO_LOGO = byteArrayOf(
+        0x24, 0xFF.toByte(), 0xAE.toByte(), 0x51, 0x69, 0x9A.toByte(), 0xA2.toByte(), 0x21,
+        0x3D, 0x84.toByte(), 0x82.toByte(), 0x0A, 0x84.toByte(), 0xE4.toByte(), 0x09, 0xAD.toByte(),
+        0x11, 0x24, 0x8B.toByte(), 0x98.toByte(), 0xC0.toByte(), 0x81.toByte(), 0x7F, 0x21,
+        0xA3.toByte(), 0x52, 0xBE.toByte(), 0x19, 0x93.toByte(), 0x09, 0xCE.toByte(), 0x20,
+        0x10, 0x46, 0x4A, 0x4A, 0xF8.toByte(), 0x27, 0x31, 0xEC.toByte(),
+        0x58, 0xC7.toByte(), 0xE8.toByte(), 0x33, 0x82.toByte(), 0xE3.toByte(), 0xCE.toByte(), 0xBF.toByte(),
+        0x85.toByte(), 0xF4.toByte(), 0xDF.toByte(), 0x94.toByte(), 0xCE.toByte(), 0x4B, 0x09, 0xC1.toByte(),
+        0x94.toByte(), 0x56, 0x8A.toByte(), 0xC0.toByte(), 0x13, 0x72, 0xA7.toByte(), 0xFC.toByte(),
+        0x9F.toByte(), 0x84.toByte(), 0x4D, 0x73, 0xA3.toByte(), 0xCA.toByte(), 0x9A.toByte(), 0x61,
+        0x58, 0x97.toByte(), 0xA3.toByte(), 0x27, 0xFC.toByte(), 0x03, 0x98.toByte(), 0x76,
+        0x23, 0x1D, 0xC7.toByte(), 0x61, 0x03, 0x04, 0xAE.toByte(), 0x56,
+        0xBF.toByte(), 0x38, 0x84.toByte(), 0x00, 0x40, 0xA7.toByte(), 0x0E, 0xFD.toByte(),
+        0xFF.toByte(), 0x52, 0xFE.toByte(), 0x03, 0x6F, 0x95.toByte(), 0x30, 0xF1.toByte(),
+        0x97.toByte(), 0xFB.toByte(), 0xC0.toByte(), 0x85.toByte(), 0x60, 0xD6.toByte(), 0x80.toByte(), 0x25,
+        0xA9.toByte(), 0x63, 0xBE.toByte(), 0x03, 0x01, 0x4E, 0x38, 0xE2.toByte(),
+        0xF9.toByte(), 0xA2.toByte(), 0x34, 0xFF.toByte(), 0xBB.toByte(), 0x3E, 0x03, 0x44,
+        0x78, 0x00, 0x90.toByte(), 0xCB.toByte(), 0x88.toByte(), 0x11, 0x3A, 0x94.toByte(),
+        0x65, 0xC0.toByte(), 0x7C, 0x63, 0x87.toByte(), 0xF0.toByte(), 0x3C, 0xAF.toByte(),
+        0xD6.toByte(), 0x25, 0xE4.toByte(), 0x8B.toByte(), 0x38, 0x0A, 0xAC.toByte(), 0x72,
+        0x21, 0xD4.toByte(), 0xF8.toByte(), 0x07,
     )
 
     /** Header checksum: -(0x19 + sum of bytes 0xA0..0xBC), mod 256. */
@@ -106,8 +130,8 @@ object RomHeader {
 
     fun isValid(header: ByteArray): Boolean {
         if (header.size < HEADER_SIZE) return false
-        for (i in NINTENDO_LOGO_PREFIX.indices) {
-            if (header[0x04 + i] != NINTENDO_LOGO_PREFIX[i]) return false
+        for (i in NINTENDO_LOGO.indices) {
+            if (header[0x04 + i] != NINTENDO_LOGO[i]) return false
         }
         if (header[FIXED_BYTE_OFFSET] != FIXED_BYTE_VALUE) return false
         if (header[CHECKSUM_OFFSET] != headerChecksum(header)) return false
@@ -145,15 +169,15 @@ object RomHeader {
      *  only — one wrong byte is enough to name the check. */
     fun diagnose(header: ByteArray): HeaderDiagnosis {
         var mismatch: Int? = null
-        for (i in NINTENDO_LOGO_PREFIX.indices) {
-            if (header[0x04 + i] != NINTENDO_LOGO_PREFIX[i]) {
+        for (i in NINTENDO_LOGO.indices) {
+            if (header[0x04 + i] != NINTENDO_LOGO[i]) {
                 mismatch = i
                 break
             }
         }
         return HeaderDiagnosis(
             logoMismatchIndex = mismatch,
-            logoExpected = mismatch?.let { NINTENDO_LOGO_PREFIX[it] },
+            logoExpected = mismatch?.let { NINTENDO_LOGO[it] },
             logoActual = mismatch?.let { header[0x04 + it] },
             fixedByteActual = header[FIXED_BYTE_OFFSET],
             checksumStored = header[CHECKSUM_OFFSET],
@@ -197,7 +221,7 @@ object RomHeader {
         val d = diagnose(header)
         val lines = ArrayList<String>()
         if (d.logoOk) {
-            lines.add("header: logo OK (48-byte prefix matches)")
+            lines.add("header: logo OK (156-byte GBA logo matches)")
         } else {
             val index = d.logoMismatchIndex!!
             lines.add(

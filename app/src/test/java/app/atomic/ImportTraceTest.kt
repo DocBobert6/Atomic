@@ -103,7 +103,7 @@ class ImportTraceTest {
     /** A fake ROM: a valid header plus filler body. */
     private fun fakeRom(title: String = "GOLDEN SUN"): ByteArray {
         val header = ByteArray(RomHeader.HEADER_SIZE)
-        RomHeader.NINTENDO_LOGO_PREFIX.copyInto(header, 0x04)
+        RomHeader.NINTENDO_LOGO.copyInto(header, 0x04)
         title.toByteArray(Charsets.US_ASCII).copyInto(header, RomHeader.TITLE_OFFSET)
         header[RomHeader.FIXED_BYTE_OFFSET] = RomHeader.FIXED_BYTE_VALUE
         var sum = 0x19

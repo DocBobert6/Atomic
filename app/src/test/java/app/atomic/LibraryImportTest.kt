@@ -13,10 +13,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
-// Atomic — pure JVM unit tests: ROM header validation (against a
-// synthetic header built from the independent standard checksum
-// formula), zip extraction, and the importStream paths. No
-// Robolectric, no Android classes, no native code.
+// Atomic — pure JVM unit tests: ROM header validation, zip
+// extraction, and the importStream paths. No Robolectric, no
+// Android classes, no native code.
+//
+// The header fixtures use the REAL GBA logo (see Library.kt).
+// KIRBY_HEADER below is Kirby & The Amazing Mirror's actual
+// 192-byte header, exactly as the alpha.4 header-bytes trace
+// printed it from Robert's device — never a header built from
+// the code's own constants. That mistake (alpha.1-alpha.4) is
+// what let the wrong DMG logo pass its own test while rejecting
+// every real ROM.
 // SPDX-License-Identifier: GPL-3.0-or-later
 class LibraryImportTest {
 
@@ -36,17 +43,20 @@ class LibraryImportTest {
         tempDir.deleteRecursively()
     }
 
-    /** A synthetic valid GBA header. The checksum is computed by the
-     *  STANDARD formula (-(0x19 + sum of 0xA0..0xBC)) mod 256,
-     *  independently of RomHeader.headerChecksum, so the test checks
-     *  the code against the spec — not against itself. */
+    /** A valid GBA header with a chosen title. The logo comes from
+     *  RomHeader.NINTENDO_LOGO — the real GBA logo, proven by the
+     *  alpha.4 device trace and by mGBA's own LOGO_CRC32. The
+     *  checksum is computed by the STANDARD formula
+     *  (-(0x19 + sum of 0xA0..0xBC)) mod 256, independently of
+     *  RomHeader.headerChecksum, so the test checks the code
+     *  against the spec — not against itself. */
     private fun validHeader(title: String = "GOLDEN SUN"): ByteArray {
         val h = ByteArray(RomHeader.HEADER_SIZE)
         h[0] = 0x2E
         h[1] = 0x00
         h[2] = 0x00
         h[3] = 0xEA.toByte()
-        RomHeader.NINTENDO_LOGO_PREFIX.copyInto(h, 0x04)
+        RomHeader.NINTENDO_LOGO.copyInto(h, 0x04)
         title.toByteArray(Charsets.US_ASCII).copyInto(h, RomHeader.TITLE_OFFSET)
         "AGSE".toByteArray(Charsets.US_ASCII).copyInto(h, 0xAC)
         "01".toByteArray(Charsets.US_ASCII).copyInto(h, 0xB0)
@@ -76,6 +86,51 @@ class LibraryImportTest {
         return out.toByteArray()
     }
 
+    /** Kirby & The Amazing Mirror (USA) — its REAL 192-byte header,
+     *  exactly as the alpha.4 header-bytes trace printed it from
+     *  Robert's device (entry 2E 00 00 EA, the real GBA logo,
+     *  title "AGB KIRBY AM", game code B8KE, maker 01, fixed 0x96,
+     *  checksum 0xCD). Alpha.1-alpha.4 rejected this header as
+     *  BAD_HEADER because they checked the DMG logo instead. */
+    private val KIRBY_HEADER = byteArrayOf(
+        0x2E, 0x00, 0x00, 0xEA.toByte(), 0x24, 0xFF.toByte(), 0xAE.toByte(), 0x51,
+        0x69, 0x9A.toByte(), 0xA2.toByte(), 0x21, 0x3D, 0x84.toByte(), 0x82.toByte(), 0x0A,
+        0x84.toByte(), 0xE4.toByte(), 0x09, 0xAD.toByte(), 0x11, 0x24, 0x8B.toByte(), 0x98.toByte(),
+        0xC0.toByte(), 0x81.toByte(), 0x7F, 0x21, 0xA3.toByte(), 0x52, 0xBE.toByte(), 0x19,
+        0x93.toByte(), 0x09, 0xCE.toByte(), 0x20, 0x10, 0x46, 0x4A, 0x4A,
+        0xF8.toByte(), 0x27, 0x31, 0xEC.toByte(), 0x58, 0xC7.toByte(), 0xE8.toByte(), 0x33,
+        0x82.toByte(), 0xE3.toByte(), 0xCE.toByte(), 0xBF.toByte(), 0x85.toByte(), 0xF4.toByte(), 0xDF.toByte(), 0x94.toByte(),
+        0xCE.toByte(), 0x4B, 0x09, 0xC1.toByte(), 0x94.toByte(), 0x56, 0x8A.toByte(), 0xC0.toByte(),
+        0x13, 0x72, 0xA7.toByte(), 0xFC.toByte(), 0x9F.toByte(), 0x84.toByte(), 0x4D, 0x73,
+        0xA3.toByte(), 0xCA.toByte(), 0x9A.toByte(), 0x61, 0x58, 0x97.toByte(), 0xA3.toByte(), 0x27,
+        0xFC.toByte(), 0x03, 0x98.toByte(), 0x76, 0x23, 0x1D, 0xC7.toByte(), 0x61,
+        0x03, 0x04, 0xAE.toByte(), 0x56, 0xBF.toByte(), 0x38, 0x84.toByte(), 0x00,
+        0x40, 0xA7.toByte(), 0x0E, 0xFD.toByte(), 0xFF.toByte(), 0x52, 0xFE.toByte(), 0x03,
+        0x6F, 0x95.toByte(), 0x30, 0xF1.toByte(), 0x97.toByte(), 0xFB.toByte(), 0xC0.toByte(), 0x85.toByte(),
+        0x60, 0xD6.toByte(), 0x80.toByte(), 0x25, 0xA9.toByte(), 0x63, 0xBE.toByte(), 0x03,
+        0x01, 0x4E, 0x38, 0xE2.toByte(), 0xF9.toByte(), 0xA2.toByte(), 0x34, 0xFF.toByte(),
+        0xBB.toByte(), 0x3E, 0x03, 0x44, 0x78, 0x00, 0x90.toByte(), 0xCB.toByte(),
+        0x88.toByte(), 0x11, 0x3A, 0x94.toByte(), 0x65, 0xC0.toByte(), 0x7C, 0x63,
+        0x87.toByte(), 0xF0.toByte(), 0x3C, 0xAF.toByte(), 0xD6.toByte(), 0x25, 0xE4.toByte(), 0x8B.toByte(),
+        0x38, 0x0A, 0xAC.toByte(), 0x72, 0x21, 0xD4.toByte(), 0xF8.toByte(), 0x07,
+        0x41, 0x47, 0x42, 0x20, 0x4B, 0x49, 0x52, 0x42,
+        0x59, 0x20, 0x41, 0x4D, 0x42, 0x38, 0x4B, 0x45,
+        0x30, 0x31, 0x96.toByte(), 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0xCD.toByte(), 0x00, 0x00,
+    )
+
+    /** The OLD (wrong) logo: the original Game Boy (DMG) logo's
+     *  48-byte prefix, which alpha.1-alpha.4 checked. A header
+     *  carrying it at 0x04 must now FAIL. */
+    private val DMG_LOGO_PREFIX = byteArrayOf(
+        0xCE.toByte(), 0xED.toByte(), 0x66, 0x66, 0xCC.toByte(), 0x0D, 0x00, 0x0B,
+        0x03, 0x73, 0x00, 0x83.toByte(), 0x00, 0x0C, 0x00, 0x0D,
+        0x00, 0x08, 0x11, 0x1F, 0x88.toByte(), 0x89.toByte(), 0x00, 0x0E,
+        0xDC.toByte(), 0xCC.toByte(), 0x6E, 0xE6.toByte(), 0xDD.toByte(), 0xDD.toByte(), 0xD9.toByte(), 0x99.toByte(),
+        0xBB.toByte(), 0xBB.toByte(), 0x67, 0x63, 0x6E, 0x0E, 0xEC.toByte(), 0xCC.toByte(),
+        0xDD.toByte(), 0xDC.toByte(), 0x99.toByte(), 0x9F.toByte(), 0xBB.toByte(), 0xB9.toByte(), 0x33, 0x3E,
+    )
+
     // -- Header validation ----------------------------------------------
 
     @Test
@@ -83,6 +138,38 @@ class LibraryImportTest {
         val header = validHeader()
         assertTrue(RomHeader.isValid(header))
         assertEquals("GOLDEN SUN", RomHeader.parseTitle(header))
+    }
+
+    @Test
+    fun `real Kirby header from the device trace validates and parses its title`() {
+        val header = KIRBY_HEADER.copyOf()
+        assertTrue(RomHeader.isValid(header))
+        assertEquals("AGB KIRBY AM", RomHeader.parseTitle(header))
+        // The fixture is the trace's bytes, not the code's own
+        // constants: the stored checksum is the trace's 0xCD, and
+        // the computed checksum must equal it.
+        assertEquals(0xCD.toByte(), header[RomHeader.CHECKSUM_OFFSET])
+        assertEquals(header[RomHeader.CHECKSUM_OFFSET], RomHeader.headerChecksum(header))
+        assertTrue(header.copyOfRange(0x04, 0xA0).contentEquals(RomHeader.NINTENDO_LOGO))
+    }
+
+    @Test
+    fun `header with the old DMG logo is rejected`() {
+        val header = KIRBY_HEADER.copyOf()
+        DMG_LOGO_PREFIX.copyInto(header, 0x04)
+        assertTrue(!RomHeader.isValid(header))
+        assertNull(RomHeader.parseTitle(header))
+    }
+
+    @Test
+    fun `real Kirby rom imports with its title`() {
+        val rom = KIRBY_HEADER + ByteArray(1024)
+        val result = repository.importStream("Kirby & The Amazing Mirror (USA).gba") {
+            ByteArrayInputStream(rom)
+        }
+        val added = result as ImportResult.Added
+        assertEquals("AGB KIRBY AM", added.entry.title)
+        assertEquals(1, repository.listGames().size)
     }
 
     @Test
@@ -137,7 +224,7 @@ class LibraryImportTest {
         header[0x04 + 5] = (header[0x04 + 5].toInt() xor 0xFF).toByte()
         val d = RomHeader.diagnose(header)
         assertEquals(5, d.logoMismatchIndex)
-        assertEquals(RomHeader.NINTENDO_LOGO_PREFIX[5], d.logoExpected)
+        assertEquals(RomHeader.NINTENDO_LOGO[5], d.logoExpected)
         assertEquals(header[0x04 + 5], d.logoActual)
         assertTrue(d.fixedByteOk)
         assertTrue(d.checksumOk)
@@ -199,7 +286,7 @@ class LibraryImportTest {
         // 4 detail lines + 12 hex lines.
         assertEquals(16, lines.size)
         assertTrue(lines[0].contains("logo MISMATCH at logo[2]"))
-        assertTrue(lines[0].contains("expected 0x66"))
+        assertTrue(lines[0].contains("expected 0xAE"))
         assertTrue(lines[0].contains("actual 0x00"))
         assertTrue(lines[1].contains("fixed byte"))
         assertTrue(lines[1].contains("OK"))
