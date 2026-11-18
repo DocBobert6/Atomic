@@ -280,6 +280,37 @@ class AtomicGlRenderer(
     private val motionTracker = MotionFieldTracker()
     var lastMotionField: MotionField? = null
         private set
+    /** Temporal stabilisation (Phase 3, 5.5): the reuse gate's
+     *  retained state, and the previous layer frame's per-layer
+     *  plane hashes (FNV-1a-64 over the converted RGBA8888 planes,
+     *  computed after uploadLayers). Null hashes mean "no hashes
+     *  this frame" — the layer chain then renders everything fresh.
+     *  The affine frame's VRAM version + epoch for this frame
+     *  (null when no affine frame arrived); recorded by
+     *  uploadAffine, reset each frame in onDrawFrame. */
+    private val reuseTracker = TemporalReuseTracker()
+    private var lastPlaneHashes: LongArray? = null
+    private var affineVramVersion: Int? = null
+    private var affineFrameEpoch: Int? = null
+    /** Persistent 2x targets (Phase 3, 5.5): one 480x320 target
+     *  per layer, owned by the renderer, outside the per-frame
+     *  pool — a reused layer's 2x output lives here between
+     *  frames. Created in onSurfaceCreated with the pool's own
+     *  format rule (RGBA16F if the FBO is complete, else RGBA8)
+     *  and linear filtering; null entries mean creation failed on
+     *  this device, and the layer chain falls back to the pool
+     *  targets (the alpha.8 behaviour — the picture stays
+     *  correct). [reuseValid] records which targets hold a real 2x
+     *  output (false after context creation, after layers go off,
+     *  after a toggle flip). The targets are resolution-independent
+     *  (always 480x320), so a surface resize does not drop them. */
+    private val persistentTargets = arrayOfNulls<GlTarget>(LayerFrame.LAYER_COUNT)
+    private var persistent2xAvailable = false
+    private val reuseValid = BooleanArray(LayerFrame.LAYER_COUNT)
+    /** Last-seen temporal toggle, for the renderer's half of the
+     *  flip reset (§3.2.7): a flip clears reuseValid, so the
+     *  tracker baseline frame renders fresh targets. */
+    private var lastTemporalEnabled: Boolean? = null
     /** Scratch vertex buffers for the fill (batched) and stamp
      *  draws, allocated once at max size and reused across frames
      *  so the hot path allocates nothing. */
@@ -423,8 +454,82 @@ class AtomicGlRenderer(
         atlasEpoch = null
         atlasCc = null
         atlasFresh = false
+        // Persistent 2x targets (Phase 3, 5.5): one 480x320 target
+        // per layer, outside the per-frame pool. A fresh context
+        // means every texture ID is dead, so they are rebuilt here
+        // (like the atlas, not the pool — they are never handed out
+        // by getTarget). If creation fails on this device the layer
+        // chain falls back to the pool targets; the picture stays
+        // correct, temporal reuse just never engages.
+        persistent2xAvailable = createPersistentTargets()
+        reuseValid.fill(false)
+        reuseTracker.reset()
+        lastTemporalEnabled = null
         quadBuffer = makeQuad()
         flippedQuadBuffer = makeQuad(flipped = true)
+    }
+
+    /**
+     * Creates the five persistent 2x targets (Phase 3, 5.5): one
+     * 480x320 target per layer, with the pool's own format rule
+     * (RGBA16F if the FBO is complete, else RGBA8) and linear
+     * filtering (the composite samples them bilinearly). Returns
+     * false (leaving the slots null) when creation fails on this
+     * device — the layer chain then falls back to the pool.
+     */
+    private fun createPersistentTargets(): Boolean {
+        for (i in persistentTargets.indices) {
+            val target = GlTarget(GAME_WIDTH * 2, GAME_HEIGHT * 2)
+            val fboIds = IntArray(1)
+            GLES30.glGenFramebuffers(1, fboIds, 0)
+            val texIds = IntArray(1)
+            GLES30.glGenTextures(1, texIds, 0)
+            target.fbo = fboIds[0]
+            target.texture = texIds[0]
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, target.texture)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glTexImage2D(
+                GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA16F,
+                GAME_WIDTH * 2, GAME_HEIGHT * 2, 0,
+                GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT, null,
+            )
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, target.fbo)
+            GLES30.glFramebufferTexture2D(
+                GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+                GLES30.GL_TEXTURE_2D, target.texture, 0,
+            )
+            var status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
+            if (status != GLES30.GL_FRAMEBUFFER_COMPLETE) {
+                GLES30.glTexImage2D(
+                    GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8,
+                    GAME_WIDTH * 2, GAME_HEIGHT * 2, 0,
+                    GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null,
+                )
+                status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
+                if (status != GLES30.GL_FRAMEBUFFER_COMPLETE) {
+                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+                    // Clean up the targets created so far (same
+                    // context, live IDs) before falling back.
+                    for (j in persistentTargets.indices) {
+                        persistentTargets[j]?.let {
+                            GLES30.glDeleteFramebuffers(1, intArrayOf(it.fbo), 0)
+                            GLES30.glDeleteTextures(1, intArrayOf(it.texture), 0)
+                            persistentTargets[j] = null
+                        }
+                    }
+                    return false
+                }
+                target.floatFormat = false
+            } else {
+                target.floatFormat = true
+            }
+            persistentTargets[i] = target
+        }
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        return true
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -465,7 +570,16 @@ class AtomicGlRenderer(
         // palette/VRAM versions and the epoch), but §3.4 requires a
         // drop on re-enable, so mark the atlas stale here — the next
         // dedup frame drops it before stamping.
-        if (layers == null) atlasFresh = false
+        // Temporal stabilisation (Phase 3, 5.5): same treatment —
+        // the persistent targets hold 2x output from before the
+        // toggle, so mark them invalid and drop the tracker's
+        // retained state; the next layer frame re-renders fresh.
+        if (layers == null) {
+            atlasFresh = false
+            reuseValid.fill(false)
+            reuseTracker.reset()
+            lastPlaneHashes = null
+        }
         val bitmap = host.pendingFrame
         if (layers == null && bitmap == null && frameCount == 0) {
             clearCharcoal()
@@ -474,6 +588,18 @@ class AtomicGlRenderer(
         if (layers != null) {
             uploadLayers(layers)
             host.clearPendingLayers(layers)
+            // Temporal stabilisation (Phase 3, 5.5): hash the five
+            // layer planes now that uploadLayers has normalised the
+            // buffers (position 0, limit capacity). The hash runs
+            // on duplicates, so no position/limit is disturbed.
+            lastPlaneHashes = LongArray(LayerFrame.LAYER_COUNT) { i ->
+                hashLayerPlane(layers.layers[i])
+            }
+            // The affine frame's VRAM version + epoch are this
+            // frame's only (null when no affine frame arrives —
+            // reset here, set by uploadAffine below).
+            affineVramVersion = null
+            affineFrameEpoch = null
             val tileData = tiles?.let {
                 host.clearPendingTiles(it)
                 runCatching { TileFrameData.from(it, layers) }.getOrNull()
@@ -647,23 +773,41 @@ class AtomicGlRenderer(
      * The per-layer chain: per-layer 2x upscale (MMPX for colour,
      * nearest for flags) -> one composite at the internal game area
      * -> RCAS last, to the screen. JINC2 drops out — the composite
-     * already resamples to the game area. The chain runs 6 FBO
-     * passes (5 upscale + 1 composite), an even count, so the game
-     * target is un-flipped and the final RCAS pass needs no flip
-     * (see composite.frag for the orientation bookkeeping).
+     * already resamples to the game area.
+     *
+     * Orientation (Phase 3, 5.5 — the per-texture invariant). The
+     * old "6 FBO passes, an even count" argument is WRONG once
+     * passes are skipped by temporal reuse: the pass count now
+     * varies per frame. What is true instead: each 2x texture
+     * holds a once-flipped image (written by exactly one FBO pass
+     * whenever it is produced, this frame or an earlier one); the
+     * composite (one FBO pass) flips it back into the game target;
+     * RCAS samples the game target unflipped. A reused texture's
+     * orientation is identical to a freshly-rendered one's — the
+     * composite cannot tell them apart — so `flipV = false` is
+     * unchanged (see composite.frag for the orientation
+     * bookkeeping).
      *
      * Tile dedup (Phase 2.2): when [tileData] is present and the
      * preset wants dedup, each eligible BG layer is stamped from
      * the atlas instead of MMPX-upscaled (see [stampLayer]).
      * Ineligible layers (affine, bitmap, mosaic, mode-switch,
      * grid-overflow, fill-cap exhaustion) and OBJ keep their
-     * full-screen MMPX pass, so the per-target FBO-pass count is
-     * unchanged: each 2x target is still written by exactly one
-     * FBO pass (stamp or MMPX) and read by the composite. Atlas
-     * fills are separate FBO passes into the atlas, never counted
-     * in the chain parity (§5.3) — a fill writes the atlas, not a
-     * 2x target, and neither fill nor stamp touches
-     * [chainNeedsFinalFlip] or the chain pass count.
+     * full-screen MMPX pass. Atlas fills are separate FBO passes
+     * into the atlas, never counted in the chain parity (§5.3) — a
+     * fill writes the atlas, not a 2x target, and neither fill nor
+     * stamp touches [chainNeedsFinalFlip] or the chain pass count.
+     *
+     * Temporal stabilisation (Phase 3, 5.5): when the preset
+     * wants it and the persistent targets exist, a layer whose
+     * 2x output is provably unchanged (motion field + plane hash
+     * + producer stability + VRAM/epoch for affine/bitmap, see
+     * TemporalReuseTracker) skips its upscale pass and the
+     * composite reads the previous frame's 2x texture from the
+     * persistent target. Skipping stampLayer for a reused layer
+     * does not corrupt the atlas: fills only ADD entries, each
+     * layer stamps its own cells, and a later lookup miss just
+     * refills from the current plane (correct, one extra fill).
      */
     private fun runLayerChain(
         tileData: TileFrameData?,
@@ -723,40 +867,105 @@ class AtomicGlRenderer(
 
         // Per-layer 2x upscale. The 2x targets use linear filtering:
         // the composite samples their colour bilinearly (flags come
-        // via texelFetch, so the filter does not touch them). Each
-        // upscale writes a distinct target — the pool hands out five
-        // (one per layer) and the composite reads all five.
+        // via texelFetch, so the filter does not touch them).
+        //
+        // Temporal reuse (Phase 3, 5.5): predict each layer's
+        // producer for this frame — stamp iff dedup-eligible, else
+        // affine iff affine-eligible, else bitmap iff
+        // bitmap-eligible, else MMPX (OBJ is always MMPX) — then
+        // ask the tracker which layers may reuse their previous
+        // 2x output. A toggle flip clears reuseValid here (the
+        // tracker clears its own retained state on the flip), so
+        // the flip frame renders fresh targets. A reused layer is
+        // ANDed with reuseValid: a persistent target only counts
+        // once it has actually been rendered into.
+        if (preset.temporalStabilisationEnabled != lastTemporalEnabled) {
+            reuseValid.fill(false)
+            lastTemporalEnabled = preset.temporalStabilisationEnabled
+        }
+        val predictedProducers = IntArray(LayerFrame.LAYER_COUNT) { i ->
+            when {
+                i < TileKey.LAYERS && eligible[i] && dedupData != null -> PRODUCER_STAMP
+                i < TileKey.LAYERS && affineEligible[i] -> PRODUCER_AFFINE
+                i < TileKey.LAYERS && bitmapEligible[i] -> PRODUCER_BITMAP
+                else -> PRODUCER_MMPX
+            }
+        }
+        val hashes = lastPlaneHashes
+        val decided = if (hashes != null) {
+            reuseTracker.update(
+                lastMotionField, hashes, predictedProducers,
+                affineVramVersion, affineFrameEpoch,
+                preset.temporalStabilisationEnabled,
+            )
+        } else {
+            // No hashes this frame (cannot happen on the layer path
+            // — onDrawFrame hashes right after uploadLayers): drop
+            // the tracker's state and render everything fresh.
+            reuseTracker.reset()
+            BooleanArray(LayerFrame.LAYER_COUNT)
+        }
+        val reusable = BooleanArray(LayerFrame.LAYER_COUNT) { i ->
+            persistent2xAvailable && decided[i] && reuseValid[i]
+        }
+
         val layer2x = IntArray(LayerFrame.LAYER_COUNT)
         for (i in 0 until LayerFrame.LAYER_COUNT) {
-            val target = getTarget(
-                GAME_WIDTH * 2, GAME_HEIGHT * 2, layerTextures[i], linearFilter = true,
-            )
+            if (reusable[i]) {
+                // The persistent target already holds this layer's
+                // 2x output from a previous frame, and the gate
+                // proved its inputs unchanged. No pass runs.
+                layer2x[i] = persistentTargets[i]!!.texture
+                continue
+            }
+            // Dynamic layer: render into the persistent target
+            // (or the pool target when persistent targets are
+            // unavailable on this device — the alpha.8 behaviour).
+            val target = if (persistent2xAvailable) {
+                persistentTargets[i]!!
+            } else {
+                getTarget(
+                    GAME_WIDTH * 2, GAME_HEIGHT * 2, layerTextures[i], linearFilter = true,
+                )
+            }
             val stamped = if (i < TileKey.LAYERS && eligible[i] && dedupData != null) {
                 stampLayer(i, dedupData, target)
             } else {
                 false
             }
+            val actualProducer: Int
             if (!stamped) {
                 // Affine supersampling (Phase 2.5): an eligible
                 // affine BG layer takes the affine pass, which
-                // replaces the MMPX pass 1-for-1 for this layer —
-                // the FBO-pass count stays even, so RCAS still
-                // runs with flipV=false. Every other layer takes
-                // the MMPX pass, exactly as before.
+                // replaces the MMPX pass 1-for-1 for this layer.
                 // Bitmap supersampling (Phase 2.8): an eligible
                 // bitmap BG2 takes the bitmap pass on the same
                 // terms — affine and bitmap are mutually exclusive
                 // by mode, so at most one of the two fires.
                 if (i < TileKey.LAYERS && affineEligible[i]) {
                     drawAffinePass(i, target)
+                    actualProducer = PRODUCER_AFFINE
                 } else if (i < TileKey.LAYERS && bitmapEligible[i]) {
                     drawBitmapPass(i, target)
+                    actualProducer = PRODUCER_BITMAP
                 } else {
                     drawPass(
                         PassSpec("layerupscale2x", "common.vert", "layer-upscale-2x.frag", 2f, 2f),
                         layerTextures[i], GAME_WIDTH, GAME_HEIGHT, target,
                     )
+                    actualProducer = PRODUCER_MMPX
                 }
+            } else {
+                actualProducer = PRODUCER_STAMP
+            }
+            // Record the ACTUAL producer (a predicted stamp that
+            // fell back to MMPX on the fill cap is MMPX, not stamp)
+            // so the next frame compares against the stored
+            // texture's real producer. Marks the persistent target
+            // valid — it now holds this frame's 2x output.
+            reuseTracker.noteActualProducer(i, actualProducer)
+            if (persistent2xAvailable) {
+                reuseValid[i] = true
             }
             layer2x[i] = target.texture
         }
@@ -769,7 +978,11 @@ class AtomicGlRenderer(
         )
         drawComposite(layer2x, metaTexture, gameTarget)
         // RCAS: internal game area -> screen, viewport = the
-        // on-screen game-area rect. Even FBO-pass count, so no flip.
+        // on-screen game-area rect. No flip: each 2x texture holds
+        // a once-flipped image and the composite flipped it back
+        // into the game target (the per-texture orientation
+        // invariant, §3.2.6) — the FBO-pass count varies under
+        // temporal reuse, so parity no longer decides this.
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glViewport(screenArea.offsetX, screenArea.offsetY, screenArea.width, screenArea.height)
         drawPassToScreen(
@@ -851,6 +1064,13 @@ class AtomicGlRenderer(
             .asIntBuffer().get(versions)
         val vramVersion = versions[AffineFrame.VRAM_VERSION_INDEX]
         val epoch = versions[AffineFrame.EPOCH_INDEX]
+        // Temporal stabilisation (Phase 3, 5.5): the reuse gate
+        // reads this frame's VRAM version + epoch for affine/bitmap
+        // producers (the minification hole). Recorded on every
+        // affine upload, reset each frame in onDrawFrame — null
+        // means "no affine frame arrived", not "unchanged".
+        affineVramVersion = vramVersion
+        affineFrameEpoch = epoch
         val epochChanged = affineEpoch != epoch
         if (vramVersion != this.vramVersion || epochChanged ||
             !vramTextureAllocated

@@ -33,6 +33,15 @@ data class GamePreset(
      * Null = use the global default (off). Inert when layers are off.
      */
     val tileDedupEnabled: Boolean? = null,
+    /**
+     * Temporal stabilisation (Phase 3, 5.5): reuse the previous
+     * frame's upscaled layer when nothing on it changed (motion
+     * field + plane hash + producer stability), instead of
+     * re-upscaling it every frame. Null = use the global default
+     * (on). Inert when layers are off: the picture is
+     * pixel-identical either way.
+     */
+    val temporalStabilisationEnabled: Boolean? = null,
 )
 
 /** Global display defaults, as stored by Settings. */
@@ -49,6 +58,11 @@ data class GlobalDisplayDefaults(
      *  off: the picture is pixel-identical to the layer path
      *  either way. */
     val tileDedupEnabled: Boolean = false,
+    /** Temporal stabilisation (Phase 3, 5.5). Default ON (decided
+     *  2026-11-18: the host proof passed with zero misfires, and
+     *  ON changes no pixel, only GPU work). Inert when layers are
+     *  off. */
+    val temporalStabilisationEnabled: Boolean = true,
 )
 
 object PresetStore {
@@ -85,6 +99,8 @@ object PresetStore {
                 .takeIf { it in RESOLUTIONS } ?: RESOLUTION_AUTO,
             layersEnabled = preset.layersEnabled ?: defaults.layersEnabled,
             tileDedupEnabled = preset.tileDedupEnabled ?: defaults.tileDedupEnabled,
+            temporalStabilisationEnabled = preset.temporalStabilisationEnabled
+                ?: defaults.temporalStabilisationEnabled,
         )
 
     data class ResolvedPreset(
@@ -94,6 +110,7 @@ object PresetStore {
         val renderResolution: String = RESOLUTION_AUTO,
         val layersEnabled: Boolean = false,
         val tileDedupEnabled: Boolean = false,
+        val temporalStabilisationEnabled: Boolean = true,
     )
 
     /** Minimal JSON writer for the known keys. */
@@ -104,6 +121,7 @@ object PresetStore {
         preset.deDither?.let { parts += "\"deDither\":$it" }
         preset.layersEnabled?.let { parts += "\"layersEnabled\":$it" }
         preset.tileDedupEnabled?.let { parts += "\"tileDedupEnabled\":$it" }
+        preset.temporalStabilisationEnabled?.let { parts += "\"temporalStabilisationEnabled\":$it" }
         return "{${parts.joinToString(",")}}"
     }
 
@@ -115,7 +133,11 @@ object PresetStore {
         val deDither = booleanValue(json, "deDither")
         val layersEnabled = booleanValue(json, "layersEnabled")
         val tileDedupEnabled = booleanValue(json, "tileDedupEnabled")
-        return GamePreset(upscaler, colorCorrection, deDither, layersEnabled, tileDedupEnabled)
+        val temporalStabilisationEnabled = booleanValue(json, "temporalStabilisationEnabled")
+        return GamePreset(
+            upscaler, colorCorrection, deDither, layersEnabled,
+            tileDedupEnabled, temporalStabilisationEnabled,
+        )
     }
 
     private fun jsonString(value: String): String =

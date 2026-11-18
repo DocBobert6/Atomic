@@ -108,6 +108,18 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_TILE_DEDUP_ENABLED, false)
         set(value) = prefs.edit().putBoolean(KEY_TILE_DEDUP_ENABLED, value).apply()
 
+    /**
+     * Temporal stabilisation (Phase 3, 5.5): reuse the previous
+     * frame's upscaled layer when nothing on it changed, instead
+     * of re-upscaling it every frame. Same picture — less GPU
+     * work. Default ON. Inert when layers are off. Applies on the
+     * next game launch, like the other display settings. A per-game
+     * preset may override it.
+     */
+    var temporalStabilisationEnabled: Boolean
+        get() = prefs.getBoolean(KEY_TEMPORAL_STABILISATION_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_TEMPORAL_STABILISATION_ENABLED, value).apply()
+
     /** Audio volume, 0..100 percent. Placeholder wiring: the player
      *  reads this when it builds its AudioTrack in a later build. */
     var volumePercent: Int
@@ -121,6 +133,7 @@ class SettingsStore(context: Context) {
         renderResolution = renderResolution,
         layersEnabled = layersEnabled,
         tileDedupEnabled = tileDedupEnabled,
+        temporalStabilisationEnabled = temporalStabilisationEnabled,
     )
 
     companion object {
@@ -130,6 +143,7 @@ class SettingsStore(context: Context) {
         const val KEY_RENDER_RESOLUTION = "render_resolution"
         const val KEY_LAYERS_ENABLED = "layers_enabled"
         const val KEY_TILE_DEDUP_ENABLED = "tile_dedup_enabled"
+        const val KEY_TEMPORAL_STABILISATION_ENABLED = "temporal_stabilisation_enabled"
         const val KEY_VOLUME = "volume"
     }
 }
@@ -151,6 +165,7 @@ fun SettingsScreen(
     var deDither by remember { mutableStateOf(settings.deDither) }
     var layersEnabled by remember { mutableStateOf(settings.layersEnabled) }
     var tileDedupEnabled by remember { mutableStateOf(settings.tileDedupEnabled) }
+    var temporalStabilisationEnabled by remember { mutableStateOf(settings.temporalStabilisationEnabled) }
     var volume by remember { mutableFloatStateOf(settings.volumePercent.toFloat()) }
     var notice by remember { mutableStateOf<String?>(null) }
 
@@ -237,6 +252,22 @@ fun SettingsScreen(
                 "instead of upscaling whole layers. Same picture — faster. " +
                 "Needs per-layer framebuffers on. Experimental — off by " +
                 "default. Applies on the next launch.",
+            color = AtomicColors.muted,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        ToggleRow(
+            label = "Temporal stabilisation",
+            checked = temporalStabilisationEnabled,
+            onChange = {
+                temporalStabilisationEnabled = it
+                settings.temporalStabilisationEnabled = it
+            },
+        )
+        Text(
+            "Reuses the previous frame's upscaled layer when nothing " +
+                "on it changed — same picture, less GPU work. Needs " +
+                "per-layer framebuffers on. Applies on the next launch.",
             color = AtomicColors.muted,
             fontSize = 13.sp,
             modifier = Modifier.padding(top = 8.dp),

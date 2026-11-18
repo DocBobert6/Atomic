@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.18
+# Atomic 0.1.0-alpha.19
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -24,10 +24,28 @@ image, so mosaic edges are crisp instead of soft and smeared.
 Phase 2.8 adds bitmap-mode supersampling to the layer path:
 bitmap BG2 (modes 3/4/5) is evaluated per output pixel at 2x
 straight from VRAM, so scaled and rotated bitmap backgrounds get
-smoother diagonals instead of stair-stepped ones.
+smoother diagonals instead of stair-stepped ones. Phase 3 item
+5.5 adds temporal stabilisation to the layer path: a layer that
+has not changed — pixels, palette, and producer — reuses the
+previous frame's upscaled output instead of being re-upscaled
+every frame, so static HUDs and text stop flickering and the GPU
+does less work; the picture is pixel-identical either way.
 
 ## New features
 
+- Temporal stabilisation for static layers (behind a new
+  "Temporal stabilisation" toggle in Settings, on by default):
+  when per-layer framebuffers are on, a layer that has not
+  changed since the previous frame — its pixels, its palette,
+  and the way it was produced — reuses the previous frame's
+  upscaled output instead of being re-upscaled, so static HUDs,
+  text, and menus stop flickering and the GPU skips up to five
+  upscale passes per frame. Palette-animated layers (blinking
+  cursors, pulsing text) and moving sprites are detected as
+  changed and keep rendering every frame, so nothing looks
+  frozen. The picture is pixel-identical with the toggle on or
+  off; only the GPU work changes. Inert when per-layer
+  framebuffers are off.
 - Bitmap-mode supersampling for scaled and rotated bitmap
   backgrounds (experimental, rides the per-layer framebuffers
   toggle — no new setting): when per-layer framebuffers are on, a

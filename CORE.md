@@ -191,6 +191,29 @@ bit-identical dumps outside meta bytes 138–141, and the scanline
 where `bgCntText` flips equals the scanline where `bgHofs` flips on
 every test frame (E7).
 
+## Temporal stabilisation (Phase 3, 5.5, alpha.19)
+
+**No fork change. CORE_PIN is unchanged**
+(`f705b5d69e88116326124ead0fa6bd2ecbd2aa41`): 5.5 consumes
+only data the fork already exports — the per-scanline motion
+field from 5.10 (registers + the full 512-entry per-scanline
+palette history, so a palette-animated layer is a changed
+layer) and the 1x layer planes — plus a per-layer 1x pixel hash
+computed app-side (FNV-1a-64 over the 240x160 RGBA8888 plane;
+a single-word difference can never collide). The reuse gate is
+the conjunction: toggle on, layer static in the motion field,
+plane hash equal to the previous frame, predicted producer
+equal to the previous frame's producer, and — for affine/bitmap
+producers only — global VRAM version + epoch unchanged. A
+reused layer skips its upscale pass and the composite reads
+the previous frame's 2x texture from a persistent per-layer
+target; the picture is pixel-identical either way, and the win
+is GPU passes skipped (up to 5 per frame). OBJ reuses too: the
+motion field has no per-sprite identity, so the V-hash is what
+makes OBJ reuse safe. Host proof: 68/68 checks on a 190-frame
+dump (verify-alpha19/temporal_proof.py), zero misfires, so the
+toggle defaults ON.
+
 ## Changing the core
 
 Core changes happen in the fork, never in this repository. Atomic
