@@ -240,6 +240,43 @@ and no real-dump layer inverts over 5% — so the toggle
 defaults ON. Dedup-stamped layers skip inversion in v1; OBJ,
 affine, bitmap, and mosaic layers are out of scope.
 
+## Debanding in palette space (Phase 3, gated, alpha.21)
+
+**No fork change. CORE_PIN is unchanged**
+(`f705b5d69e88116326124ead0fa6bd2ecbd2aa41`): debanding consumes
+only data the fork already exports — the layer texture itself
+(the RGBA8 colour plane, flag byte in A) plus the metadata the
+dither scope reads — and detects + ramps app-side, on the CPU.
+A gradient region satisfies all four conjuncts: solid bands ≥ 2
+texels wide (1-texel runs break a sequence; uncovered texels
+break runs); ≥ 5 consecutive bands, per-channel monotone steps
+≤ 1 LSB (8-bit tol 12 R/B, 6 G), total span ≥ 4 LSB (8-bit 32
+R/B, 16 G); region coherence (same colour sequence on adjacent
+lines, band boundaries within ±2 texels, ≥ 16 lines, area ≥
+1,000 texels) plus the full-extent rule (a same-colour sequence
+in the neighbouring line rejects a locally-straight span of a
+longer drifting feature — what saves the sinusoidal cylinder);
+and no texel in a 2x2 exact checker block (5.2's claim). Each
+region becomes the linear-light lerp between its first and last
+band colours at its fractional position along the gradient axis
+(the 2.4 rule). The ramp runs as a CPU pass at 1x into a
+per-layer RGBA8 texture before the layer's MMPX pass, and before
+the dither pass when both run (the two are disjoint by
+construction — a ramp's 2x2 blocks are never checkers — so the
+sequential composition is safe); debanding state is part of the
+2x producer identity (`PRODUCER_MMPX_DEBAND`,
+`PRODUCER_MMPX_DITHER_DEBAND`), so temporal reuse can never
+serve a texture rendered under the other debanding state. Host
+proof: 77/77 checks (verify-alpha21/deband_proof.py) — skies
+fire, cel-disc / cylinder / brick / text / checker / noise do
+not, the chain fix is measured (encoded max step 0.03 LSB,
+linear max step 0.01 LSB), and the verdicts are warp-identical
+under gamma 0.9/1.1 — so the toggle defaults ON. Diagonal
+gradients are a documented miss; stacking after dither inversion
+is not reachable with the v1 detector (a named follow-up).
+Dedup-stamped layers skip debanding in v1; OBJ, affine, bitmap,
+and mosaic layers are out of scope.
+
 ## Changing the core
 
 Core changes happen in the fork, never in this repository. Atomic

@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.20
+# Atomic 0.1.0-alpha.21
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -34,10 +34,25 @@ item 5.2 adds exact dither inversion to the layer path: a
 checkerboard dither on a background layer — the technique GBA games
 use to fake extra gradient colours — is replaced with the exact
 intended colour, so dithered gradients come out smooth instead of
-checkerboarded.
+checkerboarded. Phase 3 debanding adds gradient smoothing to the
+layer path: a true gradient on a background layer — a sky, a fade —
+is detected in palette space and smoothed with a linear-light ramp,
+so the visible steps from only 32 levels per channel disappear
+instead of stair-stepping across the sky.
 
 ## New features
 
+- Debanding for background layers (behind a new
+  "Debanding" toggle in Settings, on by default): when
+  per-layer framebuffers are on, a true gradient on a text
+  background layer — a sky, a fade — is detected in palette space
+  and smoothed with a linear-light ramp between its first and last
+  band colours, so the visible steps from only 32 levels per
+  channel disappear instead of stair-stepping across the sky.
+  Only true gradients smooth: flat art, cel-shaded discs, curved
+  cylinders, brick walls, text, and checkerboard dither are left
+  exactly as they are, and a per-game preset can turn it off for
+  any game. Inert when per-layer framebuffers are off.
 - Exact dither inversion for background layers (behind a new
   "Dither inversion" toggle in Settings, on by default): when
   per-layer framebuffers are on, a checkerboard dither on a text
