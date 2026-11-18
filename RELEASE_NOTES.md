@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.23
+# Atomic 0.1.0-alpha.24
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -52,7 +52,11 @@ them, so the picture alternated between two renderings about sixty
 times a second; now exactly one render is requested per frame, so
 the sky, the clouds, and the HUD stop flashing. The benchmark also
 now reports the chain that actually drew the frames instead of
-always naming the Phase 1 chain.
+always naming the Phase 1 chain. Alpha.24 is a stability release
+for the audio and session lifecycle: a game stopped and restarted
+quickly can no longer run two emulation loops at once or leak an
+audio track, and an audio failure now ends cleanly instead of
+crashing the app. The picture is unchanged.
 
 ## New features
 
@@ -225,6 +229,7 @@ always naming the Phase 1 chain.
 
 - Benchmark results now export to Downloads/benchmarks, where the file can actually be found: "Export result (JSON)" used to save to the app's private storage, which no file manager can see, while the button claimed "Saved to benchmarks/...". The export now goes to the shared Downloads folder on Android 10+, and the message names the true location.
 - Fixed a crash when closing a game while a benchmark capture was running: the audio track was stopped twice — once by the audio thread and once as the game closed — and the second stop crashed the app. The audio track now has exactly one owner, and closing a game also cancels any running capture.
+- Various bug fixes and stability improvements.
 
 ## Maintenance
 

@@ -97,6 +97,42 @@ internal class AudioTrackReleaseGate {
     }
 }
 
+/**
+ * Session generation guard (alpha.24, audit S1). A monotonically
+ * increasing counter, bumped synchronously in stop(). Each loop
+ * captures the generation at entry and exits when it no longer
+ * matches, so a thread wedged in a native frame after a timed-out
+ * stop cannot keep delivering frames once a new session starts —
+ * the old loop sees `running` true again but a stale generation
+ * and exits instead of running alongside the new loop (dual
+ * emulation loops, corrupted benchmark data). Written only in
+ * stop() (UI thread); read in the loops — @Volatile is enough.
+ */
+internal class SessionGeneration {
+    @Volatile
+    var current: Int = 0
+        private set
+
+    /** Captures the generation for a loop's entry. */
+    fun capture(): Int = current
+
+    /** True while the captured generation is still the current one. */
+    fun isCurrent(captured: Int): Boolean = captured == current
+
+    /** Starts a new generation; called synchronously in stop(). */
+    fun beginNew() {
+        current += 1
+    }
+}
+
+/**
+ * Whether start() must refuse: a previous session's thread is still
+ * alive after a timed-out stop (alpha.24, audit S1). Starting a new
+ * loop on top of it would run two emulation loops at once.
+ */
+internal fun shouldRefuseStart(emuThreadAlive: Boolean, audioThreadAlive: Boolean): Boolean =
+    emuThreadAlive || audioThreadAlive
+
 sealed interface SessionState {
     data object Idle : SessionState
     data object Loading : SessionState
@@ -179,8 +215,22 @@ class PlayerSession(
     private var audioThread: Thread? = null
     private var audioTrack: AudioTrack? = null
 
-    /** Release-once gate for the audio track (alpha.11 crash fix). */
-    private val audioTrackReleaseGate = AudioTrackReleaseGate()
+    /**
+     * Session generation guard (alpha.24, audit S1): bumped
+     * synchronously in stop(), captured by the loops at entry.
+     */
+    private val sessionGeneration = SessionGeneration()
+
+    /**
+     * Release-once gate for the current audio track (alpha.11 crash
+     * fix, per-track since alpha.24, audit S1). Created synchronously
+     * in startAudio and captured by the audio thread, so a stale
+     * thread's finally can never claim the new track's gate. The
+     * single shared gate is gone: it let a stale thread claim the
+     * new track's release.
+     */
+    @Volatile
+    private var audioGate: AudioTrackReleaseGate = AudioTrackReleaseGate()
 
     private val pixels = IntArray(GAME_WIDTH * GAME_HEIGHT)
     private val dims = IntArray(2)
@@ -281,6 +331,18 @@ class PlayerSession(
     }
 
     fun start() {
+        // S1 (alpha.24): refuse while a previous session's threads
+        // are still alive after a timed-out stop — the old emu loop
+        // would otherwise see `running` true again and keep
+        // delivering frames alongside the new one. stop() keeps
+        // references to still-alive threads exactly so this check
+        // can see them. The refusal is transient: the old loops exit
+        // on the generation mismatch as soon as they return from
+        // their current frame/write.
+        if (shouldRefuseStart(emuThread?.isAlive == true, audioThread?.isAlive == true)) {
+            setState(SessionState.Error("The previous game is still stopping — try again in a moment."))
+            return
+        }
         if (running.getAndSet(true)) return
         setState(SessionState.Loading)
         emuThread = Thread(::emulationLoop, "atomic-emu").apply { start() }
@@ -302,6 +364,11 @@ class PlayerSession(
     fun stop() {
         if (!running.getAndSet(false)) return
         paused.set(false)
+        // S1 (alpha.24): bump the generation synchronously, before
+        // the joins — any loop wedged in a frame/write exits on the
+        // mismatch as soon as it returns, even if a later start
+        // sets running true again.
+        sessionGeneration.beginNew()
         // A running benchmark capture ends with the game: leaving it
         // armed would keep a stale partial capture (and a stale game
         // title) for the next launch. This is a lifecycle fix, not
@@ -319,8 +386,11 @@ class PlayerSession(
         audioThread?.join(2000)
         val emuAlive = emuThread?.isAlive == true
         val audioAlive = audioThread?.isAlive == true
-        emuThread = null
-        audioThread = null
+        // S1 (alpha.24): keep references to still-alive threads so
+        // a later start() can see them and refuse. Nulling them
+        // would make the refusal check blind.
+        if (!emuAlive) emuThread = null
+        if (!audioAlive) audioThread = null
         // Audio teardown (alpha.11 crash fix): the audio thread owns
         // the track and releases it in its finally block. stop()
         // releases only when the audio thread has exited AND the
@@ -332,8 +402,8 @@ class PlayerSession(
         // thread is still alive.
         val track = audioTrack
         audioTrack = null
-        if (shouldStopReleaseTrack(audioAlive, audioTrackReleaseGate.isClaimed)) {
-            releaseAudioTrackOnce(track)
+        if (shouldStopReleaseTrack(audioAlive, audioGate.isClaimed)) {
+            releaseAudioTrackOnce(track, audioGate)
         }
         runCatching {
             if (shouldUnloadCore(coreReady.get(), emuAlive)) {
@@ -350,11 +420,13 @@ class PlayerSession(
      * Stops and releases the audio track exactly once, for whichever
      * owner calls it first (the audio thread's finally block, or
      * stop() as a defensive fallback). The gate — not a catch —
-     * makes a second stop impossible. Never throws.
+     * makes a second stop impossible. Never throws. The gate is the
+     * track's own (alpha.24, audit S1): a stale thread claims only
+     * its own gate, never the new track's.
      */
-    private fun releaseAudioTrackOnce(track: AudioTrack?) {
+    private fun releaseAudioTrackOnce(track: AudioTrack?, gate: AudioTrackReleaseGate) {
         if (track == null) return
-        if (audioTrackReleaseGate.tryClaim()) {
+        if (gate.tryClaim()) {
             runCatching { track.stop() }
             runCatching { track.release() }
         }
@@ -393,6 +465,10 @@ class PlayerSession(
     fun hasState(slot: Int): Boolean = store.hasState(sha, slot)
 
     private fun emulationLoop() {
+        // S1 (alpha.24): capture the session generation at entry;
+        // the loop exits when stop() bumps it, even if a restart
+        // sets running true again before this thread notices.
+        val gen = sessionGeneration.capture()
         if (!Bridge.ensureLoaded()) {
             running.set(false)
             setState(SessionState.Error("The emulator core could not be loaded."))
@@ -416,9 +492,9 @@ class PlayerSession(
         restoreBatterySave()
         val avInfo = runCatching { Bridge.nativeGetAvInfo() }.getOrDefault(IntArray(0))
         val frameNanos = frameIntervalNanos(avInfo)
-        startAudio(avInfo)
+        startAudio(avInfo, gen)
         setState(SessionState.Running)
-        while (running.get()) {
+        while (running.get() && sessionGeneration.isCurrent(gen)) {
             val frameStart = System.nanoTime()
             if (!paused.get()) {
                 runCatching {
@@ -564,69 +640,102 @@ class PlayerSession(
         return 1_000_000_000_000L / fpsMilli
     }
 
-    private fun startAudio(avInfo: IntArray) {
+    private fun startAudio(avInfo: IntArray, gen: Int) {
         val sampleRate = if (avInfo.size > 3 && avInfo[3] > 0) avInfo[3] else 48_000
+        // S1 (alpha.24): a fresh gate for this track, created
+        // synchronously here (on the emu thread, before the audio
+        // thread exists) and captured by the thread below. The
+        // thread's finally claims only this gate; a stale thread
+        // from a previous session holds its own gate and can never
+        // claim this one — the old shared gate let it do exactly
+        // that, leaking the new track forever.
+        val gate = AudioTrackReleaseGate()
+        audioGate = gate
         audioThread = Thread({
-            // A new track arms a fresh gate (a session started twice
-            // must not inherit the previous run's claimed gate).
-            audioTrackReleaseGate.reset()
-            val minBuffer = AudioTrack.getMinBufferSize(
-                sampleRate,
-                AudioFormat.CHANNEL_OUT_STEREO,
-                AudioFormat.ENCODING_PCM_16BIT,
-            ).coerceAtLeast(4096)
-            val track = AudioTrack.Builder()
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_GAME)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build(),
-                )
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setSampleRate(sampleRate)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .build(),
-                )
-                .setBufferSizeInBytes(minBuffer * 2)
-                .setTransferMode(AudioTrack.MODE_STREAM)
-                .build()
-            audioTrack = track
-            track.play()
-            val samples = ShortArray(2048)
-            try {
-                while (running.get()) {
-                    if (paused.get()) {
-                        try {
-                            Thread.sleep(10)
-                        } catch (e: InterruptedException) {
-                            Thread.currentThread().interrupt()
-                            break
+            // S2 (alpha.24): Builder + play() run inside runCatching
+            // — an exception here (bad sample rate, no audio device)
+            // must post an error and exit the thread cleanly, never
+            // kill the process through the uncaught-exception
+            // handler.
+            val track = runCatching {
+                val minBuffer = AudioTrack.getMinBufferSize(
+                    sampleRate,
+                    AudioFormat.CHANNEL_OUT_STEREO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                ).coerceAtLeast(4096)
+                AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_GAME)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build(),
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setSampleRate(sampleRate)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .build(),
+                    )
+                    .setBufferSizeInBytes(minBuffer * 2)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+                    .also { it.play() }
+            }.onFailure { e ->
+                Log.w("AtomicSession", "audio track failed to start", e)
+                setState(SessionState.Error("Audio could not be started."))
+            }.getOrNull()
+            if (track != null) {
+                audioTrack = track
+                val samples = ShortArray(2048)
+                try {
+                    while (running.get() && sessionGeneration.isCurrent(gen)) {
+                        if (paused.get()) {
+                            try {
+                                Thread.sleep(10)
+                            } catch (e: InterruptedException) {
+                                Thread.currentThread().interrupt()
+                                break
+                            }
+                            continue
                         }
-                        continue
-                    }
-                    val frames = runCatching {
-                        Bridge.nativeReadAudio(samples, samples.size / 2)
-                    }.getOrDefault(0)
-                    if (frames > 0) {
-                        track.write(samples, 0, frames * 2)
-                    } else {
-                        try {
-                            Thread.sleep(2)
-                        } catch (e: InterruptedException) {
-                            Thread.currentThread().interrupt()
-                            break
+                        val frames = runCatching {
+                            Bridge.nativeReadAudio(samples, samples.size / 2)
+                        }.getOrDefault(0)
+                        if (frames > 0) {
+                            // S2 (alpha.24): a failed write ends
+                            // audio cleanly (log + break) instead of
+                            // escaping to the uncaught-exception
+                            // handler and killing the process. The
+                            // game keeps running; only the audio
+                            // stops.
+                            val written = runCatching {
+                                track.write(samples, 0, frames * 2)
+                            }.getOrDefault(AudioTrack.ERROR_INVALID_OPERATION)
+                            if (written < 0) {
+                                Log.w("AtomicSession", "audio write failed ($written); stopping audio")
+                                break
+                            }
+                        } else {
+                            try {
+                                Thread.sleep(2)
+                            } catch (e: InterruptedException) {
+                                Thread.currentThread().interrupt()
+                                break
+                            }
                         }
                     }
+                } finally {
+                    // Single owner (alpha.11 crash fix): this thread
+                    // releases its own track on exit, exactly once.
+                    // stop() never calls stop() on a track this thread
+                    // may already have released.
+                    releaseAudioTrackOnce(track, gate)
                 }
-            } finally {
-                // Single owner (alpha.11 crash fix): this thread
-                // releases its own track on exit, exactly once.
-                // stop() never calls stop() on a track this thread
-                // may already have released.
-                releaseAudioTrackOnce(track)
             }
+            // If no track was created, there is nothing to own and
+            // no gate claim to make; the gate stays unclaimed and
+            // the next start arms a fresh one.
         }, "atomic-audio").apply { start() }
     }
 
