@@ -474,18 +474,24 @@ class AtomicGlRenderer(
             // happens here, next to the upload — runLayerChain just
             // consumes the BooleanArray, like the dedup one.
             var affineEligible = BooleanArray(4)
+            var bitmapEligible = BooleanArray(4)
             if (affine != null) {
                 host.clearPendingAffine(affine)
                 uploadAffine(affine)
                 val metaBytes = ByteArray(LayerFrame.META_BYTES)
                 layers.meta.duplicate().get(metaBytes)
                 affineEligible = affineEligibleLayers(metaBytes)
+                // Bitmap supersampling (Phase 2.8): same metadata,
+                // same VRAM + palette upload — the bitmap pass
+                // reuses the affine frame's textures, so it is
+                // only eligible when an affine frame arrived.
+                bitmapEligible = bitmapEligibleLayers(metaBytes)
             }
             // The composited Bitmap arrived too, but the layer chain
             // does not use it; clear it so it does not linger.
             if (bitmap != null) host.clearPendingFrame(bitmap)
             frameCount++
-            runCatching { runLayerChain(tileData, affineEligible) }.onFailure { e ->
+            runCatching { runLayerChain(tileData, affineEligible, bitmapEligible) }.onFailure { e ->
                 Log.w(TAG, "layer chain failed, falling back to plain bitmap", e)
                 failed = true
                 host.onGlFailed()
@@ -634,7 +640,11 @@ class AtomicGlRenderer(
      * 2x target, and neither fill nor stamp touches
      * [chainNeedsFinalFlip] or the chain pass count.
      */
-    private fun runLayerChain(tileData: TileFrameData?, affineEligible: BooleanArray) {
+    private fun runLayerChain(
+        tileData: TileFrameData?,
+        affineEligible: BooleanArray,
+        bitmapEligible: BooleanArray,
+    ) {
         val preset = host.preset
         val resolvedHeight = resolveTargetHeight(
             preset.renderResolution, surfaceWidth, surfaceHeight,
@@ -708,8 +718,14 @@ class AtomicGlRenderer(
                 // the FBO-pass count stays even, so RCAS still
                 // runs with flipV=false. Every other layer takes
                 // the MMPX pass, exactly as before.
+                // Bitmap supersampling (Phase 2.8): an eligible
+                // bitmap BG2 takes the bitmap pass on the same
+                // terms — affine and bitmap are mutually exclusive
+                // by mode, so at most one of the two fires.
                 if (i < TileKey.LAYERS && affineEligible[i]) {
                     drawAffinePass(i, target)
+                } else if (i < TileKey.LAYERS && bitmapEligible[i]) {
+                    drawBitmapPass(i, target)
                 } else {
                     drawPass(
                         PassSpec("layerupscale2x", "common.vert", "layer-upscale-2x.frag", 2f, 2f),
@@ -891,6 +907,57 @@ class AtomicGlRenderer(
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, paletteTexture)
         setSampler(program.id, "uPalette", 3)
         setInt(program.id, "uLayerIndex", layer)
+        setVec2(
+            program.id, "uLayerSize",
+            (GAME_WIDTH * 2).toFloat(), (GAME_HEIGHT * 2).toFloat(),
+        )
+        setMat4Identity(program.id, "MVPMatrix")
+        val posLoc = GLES30.glGetAttribLocation(program.id, "VertexCoord")
+        val texLoc = GLES30.glGetAttribLocation(program.id, "TexCoord")
+        val quad = quadBuffer ?: return
+        if (posLoc >= 0) {
+            quad.position(0)
+            GLES30.glEnableVertexAttribArray(posLoc)
+            GLES30.glVertexAttribPointer(posLoc, 4, GLES30.GL_FLOAT, false, 6 * 4, quad)
+        }
+        if (texLoc >= 0) {
+            quad.position(4)
+            GLES30.glEnableVertexAttribArray(texLoc)
+            GLES30.glVertexAttribPointer(texLoc, 2, GLES30.GL_FLOAT, false, 6 * 4, quad)
+        }
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+        if (posLoc >= 0) GLES30.glDisableVertexAttribArray(posLoc)
+        if (texLoc >= 0) GLES30.glDisableVertexAttribArray(texLoc)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+    }
+
+    /**
+     * Draws the bitmap BG2 layer's 2x upscale into [target]
+     * (Phase 2.8). Mirrors [drawAffinePass]: binds the 1x layer
+     * texture (the parent pixel's flag byte), the metadata, the
+     * VRAM and the palette-history textures. One FBO pass,
+     * replacing the MMPX pass 1-for-1 for this layer. No layer
+     * index uniform — the bitmap pass is BG2-only by construction
+     * (see bitmapEligibleLayers), so the shader reads the BG2
+     * metadata offsets directly.
+     */
+    private fun drawBitmapPass(layer: Int, target: GlTarget) {
+        val program = getProgram("common.vert", "bitmap-upscale-2x.frag")
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, target.fbo)
+        GLES30.glViewport(0, 0, target.width, target.height)
+        GLES30.glUseProgram(program.id)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, layerTextures[layer])
+        setSampler(program.id, "uLayer", 0)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, metaTexture)
+        setSampler(program.id, "uMeta", 1)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, vramTexture)
+        setSampler(program.id, "uVram", 2)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE3)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, paletteTexture)
+        setSampler(program.id, "uPalette", 3)
         setVec2(
             program.id, "uLayerSize",
             (GAME_WIDTH * 2).toFloat(), (GAME_HEIGHT * 2).toFloat(),

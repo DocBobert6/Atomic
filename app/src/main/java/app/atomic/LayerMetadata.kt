@@ -255,7 +255,7 @@ fun resolveLayerMode(
 /** Whether [layer] is an affine BG layer in display [mode]:
  *  mode 1 → BG2 only (BG3 is not drawn); mode 2 → BG2 and BG3.
  *  Modes 3/4/5 use a bitmap BG2, not an affine one (the bitmap
- *  variant is deferred — Phase 2.5 plan §12). */
+ *  variant is Phase 2.8 — see [isBitmapLayer]). */
 fun isAffineLayer(mode: Int, layer: Int): Boolean = when (mode) {
     1 -> layer == 2
     2 -> layer == 2 || layer == 3
@@ -311,6 +311,72 @@ fun affineEligibleLayers(metaBytes: ByteArray): BooleanArray {
             enabledFirst[layer] != 0 && !bgCntZero[layer]
     }
     return elig
+}
+
+/** Whether [layer] is the bitmap BG layer in display [mode]:
+ *  modes 3/4/5 use a bitmap BG2 (layer 2); every other mode and
+ *  layer is not a bitmap layer. */
+fun isBitmapLayer(mode: Int, layer: Int): Boolean =
+    mode in 3..5 && layer == 2
+
+/**
+ * Bitmap supersampling eligibility (Phase 2.8), for the BG2 layer
+ * of this frame. Reads the raw 160x144 metadata, like
+ * [affineEligibleLayers], so no ScanlineMeta objects are allocated
+ * on the hot path. Mirrors the host proof's bitmap_eligible
+ * (verify-alpha17/bitmap_proof.py, E5).
+ *
+ * Rules (plan §4):
+ * - The mode must be CONSTANT across all 160 scanlines and a
+ *   bitmap mode (3, 4 or 5). A mid-frame mode switch falls back
+ *   for the frame.
+ * - BG2's enable bit must be constant across the frame and set.
+ * - The BG2 matrix must be NON-IDENTITY on at least one scanline
+ *   (pa=256, pb=pc=0, pd=256 is 1:1 — those frames keep the MMPX
+ *   pass, which is already exact there).
+ * - BG2 mosaic must be OFF on every scanline (mosaicEnable byte,
+ *   offset 136, bit 2 clear). A mosaic-on frame falls back to the
+ *   MMPX pass + the 2.6 composite mosaic re-application; the
+ *   bitmap shader does no in-shader mosaic handling.
+ * - bgCnt is NOT required: the bitmap path needs no map geometry
+ *   (the test ROM sets BG2CNT=0 legitimately, and E2 proves the
+ *   1x port exact with bgCnt 0 on every scanline).
+ * A layer that is not eligible keeps its full-screen MMPX pass —
+ * the layer is never lost, only its supersample.
+ */
+fun bitmapEligibleLayers(metaBytes: ByteArray): BooleanArray {
+    require(metaBytes.size >= ScanlineMeta.SIZE_BYTES * ScanlineMeta.SCANLINES) {
+        "metadata buffer too small for 160 scanlines"
+    }
+    val elig = BooleanArray(4)
+    var mode = -1
+    var enabledFirst = -1
+    var enabledConstant = true
+    var nonIdentity = false
+    var mosaicOn = false
+    for (y in 0 until ScanlineMeta.SCANLINES) {
+        val off = y * ScanlineMeta.SIZE_BYTES
+        val m = metaU16At(metaBytes, off) and 0x7
+        if (mode < 0) mode = m else if (m != mode) return elig // mixed mode
+        val en = metaBytes[off + 86 + 2].toInt() and 0xFF
+        if (enabledFirst < 0) enabledFirst = en
+        else if (en != enabledFirst) enabledConstant = false
+        val pa = metaS16At(metaBytes, off + 60)
+        val pb = metaS16At(metaBytes, off + 64)
+        val pc = metaS16At(metaBytes, off + 68)
+        val pd = metaS16At(metaBytes, off + 72)
+        if (!bitmapMatrixIdentity(pa, pb, pc, pd)) nonIdentity = true
+        if ((metaBytes[off + 136].toInt() and 0xFF) and 0x04 != 0) mosaicOn = true
+    }
+    if (!enabledConstant) return elig
+    elig[2] = isBitmapLayer(mode, 2) && enabledFirst != 0 &&
+        nonIdentity && !mosaicOn
+    return elig
+}
+
+private fun metaS16At(bytes: ByteArray, off: Int): Int {
+    val v = metaU16At(bytes, off)
+    return if (v >= 32768) v - 65536 else v
 }
 
 private fun metaU16At(bytes: ByteArray, off: Int): Int =

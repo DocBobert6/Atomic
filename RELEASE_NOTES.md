@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.16
+# Atomic 0.1.0-alpha.17
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -21,9 +21,22 @@ get smoother diagonals instead of stair-stepped ones. Phase 2.6 adds
 mosaic re-application to the layer path: mosaic blocks are
 re-applied at display resolution instead of upscaling a mosaic'd
 image, so mosaic edges are crisp instead of soft and smeared.
+Phase 2.8 adds bitmap-mode supersampling to the layer path:
+bitmap BG2 (modes 3/4/5) is evaluated per output pixel at 2x
+straight from VRAM, so scaled and rotated bitmap backgrounds get
+smoother diagonals instead of stair-stepped ones.
 
 ## New features
 
+- Bitmap-mode supersampling for scaled and rotated bitmap
+  backgrounds (experimental, rides the per-layer framebuffers
+  toggle — no new setting): when per-layer framebuffers are on, a
+  bitmap BG2 (modes 3/4/5 — the fullscreen bitmap modes a minority
+  of games use) is evaluated per output pixel at 2x intermediate
+  res straight from VRAM instead of upscaling the 1x layer, so the
+  diagonals of scaled and rotated bitmaps come out genuinely
+  smoother instead of stair-stepped. Identity (1:1) bitmaps and
+  mosaic-on bitmap frames keep the existing pass.
 - Mosaic effects (battle swirls, fades) are now re-applied at
   display resolution in the layer path: mosaic blocks have crisp
   edges instead of the soft, smeared look, on both text and sprite
