@@ -209,7 +209,7 @@ class PlayerSession(
      * is one grid buffer (81920 bytes) + one versions buffer
      * (12424 bytes).
      */
-    private val tileSets: Array<ByteBuffer>? = null
+    private var tileSets: Array<ByteBuffer>? = null
     private var tileVersions: Array<ByteBuffer>? = null
     private var tileBackBuffer = 0
 
