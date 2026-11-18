@@ -72,7 +72,7 @@ import javax.microedition.khronos.opengles.GL10
 private const val TAG = "AtomicGL"
 
 /** Which extra texture a pass reads besides its main input. */
-private enum class Extra {
+internal enum class Extra {
     NONE,
     /** ScaleFX pass 2 reads the pass-0 metric output. */
     PASS0,
@@ -80,7 +80,7 @@ private enum class Extra {
     SOURCE,
 }
 
-private data class PassSpec(
+internal data class PassSpec(
     val name: String,
     val vertAsset: String,
     val fragAsset: String,
@@ -88,7 +88,18 @@ private data class PassSpec(
     val outScaleX: Float,
     val outScaleY: Float,
     val extra: Extra = Extra.NONE,
-)
+    /** Sample the input vertically flipped. Only the layer
+     *  ScaleFX downsample uses this (alpha.23): six FBO passes
+     *  is even, so without the flip the 2x texture would be
+     *  unflipped and break the per-texture once-flipped
+     *  invariant. The final screen pass has its own flipV
+     *  parameter (drawPassToScreen) and does not use this. */
+    val flipV: Boolean = false,
+) {
+    init {
+        require(outScaleX > 0f && outScaleY > 0f) { "PassSpec $name has a non-positive scale" }
+    }
+}
 
 private class GlTarget(val width: Int, val height: Int) {
     var fbo = 0
@@ -167,6 +178,36 @@ internal fun chainNeedsFinalFlip(preset: PresetStore.ResolvedPreset): Boolean =
     chainFboPassCount(preset) % 2 == 1
 
 /**
+ * The per-layer ScaleFX 2x sequence (alpha.23): ScaleFX 3x verbatim
+ * (passes 0–4) + a bilinear downsample 3x→2x. Six FBO passes per
+ * layer; only the LAST writes the layer's 2x target — the five
+ * ScaleFX passes write pool targets, and the downsample writes the
+ * given target, so the §5.3 per-texture invariant (each 2x target
+ * written by exactly one FBO pass) still holds. The downsample is
+ * drawn flipped (flipV): six passes is even, so without the flip
+ * the 2x texture would be unflipped and the composite would read
+ * it upside down. Passes 1–3 are the Phase 1 shaders verbatim;
+ * pass 0 and pass 4 are layer variants (scalefx-layer-pass0/4):
+ * pass 0 decodes its inputs to linear light (the layer chain is
+ * linear), pass 4 decodes the selected colour to linear and
+ * overrides alpha with the centre texel's flag byte. No RAA: it
+ * blends colours and hardcodes alpha 1.0, which would wipe the
+ * flags the composite reads. The affine (2.5) and bitmap (2.8)
+ * producers are NOT in this list — they are not MMPX and stay.
+ */
+internal fun layerScalefxSteps(): List<PassSpec> = listOf(
+    PassSpec("scalefx-layer0", "scalefx-pass0.vert", "scalefx-layer-pass0.frag", 1f, 1f),
+    PassSpec("scalefx1", "scalefx-pass1.vert", "scalefx-pass1.frag", 1f, 1f),
+    PassSpec("scalefx2", "scalefx-pass2.vert", "scalefx-pass2.frag", 1f, 1f, Extra.PASS0),
+    PassSpec("scalefx3", "scalefx-pass3.vert", "scalefx-pass3.frag", 1f, 1f),
+    PassSpec("scalefx-layer4", "scalefx-pass4.vert", "scalefx-layer-pass4.frag", 3f, 3f, Extra.SOURCE),
+    PassSpec(
+        "scalefx-downsample2x", "common.vert", "scalefx-downsample-2x.frag",
+        2f / 3f, 2f / 3f, flipV = true,
+    ),
+)
+
+/**
  * Fill UV rect for the atlas cell (cx, cy): the (u0, v0, u1, v1)
  * rect of the cell's 8x8 region in the 240x160 layer texture,
  * returned as a FloatArray in that order. Pure so the arithmetic
@@ -216,7 +257,7 @@ class AtomicGlRenderer(
     private var srcAllocated = false
     /** Per-layer source textures (Phase 2.1): one RGBA8 240x160
      *  texture per layer (colour in RGB, the core's flag byte in A),
-     *  NEAREST so the MMPX upscale sees exact texel values. Created
+     *  NEAREST so the ScaleFX upscale sees exact texel values. Created
      *  in onSurfaceCreated like srcTexture; storage is allocated on
      *  the first layer upload, then updated with texSubImage2D. */
     private val layerTextures = IntArray(LayerFrame.LAYER_COUNT)
@@ -264,7 +305,7 @@ class AtomicGlRenderer(
      *  endpoint lerp over the detected gradient regions). Created
      *  in onSurfaceCreated like the dither palette textures;
      *  storage is allocated on the first upload per layer, then
-     *  updated with texSubImage2D. NEAREST (the MMPX pass reads
+     *  updated with texSubImage2D. NEAREST (the ScaleFX pass reads
      *  exact texel values from it, exactly as from the layer
      *  texture). The upload buffer is reused across frames (one
      *  direct buffer, not one allocation per layer per frame). */
@@ -389,14 +430,14 @@ class AtomicGlRenderer(
      *  out of the layer path — the composite already resamples to
      *  the game area. The dither marker appears when dither
      *  inversion is on (Phase 3, 5.2): eligible layers take the
-     *  dither pass at 1x before their MMPX pass. The deband marker
+     *  dither pass at 1x before their ScaleFX pass. The deband marker
      *  appears when debanding is on (Phase 3, gated): eligible
-     *  layers take the deband ramp at 1x before their MMPX pass
+     *  layers take the deband ramp at 1x before their ScaleFX pass
      *  (and before the dither pass when both run). */
     fun layerChainName(): String {
         val dither = if (host.preset.ditherInversionEnabled) "dither>" else ""
         val deband = if (host.preset.debandingEnabled) "deband>" else ""
-        return "gl:layers>$deband$dither" + "layerupscale2x>composite>rcas"
+        return "gl:layers>$deband$dither" + "scalefx2x>composite>rcas"
     }
 
     // ---- Pass lists -------------------------------------------------
@@ -476,7 +517,7 @@ class AtomicGlRenderer(
         // here and the slot table is dropped with them (§3.4:
         // context loss drops the atlas). If the FBO is incomplete
         // on this device, dedup stays off (the layer chain falls
-        // back to the full-screen MMPX pass) — the picture stays
+        // back to the full-screen ScaleFX pass) — the picture stays
         // correct.
         atlasTexture = createSourceTexture()
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, atlasTexture)
@@ -607,7 +648,7 @@ class AtomicGlRenderer(
         // without dedup / inversion / debanding for the frame.
         // Affine supersampling (Phase 2.5): the affine frame rides
         // alongside the layer frame too. A missing affine frame is
-        // not an error — affine layers just take the MMPX pass for
+        // not an error — affine layers just take the ScaleFX pass for
         // the frame.
         val layers = if (host.preset.layersEnabled) host.pendingLayers else null
         val tiles = if (host.preset.layersEnabled &&
@@ -829,10 +870,10 @@ class AtomicGlRenderer(
     // ---- Per-layer chain (Phase 2.1) ------------------------------
 
     /**
-     * The per-layer chain: per-layer 2x upscale (MMPX for colour,
-     * nearest for flags) -> one composite at the internal game area
-     * -> RCAS last, to the screen. JINC2 drops out — the composite
-     * already resamples to the game area.
+     * The per-layer chain: per-layer 2x upscale (ScaleFX for colour,
+     * centre-texel flag for alpha) -> one composite at the internal
+     * game area -> RCAS last, to the screen. JINC2 drops out — the
+     * composite already resamples to the game area.
      *
      * Orientation (Phase 3, 5.5 — the per-texture invariant). The
      * old "6 FBO passes, an even count" argument is WRONG once
@@ -849,10 +890,10 @@ class AtomicGlRenderer(
      *
      * Tile dedup (Phase 2.2): when [tileData] is present and the
      * preset wants dedup, each eligible BG layer is stamped from
-     * the atlas instead of MMPX-upscaled (see [stampLayer]).
+     * the atlas instead of ScaleFX-upscaled (see [stampLayer]).
      * Ineligible layers (affine, bitmap, mosaic, mode-switch,
      * grid-overflow, fill-cap exhaustion) and OBJ keep their
-     * full-screen MMPX pass. Atlas fills are separate FBO passes
+     * full-screen ScaleFX pass. Atlas fills are separate FBO passes
      * into the atlas, never counted in the chain parity (§5.3) — a
      * fill writes the atlas, not a 2x target, and neither fill nor
      * stamp touches [chainNeedsFinalFlip] or the chain pass count.
@@ -896,7 +937,7 @@ class AtomicGlRenderer(
         // Tile dedup (Phase 2.2): resolve the atlas state for this
         // frame. A missing tile frame, a dead atlas FBO, or a grid
         // overflow all mean "no dedup this frame" — the layers below
-        // just take the MMPX pass, exactly as in alpha.8.
+        // just take the ScaleFX pass, exactly as in alpha.8.
         var dedupData: TileFrameData? = null
         var eligible = BooleanArray(TileKey.LAYERS)
         if (tileData != null && preset.tileDedupEnabled && atlasAllocated) {
@@ -932,7 +973,7 @@ class AtomicGlRenderer(
         // Temporal reuse (Phase 3, 5.5): predict each layer's
         // producer for this frame — stamp iff dedup-eligible, else
         // affine iff affine-eligible, else bitmap iff
-        // bitmap-eligible, else MMPX (OBJ is always MMPX) — then
+        // bitmap-eligible, else ScaleFX (OBJ is always ScaleFX) — then
         // ask the tracker which layers may reuse their previous
         // 2x output. A toggle flip clears reuseValid here (the
         // tracker clears its own retained state on the flip), so
@@ -946,7 +987,7 @@ class AtomicGlRenderer(
         // independently of dedup: dedup may be off while dither is
         // on. A missing tile frame means no inversion this frame
         // (the palette plane needs the grid) — those layers just
-        // take the plain MMPX pass.
+        // take the plain ScaleFX pass.
         val ditherEligible = if (tileData != null && preset.ditherInversionEnabled) {
             DitherInversion.ditherEligibleLayers(tileData.metaBytes)
         } else {
@@ -959,10 +1000,10 @@ class AtomicGlRenderer(
         // eligible layer per frame, on the raw RGBA8 plane — the
         // producer prediction below needs to know whether the layer
         // will be debanded. A layer with no region takes the plain
-        // MMPX path, byte-identical to today. A missing tile frame
-        // means no debanding this frame (the eligibility needs the
-        // metadata). Stamped layers are skipped: debanding is not
-        // applied to them in v1 (same limitation as 5.2 §3.2).
+        // ScaleFX path — debanding changes nothing for it. A missing
+        // tile frame means no debanding this frame (the eligibility
+        // needs the metadata). Stamped layers are skipped: debanding
+        // is not applied to them in v1 (same limitation as 5.2 §3.2).
         val debandEligible = if (tileData != null && preset.debandingEnabled) {
             Debanding.debandEligibleLayers(tileData.metaBytes)
         } else {
@@ -988,21 +1029,21 @@ class AtomicGlRenderer(
                 i < TileKey.LAYERS && affineEligible[i] -> PRODUCER_AFFINE
                 i < TileKey.LAYERS && bitmapEligible[i] -> PRODUCER_BITMAP
                 // Dither inversion (Phase 3, 5.2): an eligible text
-                // BG layer is inverted at 1x before its MMPX pass.
+                // BG layer is inverted at 1x before its ScaleFX pass.
                 // Inversion state is part of the producer identity,
                 // so a toggle flip or eligibility flip changes the
                 // producer and 5.5 can never serve a texture
                 // rendered under the other inversion state.
                 // Debanding (Phase 3, gated): same argument — a
                 // layer with a detected region is debanded at 1x
-                // before its MMPX pass (and before the dither pass
+                // before its ScaleFX pass (and before the dither pass
                 // when both run), so the deband state is part of
                 // the producer identity too.
                 i < TileKey.LAYERS && ditherEligible[i] && tileData != null &&
-                    debandRegions[i] != null -> PRODUCER_MMPX_DITHER_DEBAND
-                i < TileKey.LAYERS && ditherEligible[i] && tileData != null -> PRODUCER_MMPX_DITHER
-                i < TileKey.LAYERS && debandRegions[i] != null -> PRODUCER_MMPX_DEBAND
-                else -> PRODUCER_MMPX
+                    debandRegions[i] != null -> PRODUCER_SCALEFX_DITHER_DEBAND
+                i < TileKey.LAYERS && ditherEligible[i] && tileData != null -> PRODUCER_SCALEFX_DITHER
+                i < TileKey.LAYERS && debandRegions[i] != null -> PRODUCER_SCALEFX_DEBAND
+                else -> PRODUCER_SCALEFX
             }
         }
         val hashes = lastPlaneHashes
@@ -1051,7 +1092,7 @@ class AtomicGlRenderer(
             if (!stamped) {
                 // Affine supersampling (Phase 2.5): an eligible
                 // affine BG layer takes the affine pass, which
-                // replaces the MMPX pass 1-for-1 for this layer.
+                // replaces the ScaleFX pass 1-for-1 for this layer.
                 // Bitmap supersampling (Phase 2.8): an eligible
                 // bitmap BG2 takes the bitmap pass on the same
                 // terms — affine and bitmap are mutually exclusive
@@ -1064,7 +1105,7 @@ class AtomicGlRenderer(
                     actualProducer = PRODUCER_BITMAP
                 } else if (i < TileKey.LAYERS && ditherEligible[i] && tileData != null) {
                     // Dither inversion (Phase 3, 5.2): invert the
-                    // layer at 1x, then MMPX-upscale from the
+                    // layer at 1x, then ScaleFX-upscale from the
                     // inverted texture instead of the layer texture.
                     // Stamped layers never reach this branch (they
                     // took the stamp path above) — inversion is
@@ -1086,37 +1127,28 @@ class AtomicGlRenderer(
                         layerTextures[i]
                     }
                     val ditherTex = drawDitherPass(i, tileData, sourceTex)
-                    drawPass(
-                        PassSpec("layerupscale2x", "common.vert", "layer-upscale-2x.frag", 2f, 2f),
-                        ditherTex, GAME_WIDTH, GAME_HEIGHT, target,
-                    )
+                    drawScalefx2xLayer(ditherTex, target)
                     actualProducer = if (debandRegions[i] != null) {
-                        PRODUCER_MMPX_DITHER_DEBAND
+                        PRODUCER_SCALEFX_DITHER_DEBAND
                     } else {
-                        PRODUCER_MMPX_DITHER
+                        PRODUCER_SCALEFX_DITHER
                     }
                 } else if (i < TileKey.LAYERS && debandRegions[i] != null) {
                     // Debanding only: ramp the raw plane at 1x,
-                    // then MMPX-upscale from the debanded texture
+                    // then ScaleFX-upscale from the debanded texture
                     // instead of the layer texture.
                     val debandTex = drawDebandPass(i, layers, debandRegions[i]!!)
-                    drawPass(
-                        PassSpec("layerupscale2x", "common.vert", "layer-upscale-2x.frag", 2f, 2f),
-                        debandTex, GAME_WIDTH, GAME_HEIGHT, target,
-                    )
-                    actualProducer = PRODUCER_MMPX_DEBAND
+                    drawScalefx2xLayer(debandTex, target)
+                    actualProducer = PRODUCER_SCALEFX_DEBAND
                 } else {
-                    drawPass(
-                        PassSpec("layerupscale2x", "common.vert", "layer-upscale-2x.frag", 2f, 2f),
-                        layerTextures[i], GAME_WIDTH, GAME_HEIGHT, target,
-                    )
-                    actualProducer = PRODUCER_MMPX
+                    drawScalefx2xLayer(layerTextures[i], target)
+                    actualProducer = PRODUCER_SCALEFX
                 }
             } else {
                 actualProducer = PRODUCER_STAMP
             }
             // Record the ACTUAL producer (a predicted stamp that
-            // fell back to MMPX on the fill cap is MMPX, not stamp)
+            // fell back to ScaleFX on the fill cap is ScaleFX, not stamp)
             // so the next frame compares against the stored
             // texture's real producer. Marks the persistent target
             // valid — it now holds this frame's 2x output.
@@ -1283,11 +1315,53 @@ class AtomicGlRenderer(
     }
 
     /**
+     * Draws one layer's ScaleFX 2x upscale into [target] (alpha.23),
+     * replacing the MMPX 2x pass 1-for-1 for this layer. Runs
+     * [layerScalefxSteps]: ScaleFX 3x verbatim (passes 0–4) + a
+     * bilinear downsample 3x→2x. Six FBO passes; only the downsample
+     * (the last step) writes [target] — the five ScaleFX passes
+     * write pool targets — so the §5.3 per-texture invariant (each
+     * 2x target written by exactly one FBO pass) still holds, and
+     * the layer chain is still 5 layer passes + 1 composite = 6
+     * FBO passes. The pass-0 metric output and the chain source are
+     * tracked exactly as runChain() does for the Phase 1 chain.
+     */
+    private fun drawScalefx2xLayer(sourceTex: Int, target: GlTarget) {
+        val steps = layerScalefxSteps()
+        var curTex = sourceTex
+        var curW = GAME_WIDTH
+        var curH = GAME_HEIGHT
+        var pass0Tex = 0
+        for ((index, spec) in steps.withIndex()) {
+            val outW = (curW * spec.outScaleX).toInt()
+            val outH = (curH * spec.outScaleY).toInt()
+            val extraTex = when (spec.extra) {
+                Extra.NONE -> 0
+                Extra.PASS0 -> pass0Tex
+                Extra.SOURCE -> sourceTex
+            }
+            // Only the last step (the downsample) writes the
+            // layer's 2x target; the rest write pool targets,
+            // never the input or the extra texture.
+            val outTarget = if (index == steps.lastIndex) {
+                target
+            } else {
+                getTarget(outW, outH, curTex, extraTex)
+            }
+            drawPass(spec, curTex, curW, curH, outTarget, extraTex, GAME_WIDTH, GAME_HEIGHT)
+            if (spec.name == "scalefx-layer0") pass0Tex = outTarget.texture
+            curTex = outTarget.texture
+            curW = outW
+            curH = outH
+        }
+    }
+
+    /**
      * Draws one affine BG layer's 2x upscale into [target]
      * (Phase 2.5). Binds the 1x layer texture (the parent pixel's
      * flag byte), the metadata, the VRAM and the palette-history
      * textures, plus the layer index. One FBO pass, replacing the
-     * MMPX pass 1-for-1 for this layer. bindAndDraw only handles
+     * ScaleFX pass 1-for-1 for this layer. bindAndDraw only handles
      * two samplers, so this pass has its own binder, following
      * drawComposite's structure (same quad, same attribs).
      */
@@ -1338,7 +1412,7 @@ class AtomicGlRenderer(
      * (Phase 2.8). Mirrors [drawAffinePass]: binds the 1x layer
      * texture (the parent pixel's flag byte), the metadata, the
      * VRAM and the palette-history textures. One FBO pass,
-     * replacing the MMPX pass 1-for-1 for this layer. No layer
+     * replacing the ScaleFX pass 1-for-1 for this layer. No layer
      * index uniform — the bitmap pass is BG2-only by construction
      * (see bitmapEligibleLayers), so the shader reads the BG2
      * metadata offsets directly.
@@ -1389,7 +1463,7 @@ class AtomicGlRenderer(
     /**
      * Inverts one eligible BG layer's checkerboard dither at 1x and
      * returns the pool target's texture holding the inverted layer
-     * (240x160, NEAREST — the MMPX equality tests downstream still
+     * (240x160, NEAREST — the ScaleFX passes downstream still
      * see exact texels). Own binder following [drawAffinePass]:
      * bindAndDraw only binds the PassPrev* names on unit 1, and
      * this pass needs its own second sampler (the R8UI palette
@@ -1398,7 +1472,7 @@ class AtomicGlRenderer(
      * that actually inverts — reused layers never reach this pass,
      * so no upload is wasted on them. No flipV (§4 of the 5.2 plan:
      * the pass draws the same unflipped quad as the layer chain, so
-     * MMPX receives the inverted image in the native orientation).
+     * ScaleFX receives the inverted image in the native orientation).
      * The pool target is excluded from being the layer texture
      * itself; the FrameTargetPool guarantees it is not handed out
      * twice in one frame.
@@ -1408,10 +1482,10 @@ class AtomicGlRenderer(
      * over its detected gradient regions (linear-light endpoint
      * lerp, the 2.4 rule) and upload the debanded plane into the
      * layer's deband texture. Returns the deband texture, which the
-     * MMPX pass (or the dither pass, when both run) reads instead of
+     * ScaleFX pass (or the dither pass, when both run) reads instead of
      * layerTextures[i]. Only called for layers with a detected
-     * region — a layer with no region takes the plain MMPX path,
-     * byte-identical to today. The plane is read from a duplicate,
+     * region — a layer with no region takes the plain ScaleFX path
+     * — debanding changes nothing for it. The plane is read from a duplicate,
      * so no position/limit is disturbed (the hashLayerPlane idiom).
      */
     private fun drawDebandPass(
@@ -1510,11 +1584,11 @@ class AtomicGlRenderer(
      * Stamps one eligible BG layer from the atlas into its 2x
      * [target], returning true when the target is fully stamped.
      * Returns false when the layer must fall back to its
-     * full-screen MMPX pass — that happens only when the fill cap
+     * full-screen ScaleFX pass — that happens only when the fill cap
      * is exhausted (the misses exceed the remaining fills this
      * frame). The cap check runs BEFORE any fill, so a fallback
      * layer is never half-stamped: the target is written by exactly
-     * one FBO pass either way (stamp or MMPX), preserving the
+     * one FBO pass either way (stamp or ScaleFX), preserving the
      * chain parity (§5.3).
      *
      * Per frame and layer: compute the 600 cell keys (TileKey),
@@ -1861,7 +1935,9 @@ class AtomicGlRenderer(
         val program = getProgram(spec.vertAsset, spec.fragAsset)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, target.fbo)
         GLES30.glViewport(0, 0, target.width, target.height)
-        bindAndDraw(program, spec, inTex, inW, inH, target.width, target.height, extraTex, extraW, extraH)
+        // The flip comes from the spec (only the layer ScaleFX
+        // downsample sets it); every other pass draws unflipped.
+        bindAndDraw(program, spec, inTex, inW, inH, target.width, target.height, extraTex, extraW, extraH, flipV = spec.flipV)
     }
 
     private fun drawPassToScreen(

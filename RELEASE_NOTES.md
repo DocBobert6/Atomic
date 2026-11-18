@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.22
+# Atomic 0.1.0-alpha.23
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -37,7 +37,13 @@ intended colour, so dithered gradients come out smooth instead of
 checkerboarded. Phase 3 debanding adds gradient smoothing to the
 layer path: a true gradient on a background layer — a sky, a fade —
 is detected in palette space and smoothed with a linear-light ramp,
-so the visible steps from only 32 levels per channel disappear
+so the visible steps from only 32 levels per channel disappear.
+Alpha.23 changes the layer path's 2x upscale from MMPX to ScaleFX:
+each layer is upscaled with ScaleFX 3x and downsampled to 2x, so
+diagonal edges, outlines, and text in the layer path are smooth
+instead of stair-stepped — the same smoothing the Phase 1 chain
+already had. The games' dither grids are preserved, and 1-pixel
+details stay intact.
 instead of stair-stepping across the sky. Alpha.22 fixes the
 double-render flicker in the layer path: each emulated frame used
 to draw twice — once per chain — because the frame's deliveries
@@ -153,6 +159,14 @@ always naming the Phase 1 chain.
 
 ## Improvements
 
+- Outlines, text, and borders in the per-layer path are smooth
+  again: the layer chain's 2x upscale is now ScaleFX (3x, then a
+  downsample to 2x) instead of MMPX, so diagonal edges are drawn
+  with smooth interpolated slopes instead of hard stair-steps — the
+  roughness that showed up once every frame was the layer chain.
+  The games' dither grids are preserved (they are part of the art,
+  not noise), and 1-pixel details stay intact. The Phase 1 chain
+  is unchanged.
 - Blends in the per-layer path are now done in linear light: the
   2x upscale stores linear-light colours (the exact palette colour,
   decoded at output) and the composite resamples and blends in

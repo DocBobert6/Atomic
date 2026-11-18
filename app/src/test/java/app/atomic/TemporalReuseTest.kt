@@ -18,7 +18,7 @@ import org.junit.Test
 // (temporal_proof.py E2, 15 cases) ported to the tracker, plus the
 // tracker's own state rules (baseline, toggle flip, reset, actual
 // producer correction — the 2.2 R2 pin: a predicted stamp that fell
-// back to MMPX must be recorded as MMPX).
+// back to ScaleFX must be recorded as ScaleFX).
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 class TemporalReuseTest {
@@ -50,7 +50,7 @@ class TemporalReuseTest {
         return LongArray(MOTION_LAYERS) { h }
     }
 
-    private fun mmpxProducers(): IntArray = IntArray(MOTION_LAYERS) { PRODUCER_MMPX }
+    private fun scalefxProducers(): IntArray = IntArray(MOTION_LAYERS) { PRODUCER_SCALEFX }
 
     /** A field whose staticLayers are exactly [static]. */
     private fun fieldWith(static: BooleanArray): MotionField {
@@ -148,21 +148,21 @@ class TemporalReuseTest {
     @Test
     fun firstFrameRendersEverything() {
         val tracker = TemporalReuseTracker()
-        val out = tracker.update(allStaticField(), hashesOf(zeroPlane()), mmpxProducers(), 7, 3, true)
+        val out = tracker.update(allStaticField(), hashesOf(zeroPlane()), scalefxProducers(), 7, 3, true)
         assertTrue(out.all { !it })
     }
 
     @Test
     fun identicalSecondFrameReusesAll() {
         val tracker = TemporalReuseTracker()
-        val out = secondDecision(tracker, allStaticField(), hashesOf(zeroPlane()), mmpxProducers())
+        val out = secondDecision(tracker, allStaticField(), hashesOf(zeroPlane()), scalefxProducers())
         assertTrue(out.all { it })
     }
 
     @Test
     fun nullFieldMeansNoReuse() {
         val tracker = TemporalReuseTracker()
-        val out = secondDecision(tracker, null, hashesOf(zeroPlane()), mmpxProducers())
+        val out = secondDecision(tracker, null, hashesOf(zeroPlane()), scalefxProducers())
         assertTrue(out.all { !it })
     }
 
@@ -170,7 +170,7 @@ class TemporalReuseTest {
     fun nonStaticLayerDoesNotReuse() {
         val tracker = TemporalReuseTracker()
         val static = booleanArrayOf(true, false, true, true, true)
-        val out = secondDecision(tracker, fieldWith(static), hashesOf(zeroPlane()), mmpxProducers())
+        val out = secondDecision(tracker, fieldWith(static), hashesOf(zeroPlane()), scalefxProducers())
         assertTrue(out[0])
         assertFalse(out[1])
         assertTrue(out[2])
@@ -181,10 +181,10 @@ class TemporalReuseTest {
     fun hashChangeBlocksOnlyThatLayer() {
         val tracker = TemporalReuseTracker()
         val h0 = hashesOf(zeroPlane())
-        tracker.update(allStaticField(), h0, mmpxProducers(), 7, 3, true)
+        tracker.update(allStaticField(), h0, scalefxProducers(), 7, 3, true)
         val h1 = h0.copyOf()
         h1[2] = hashLayerPlane(planeWithTexel(5, 5, 1, 0, 0, 0))
-        val out = tracker.update(allStaticField(), h1, mmpxProducers(), 7, 3, true)
+        val out = tracker.update(allStaticField(), h1, scalefxProducers(), 7, 3, true)
         assertTrue(out[0])
         assertFalse(out[2])
         assertTrue(out[4])
@@ -194,8 +194,8 @@ class TemporalReuseTest {
     fun producerChangeBlocksReuse() {
         val tracker = TemporalReuseTracker()
         val hashes = hashesOf(zeroPlane())
-        tracker.update(allStaticField(), hashes, mmpxProducers(), 7, 3, true)
-        val stamp = IntArray(MOTION_LAYERS) { PRODUCER_MMPX }
+        tracker.update(allStaticField(), hashes, scalefxProducers(), 7, 3, true)
+        val stamp = IntArray(MOTION_LAYERS) { PRODUCER_SCALEFX }
         stamp[1] = PRODUCER_STAMP
         val out = tracker.update(allStaticField(), hashes, stamp, 7, 3, true)
         assertTrue(out[0])
@@ -206,7 +206,7 @@ class TemporalReuseTest {
     fun affineVramBumpBlocksReuse() {
         val tracker = TemporalReuseTracker()
         val hashes = hashesOf(zeroPlane())
-        val affine = IntArray(MOTION_LAYERS) { PRODUCER_MMPX }
+        val affine = IntArray(MOTION_LAYERS) { PRODUCER_SCALEFX }
         affine[2] = PRODUCER_AFFINE
         tracker.update(allStaticField(), hashes, affine, 7, 3, true)
         val out = tracker.update(allStaticField(), hashes, affine, 8, 3, true)
@@ -218,7 +218,7 @@ class TemporalReuseTest {
     fun affineEpochBumpBlocksReuse() {
         val tracker = TemporalReuseTracker()
         val hashes = hashesOf(zeroPlane())
-        val affine = IntArray(MOTION_LAYERS) { PRODUCER_MMPX }
+        val affine = IntArray(MOTION_LAYERS) { PRODUCER_SCALEFX }
         affine[2] = PRODUCER_AFFINE
         tracker.update(allStaticField(), hashes, affine, 7, 3, true)
         val out = tracker.update(allStaticField(), hashes, affine, 7, 4, true)
@@ -230,7 +230,7 @@ class TemporalReuseTest {
     fun affineStableReuses() {
         val tracker = TemporalReuseTracker()
         val hashes = hashesOf(zeroPlane())
-        val affine = IntArray(MOTION_LAYERS) { PRODUCER_MMPX }
+        val affine = IntArray(MOTION_LAYERS) { PRODUCER_SCALEFX }
         affine[2] = PRODUCER_AFFINE
         val out = secondDecision(tracker, allStaticField(), hashes, affine)
         assertTrue(out.all { it })
@@ -240,7 +240,7 @@ class TemporalReuseTest {
     fun bitmapVramBumpBlocksReuse() {
         val tracker = TemporalReuseTracker()
         val hashes = hashesOf(zeroPlane())
-        val bitmap = IntArray(MOTION_LAYERS) { PRODUCER_MMPX }
+        val bitmap = IntArray(MOTION_LAYERS) { PRODUCER_SCALEFX }
         bitmap[2] = PRODUCER_BITMAP
         tracker.update(allStaticField(), hashes, bitmap, 7, 3, true)
         val out = tracker.update(allStaticField(), hashes, bitmap, 8, 3, true)
@@ -251,20 +251,20 @@ class TemporalReuseTest {
     fun bitmapStableReuses() {
         val tracker = TemporalReuseTracker()
         val hashes = hashesOf(zeroPlane())
-        val bitmap = IntArray(MOTION_LAYERS) { PRODUCER_MMPX }
+        val bitmap = IntArray(MOTION_LAYERS) { PRODUCER_SCALEFX }
         bitmap[2] = PRODUCER_BITMAP
         val out = secondDecision(tracker, allStaticField(), hashes, bitmap)
         assertTrue(out.all { it })
     }
 
     @Test
-    fun mmpxIgnoresVramBump() {
-        // The VRAM/epoch guard is affine/bitmap-only: an MMPX
+    fun scalefxIgnoresVramBump() {
+        // The VRAM/epoch guard is affine/bitmap-only: a ScaleFX
         // producer reads only the plane, and the hash covers it.
         val tracker = TemporalReuseTracker()
         val hashes = hashesOf(zeroPlane())
-        tracker.update(allStaticField(), hashes, mmpxProducers(), 7, 3, true)
-        val out = tracker.update(allStaticField(), hashes, mmpxProducers(), 99, 3, true)
+        tracker.update(allStaticField(), hashes, scalefxProducers(), 7, 3, true)
+        val out = tracker.update(allStaticField(), hashes, scalefxProducers(), 99, 3, true)
         assertTrue(out.all { it })
     }
 
@@ -272,7 +272,7 @@ class TemporalReuseTest {
     fun affineWithNullVersionsDoesNotReuse() {
         val tracker = TemporalReuseTracker()
         val hashes = hashesOf(zeroPlane())
-        val affine = IntArray(MOTION_LAYERS) { PRODUCER_MMPX }
+        val affine = IntArray(MOTION_LAYERS) { PRODUCER_SCALEFX }
         affine[2] = PRODUCER_AFFINE
         tracker.update(allStaticField(), hashes, affine, 7, 3, true)
         val out = tracker.update(allStaticField(), hashes, affine, null, null, true)
@@ -283,8 +283,8 @@ class TemporalReuseTest {
     fun toggleOffRendersEverything() {
         val tracker = TemporalReuseTracker()
         val hashes = hashesOf(zeroPlane())
-        tracker.update(allStaticField(), hashes, mmpxProducers(), 7, 3, true)
-        val out = tracker.update(allStaticField(), hashes, mmpxProducers(), 7, 3, false)
+        tracker.update(allStaticField(), hashes, scalefxProducers(), 7, 3, true)
+        val out = tracker.update(allStaticField(), hashes, scalefxProducers(), 7, 3, false)
         assertTrue(out.all { !it })
     }
 
@@ -292,13 +292,13 @@ class TemporalReuseTest {
     fun toggleFlipRendersBaselineThenResumes() {
         val tracker = TemporalReuseTracker()
         val hashes = hashesOf(zeroPlane())
-        tracker.update(allStaticField(), hashes, mmpxProducers(), 7, 3, true)
-        tracker.update(allStaticField(), hashes, mmpxProducers(), 7, 3, false)
+        tracker.update(allStaticField(), hashes, scalefxProducers(), 7, 3, true)
+        tracker.update(allStaticField(), hashes, scalefxProducers(), 7, 3, false)
         // Flip back on: the flip frame is a baseline (all render),
         // the next identical frame reuses.
-        val flip = tracker.update(allStaticField(), hashes, mmpxProducers(), 7, 3, true)
+        val flip = tracker.update(allStaticField(), hashes, scalefxProducers(), 7, 3, true)
         assertTrue(flip.all { !it })
-        val next = tracker.update(allStaticField(), hashes, mmpxProducers(), 7, 3, true)
+        val next = tracker.update(allStaticField(), hashes, scalefxProducers(), 7, 3, true)
         assertTrue(next.all { it })
     }
 
@@ -306,35 +306,35 @@ class TemporalReuseTest {
     fun resetRendersBaselineThenResumes() {
         val tracker = TemporalReuseTracker()
         val hashes = hashesOf(zeroPlane())
-        tracker.update(allStaticField(), hashes, mmpxProducers(), 7, 3, true)
-        tracker.update(allStaticField(), hashes, mmpxProducers(), 7, 3, true)
+        tracker.update(allStaticField(), hashes, scalefxProducers(), 7, 3, true)
+        tracker.update(allStaticField(), hashes, scalefxProducers(), 7, 3, true)
         tracker.reset()
-        val afterReset = tracker.update(allStaticField(), hashes, mmpxProducers(), 7, 3, true)
+        val afterReset = tracker.update(allStaticField(), hashes, scalefxProducers(), 7, 3, true)
         assertTrue(afterReset.all { !it })
-        val next = tracker.update(allStaticField(), hashes, mmpxProducers(), 7, 3, true)
+        val next = tracker.update(allStaticField(), hashes, scalefxProducers(), 7, 3, true)
         assertTrue(next.all { it })
     }
 
     @Test
     fun actualProducerCorrection() {
         // R2 pin (plan §7): a predicted stamp that fell back to
-        // MMPX must be recorded as MMPX. Frame 1 predicts STAMP
-        // for layer 1 and renders MMPX; frame 2 predicting STAMP
-        // must NOT reuse (the stored texture is MMPX), while frame
-        // 2 predicting MMPX must reuse.
+        // ScaleFX must be recorded as ScaleFX. Frame 1 predicts STAMP
+        // for layer 1 and renders ScaleFX; frame 2 predicting STAMP
+        // must NOT reuse (the stored texture is ScaleFX), while frame
+        // 2 predicting ScaleFX must reuse.
         val tracker = TemporalReuseTracker()
         val hashes = hashesOf(zeroPlane())
-        val stamp = IntArray(MOTION_LAYERS) { PRODUCER_MMPX }
+        val stamp = IntArray(MOTION_LAYERS) { PRODUCER_SCALEFX }
         stamp[1] = PRODUCER_STAMP
         tracker.update(allStaticField(), hashes, stamp, 7, 3, true)
-        tracker.noteActualProducer(1, PRODUCER_MMPX)
+        tracker.noteActualProducer(1, PRODUCER_SCALEFX)
         val againStamp = tracker.update(allStaticField(), hashes, stamp, 7, 3, true)
         assertFalse(againStamp[1])
         assertTrue(againStamp[0])
-        // The renderer rendered MMPX again on that dynamic frame,
-        // so a later MMPX prediction matches the stored texture.
-        tracker.noteActualProducer(1, PRODUCER_MMPX)
-        val asMmpx = tracker.update(allStaticField(), hashes, mmpxProducers(), 7, 3, true)
+        // The renderer rendered ScaleFX again on that dynamic frame,
+        // so a later ScaleFX prediction matches the stored texture.
+        tracker.noteActualProducer(1, PRODUCER_SCALEFX)
+        val asMmpx = tracker.update(allStaticField(), hashes, scalefxProducers(), 7, 3, true)
         assertTrue(asMmpx[1])
     }
 
@@ -342,25 +342,25 @@ class TemporalReuseTest {
     fun disabledLayerClearsState() {
         val tracker = TemporalReuseTracker()
         val hashes = hashesOf(zeroPlane())
-        tracker.update(allStaticField(), hashes, mmpxProducers(), 7, 3, true)
-        tracker.update(allStaticField(), hashes, mmpxProducers(), 7, 3, false)
+        tracker.update(allStaticField(), hashes, scalefxProducers(), 7, 3, true)
+        tracker.update(allStaticField(), hashes, scalefxProducers(), 7, 3, false)
         // Re-enable: baseline frame, then resume.
-        val reEnable = tracker.update(allStaticField(), hashes, mmpxProducers(), 7, 3, true)
+        val reEnable = tracker.update(allStaticField(), hashes, scalefxProducers(), 7, 3, true)
         assertTrue(reEnable.all { !it })
-        val next = tracker.update(allStaticField(), hashes, mmpxProducers(), 7, 3, true)
+        val next = tracker.update(allStaticField(), hashes, scalefxProducers(), 7, 3, true)
         assertTrue(next.all { it })
     }
 
     @Test
     fun ditherProducerChangeBlocksReuse() {
         // Phase 3, 5.2: inversion state is part of the producer
-        // identity — a toggle flip (MMPX -> MMPX_DITHER) with an
+        // identity — a toggle flip (ScaleFX -> ScaleFX_DITHER) with an
         // unchanged plane must NOT reuse that frame.
         val tracker = TemporalReuseTracker()
         val hashes = hashesOf(zeroPlane())
-        tracker.update(allStaticField(), hashes, mmpxProducers(), 7, 3, true)
-        val dither = IntArray(MOTION_LAYERS) { PRODUCER_MMPX }
-        dither[1] = PRODUCER_MMPX_DITHER
+        tracker.update(allStaticField(), hashes, scalefxProducers(), 7, 3, true)
+        val dither = IntArray(MOTION_LAYERS) { PRODUCER_SCALEFX }
+        dither[1] = PRODUCER_SCALEFX_DITHER
         val out = tracker.update(allStaticField(), hashes, dither, 7, 3, true)
         assertTrue(out[0])
         assertFalse(out[1])
@@ -372,41 +372,41 @@ class TemporalReuseTest {
         // resumes the next frame.
         val tracker = TemporalReuseTracker()
         val hashes = hashesOf(zeroPlane())
-        val dither = IntArray(MOTION_LAYERS) { PRODUCER_MMPX_DITHER }
+        val dither = IntArray(MOTION_LAYERS) { PRODUCER_SCALEFX_DITHER }
         val out = secondDecision(tracker, allStaticField(), hashes, dither)
         assertTrue(out.all { it })
     }
 
     @Test
     fun ditherActualProducerCorrection() {
-        // A predicted MMPX_DITHER that fell back to MMPX (e.g. the
-        // dither target allocation failed) must be recorded as MMPX:
+        // A predicted ScaleFX_DITHER that fell back to ScaleFX (e.g. the
+        // dither target allocation failed) must be recorded as ScaleFX:
         // the next frame predicting DITHER must NOT reuse, while
-        // predicting MMPX must reuse — the 5.5 R2 pin, for 5.2.
+        // predicting ScaleFX must reuse — the 5.5 R2 pin, for 5.2.
         val tracker = TemporalReuseTracker()
         val hashes = hashesOf(zeroPlane())
-        val dither = IntArray(MOTION_LAYERS) { PRODUCER_MMPX }
-        dither[1] = PRODUCER_MMPX_DITHER
+        val dither = IntArray(MOTION_LAYERS) { PRODUCER_SCALEFX }
+        dither[1] = PRODUCER_SCALEFX_DITHER
         tracker.update(allStaticField(), hashes, dither, 7, 3, true)
-        tracker.noteActualProducer(1, PRODUCER_MMPX)
+        tracker.noteActualProducer(1, PRODUCER_SCALEFX)
         val againDither = tracker.update(allStaticField(), hashes, dither, 7, 3, true)
         assertFalse(againDither[1])
         assertTrue(againDither[0])
-        tracker.noteActualProducer(1, PRODUCER_MMPX)
-        val asMmpx = tracker.update(allStaticField(), hashes, mmpxProducers(), 7, 3, true)
+        tracker.noteActualProducer(1, PRODUCER_SCALEFX)
+        val asMmpx = tracker.update(allStaticField(), hashes, scalefxProducers(), 7, 3, true)
         assertTrue(asMmpx[1])
     }
 
     @Test
     fun debandProducerChangeBlocksReuse() {
         // Phase 3, debanding: debanding state is part of the
-        // producer identity — a toggle flip (MMPX -> MMPX_DEBAND)
+        // producer identity — a toggle flip (ScaleFX -> ScaleFX_DEBAND)
         // with an unchanged plane must NOT reuse that frame.
         val tracker = TemporalReuseTracker()
         val hashes = hashesOf(zeroPlane())
-        tracker.update(allStaticField(), hashes, mmpxProducers(), 7, 3, true)
-        val deband = IntArray(MOTION_LAYERS) { PRODUCER_MMPX }
-        deband[1] = PRODUCER_MMPX_DEBAND
+        tracker.update(allStaticField(), hashes, scalefxProducers(), 7, 3, true)
+        val deband = IntArray(MOTION_LAYERS) { PRODUCER_SCALEFX }
+        deband[1] = PRODUCER_SCALEFX_DEBAND
         val out = tracker.update(allStaticField(), hashes, deband, 7, 3, true)
         assertTrue(out[0])
         assertFalse(out[1])
@@ -418,7 +418,7 @@ class TemporalReuseTest {
         // resumes the next frame.
         val tracker = TemporalReuseTracker()
         val hashes = hashesOf(zeroPlane())
-        val deband = IntArray(MOTION_LAYERS) { PRODUCER_MMPX_DEBAND }
+        val deband = IntArray(MOTION_LAYERS) { PRODUCER_SCALEFX_DEBAND }
         val out = secondDecision(tracker, allStaticField(), hashes, deband)
         assertTrue(out.all { it })
     }
@@ -426,15 +426,15 @@ class TemporalReuseTest {
     @Test
     fun ditherDebandProducerChangeBlocksReuse() {
         // The combined producer (deband first, then dither-invert)
-        // is its own identity: MMPX_DITHER -> MMPX_DITHER_DEBAND
+        // is its own identity: ScaleFX_DITHER -> ScaleFX_DITHER_DEBAND
         // with an unchanged plane must NOT reuse that frame, and
         // reuse resumes once it is the stored producer.
         val tracker = TemporalReuseTracker()
         val hashes = hashesOf(zeroPlane())
-        val dither = IntArray(MOTION_LAYERS) { PRODUCER_MMPX_DITHER }
+        val dither = IntArray(MOTION_LAYERS) { PRODUCER_SCALEFX_DITHER }
         tracker.update(allStaticField(), hashes, dither, 7, 3, true)
-        val both = IntArray(MOTION_LAYERS) { PRODUCER_MMPX_DITHER }
-        both[1] = PRODUCER_MMPX_DITHER_DEBAND
+        val both = IntArray(MOTION_LAYERS) { PRODUCER_SCALEFX_DITHER }
+        both[1] = PRODUCER_SCALEFX_DITHER_DEBAND
         val out = tracker.update(allStaticField(), hashes, both, 7, 3, true)
         assertTrue(out[0])
         assertFalse(out[1])

@@ -40,27 +40,27 @@ private const val FNV_OFFSET = -3750763034362895579L // 0xCBF29CE484222325
 private const val FNV_PRIME = 0x100_0000_01B3L
 
 /** The 2x producer that rendered a layer (see the 5.5 contract). */
-const val PRODUCER_MMPX = 0
+const val PRODUCER_SCALEFX = 0
 const val PRODUCER_STAMP = 1
 const val PRODUCER_AFFINE = 2
 const val PRODUCER_BITMAP = 3
-/** Phase 3, 5.2: the layer was dither-inverted before its MMPX pass.
+/** Phase 3, 5.2: the layer was dither-inverted before its ScaleFX pass.
  *  Inversion state is part of the producer identity — a toggle flip
  *  or eligibility flip changes the producer, so 5.5 can never serve
  *  a texture rendered under the other inversion state. */
-const val PRODUCER_MMPX_DITHER = 4
+const val PRODUCER_SCALEFX_DITHER = 4
 
 /** Phase 3, debanding: the layer was debanded (CPU ramp) before its
- *  MMPX pass. Debanding state is part of the producer identity, the
+ *  ScaleFX pass. Debanding state is part of the producer identity, the
  *  same argument as dither: a toggle flip or a region appearing /
  *  disappearing changes the producer, so 5.5 can never serve a
  *  texture rendered under the other debanding state. */
-const val PRODUCER_MMPX_DEBAND = 5
+const val PRODUCER_SCALEFX_DEBAND = 5
 
 /** Phase 3, debanding + dither: the layer was debanded first and
- *  then dither-inverted before its MMPX pass. The two passes are
+ *  then dither-inverted before its ScaleFX pass. The two passes are
  *  disjoint by construction (E5a) and compose sequentially. */
-const val PRODUCER_MMPX_DITHER_DEBAND = 6
+const val PRODUCER_SCALEFX_DITHER_DEBAND = 6
 
 /**
  * FNV-1a-64 over a layer plane's bytes, in memory order. Read as
@@ -105,8 +105,8 @@ fun hashLayerPlane(buf: ByteBuffer): Long {
  * (non-reused) layer's pass it calls [noteActualProducer] with the
  * producer that actually rendered, so the next frame compares
  * against the stored texture's real producer — a predicted stamp
- * that fell back to MMPX (fill-cap exhaustion) must be recorded as
- * MMPX, or the next frame would reuse a stamp-labelled MMPX
+ * that fell back to ScaleFX (fill-cap exhaustion) must be recorded as
+ * ScaleFX, or the next frame would reuse a stamp-labelled ScaleFX
  * texture. Reused layers need no correction: their texture (and
  * its producer) is unchanged.
  */

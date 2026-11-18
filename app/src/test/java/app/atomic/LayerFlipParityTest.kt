@@ -8,24 +8,27 @@ import org.junit.Test
 //
 // The §5.3 invariant: the layer chain writes each 2x target with
 // exactly ONE FBO pass — a stamp when the layer is eligible, the
-// full-screen MMPX pass otherwise — then one composite pass. That
-// is 5 + 1 = 6 FBO passes, an EVEN count, so the game target is
-// un-flipped and the final RCAS pass needs no flip. Atlas fills are
-// separate FBO passes into the atlas texture; they are never chain
-// passes and must never change the chain's parity, however many
-// fills a frame does. This test pins the atlas side of that
-// invariant: for fill counts 0, 1, 37 and 256, the fills stay
-// inside the atlas (fillsUsed) and the chain's pass count is the
-// structural constant 6. If GlRenderer.runLayerChain ever wrote a
-// 2x target twice, or counted a fill as a chain pass, this test's
-// comment — and the device screenshot diff — would be the thing
-// that caught it.
+// full-screen ScaleFX pass otherwise (alpha.23; MMPX before it) —
+// then one composite pass. That is 5 + 1 = 6 FBO passes, an EVEN
+// count, so the game target is un-flipped and the final RCAS pass
+// needs no flip. Atlas fills are separate FBO passes into the atlas
+// texture; they are never chain passes and must never change the
+// chain's parity, however many fills a frame does. This test pins
+// the atlas side of that invariant: for fill counts 0, 1, 37 and
+// 256, the fills stay inside the atlas (fillsUsed) and the chain's
+// pass count is the structural constant 6. If GlRenderer.runLayerChain
+// ever wrote a 2x target twice, or counted a fill as a chain pass,
+// this test's comment — and the device screenshot diff — would be
+// the thing that caught it. Note the ScaleFX pass is six FBO passes
+// internally (see LayerScalefxTest) but only the last — the
+// downsample — writes the 2x target, so the per-target count is
+// still one.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 class LayerFlipParityTest {
 
     /** The layer chain's FBO-pass count: 5 layer targets (one pass
-     *  each, stamp or MMPX) + 1 composite. A structural constant
+     *  each, stamp or ScaleFX) + 1 composite. A structural constant
      *  in GlRenderer.runLayerChain — the atlas fill count never
      *  enters it. */
     private fun layerChainFboPassCount(): Int = 5 + 1
@@ -49,7 +52,7 @@ class LayerFlipParityTest {
     @Test
     fun capExhaustionStillLeavesOnePassPerTarget() {
         // When the fill cap is exhausted mid-layer, the layer falls
-        // back to its full-screen MMPX pass: still exactly one FBO
+        // back to its full-screen ScaleFX pass: still exactly one FBO
         // pass writing that target, so the chain parity is unchanged.
         val atlas = TileAtlas()
         atlas.beginFrame(1)
@@ -64,9 +67,9 @@ class LayerFlipParityTest {
     }
 
     @Test
-    fun stampAndMMPXAreOnePassEach() {
+    fun stampAndScalefxAreOnePassEach() {
         // Each of the 5 layer targets is written once per frame:
-        // 4 BG layers (stamp or MMPX) + OBJ (always MMPX). The
+        // 4 BG layers (stamp or ScaleFX) + OBJ (always ScaleFX). The
         // composite then reads all five. 5 + 1 = 6 passes, even.
         val layerTargets = 5
         val compositePasses = 1

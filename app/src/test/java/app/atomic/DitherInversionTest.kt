@@ -331,7 +331,7 @@ class DitherInversionTest {
     fun palettePlaneMarksUncoveredSentinel() {
         // A sprite-shaped hole in the flags (flag 0) reads sentinel,
         // so no inversion happens under a sprite — the holed plane
-        // is what MMPX sees too.
+        // is what ScaleFX sees too.
         val flags = flagsAllCovered()
         for (y in 40 until 80) for (x in 60 until 120) flags[y * 240 + x] = 0
         val plane = DitherInversion.palettePlane(
@@ -553,11 +553,11 @@ class DitherInversionTest {
 
     @Test
     fun producerConstantIsDistinct() {
-        assertEquals(4, PRODUCER_MMPX_DITHER)
-        assertTrue(PRODUCER_MMPX_DITHER != PRODUCER_MMPX)
-        assertTrue(PRODUCER_MMPX_DITHER != PRODUCER_STAMP)
-        assertTrue(PRODUCER_MMPX_DITHER != PRODUCER_AFFINE)
-        assertTrue(PRODUCER_MMPX_DITHER != PRODUCER_BITMAP)
+        assertEquals(4, PRODUCER_SCALEFX_DITHER)
+        assertTrue(PRODUCER_SCALEFX_DITHER != PRODUCER_SCALEFX)
+        assertTrue(PRODUCER_SCALEFX_DITHER != PRODUCER_STAMP)
+        assertTrue(PRODUCER_SCALEFX_DITHER != PRODUCER_AFFINE)
+        assertTrue(PRODUCER_SCALEFX_DITHER != PRODUCER_BITMAP)
     }
 
     /** Builds 160 scanlines of metadata (the DedupEligibilityTest pattern). */
