@@ -87,14 +87,21 @@ garish, no invented detail that was not in the art.
 - **Pass:** avg ≥ 59.5 fps, p95 frame time ≤ 18.0 ms, dropped frames
   ≤ 1% of the capture (≤ 6 of 600). The Developer screen shows
   PASS/FAIL against exactly these numbers.
-- **What is measured:** frame *delivery* from the emu loop — the core
-  plus the chain keeping up with the GBA's 59.73 fps tick. The
-  presented average is shown for diagnosis only (Compose can coalesce
-  frames); the gate uses delivered frames. The GL chain draws on
-  demand from the delivered frame, so a capture taken while the GL
-  chain is active is the number that counts for Phase 1 — run the
-  gate with the chain you are judging, and record it (the export
-  carries the draw path).
+- **What is measured:** two clocks on the same capture — frame
+  *delivery* from the emu loop (the core plus the chain keeping up
+  with the GBA's 59.73 fps tick) and frame *presentation* on the main
+  thread (the frames actually reaching the player, including the
+  Handler post, recomposition, bitmap copy, and render-gate wait;
+  the GL draw itself and vsync are in neither clock). **Pass needs
+  both clocks** at the numbers above, and a capture on the fallback
+  picture (GL failed) cannot pass. The export carries both interval
+  lists (`delivered_intervals_ms`, `presented_intervals_ms`), so
+  either clock can be recomputed, and the game / chain / draw path
+  in the export are the ones live when the capture finished. The GL
+  chain draws on demand from the delivered frame, so a capture taken
+  while the GL chain is active is the number that counts for Phase 1
+  — run the gate with the chain you are judging, and record it (the
+  export carries the draw path).
 - **Warm-up and heat:** play the checkpoint scene for ~30 seconds
   before starting a capture, and start from a cool phone. If the phone
   is hot from earlier play, let it cool and re-run — thermal throttle

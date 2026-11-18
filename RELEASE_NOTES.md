@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.24
+# Atomic 0.1.0-alpha.25
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -56,7 +56,12 @@ always naming the Phase 1 chain. Alpha.24 is a stability release
 for the audio and session lifecycle: a game stopped and restarted
 quickly can no longer run two emulation loops at once or leak an
 audio track, and an audio failure now ends cleanly instead of
-crashing the app. The picture is unchanged.
+crashing the app. The picture is unchanged. Alpha.25 makes the
+benchmark gate measure what is actually presented, not just what
+the emulator delivers: the gate now needs both the emu-loop clock
+and the main-thread presentation clock to hold 60 fps, and the
+export carries both interval lists so either clock can be checked.
+The picture is unchanged.
 
 ## New features
 
@@ -163,6 +168,15 @@ crashing the app. The picture is unchanged.
 
 ## Improvements
 
+- The benchmark gate now measures what is actually presented, not
+  just what the emulator delivers: a capture used to pass on the
+  emu loop's frame pacing alone, even if the frames never reached
+  the screen on pace. The gate now needs both clocks — delivery
+  from the emu loop and presentation on the main thread — to hold
+  60 fps, and the export carries both interval lists so either one
+  can be checked. A capture on the fallback picture can no longer
+  pass, and the game and chain in the export are the ones live
+  when the capture finished.
 - Outlines, text, and borders in the per-layer path are smooth
   again: the layer chain's 2x upscale is now ScaleFX (3x, then a
   downsample to 2x) instead of MMPX, so diagonal edges are drawn

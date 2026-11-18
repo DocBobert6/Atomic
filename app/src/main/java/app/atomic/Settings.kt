@@ -478,8 +478,10 @@ fun DevScreen(onBack: () -> Unit, onOpenTrace: () -> Unit, modifier: Modifier = 
 
         Text("Benchmark", color = AtomicColors.onBackground, fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Text(
-            "Frame delivery from the emu loop, on this device. Start a capture, " +
-                "then play the checkpoint scene — it stops by itself after " +
+            "Two clocks: delivery from the emu loop and presentation " +
+                "on the main thread. The gate needs both to hold " +
+                "60 fps. Start a capture, then play the checkpoint " +
+                "scene — it stops by itself after " +
                 "${Benchmark.CAPTURE_FRAMES} frames (about 10 seconds).",
             color = AtomicColors.muted,
             fontSize = 14.sp,
@@ -496,7 +498,7 @@ fun DevScreen(onBack: () -> Unit, onOpenTrace: () -> Unit, modifier: Modifier = 
         ) {
             Button(
                 onClick = {
-                    if (Benchmark.startCapture()) notice = null
+                    if (Benchmark.startCapture(chain = chain)) notice = null
                 },
                 enabled = !capturing,
                 colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.indigo),
@@ -504,7 +506,14 @@ fun DevScreen(onBack: () -> Unit, onOpenTrace: () -> Unit, modifier: Modifier = 
                 Text("Start capture", color = Color.White)
             }
             Button(
-                onClick = { Benchmark.stopCapture() },
+                onClick = {
+                    notice = when (Benchmark.stopCapture()) {
+                        CaptureStopOutcome.FINISHED -> null
+                        CaptureStopOutcome.DISCARDED ->
+                            "Capture discarded — under 60 frames"
+                        CaptureStopOutcome.NOT_RUNNING -> null
+                    }
+                },
                 enabled = capturing,
                 colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.surfaceHigh),
             ) {
@@ -527,8 +536,8 @@ fun DevScreen(onBack: () -> Unit, onOpenTrace: () -> Unit, modifier: Modifier = 
             BenchmarkResultLines(capture)
             Spacer(Modifier.height(8.dp))
             Text(
-                if (Benchmark.passesGate(capture)) "Gate: PASS — holds 60 fps on this device"
-                else "Gate: FAIL — see the numbers above",
+                Benchmark.gateFailReason(capture)?.let { "Gate: FAIL — $it" }
+                    ?: "Gate: PASS — holds 60 fps on this device",
                 color = AtomicColors.onBackground,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
@@ -601,7 +610,7 @@ private fun BenchmarkLiveLines(live: FrameSummary?) {
 /** One line per number of the last finished capture. */
 @Composable
 private fun BenchmarkResultLines(capture: CaptureResult) {
-    val lines = listOf(
+    val lines = mutableListOf(
         "Frames: ${capture.frames}${if (capture.completed) "" else " (stopped early — partial)"}",
         "Duration: ${"%.1f".format(capture.durationMs)} ms",
         "Avg: ${formatBenchFps(capture.avgFps)} fps",
@@ -611,7 +620,12 @@ private fun BenchmarkResultLines(capture: CaptureResult) {
         "Worst: ${formatBenchMs(capture.worstMs)}",
         "Dropped: ${capture.dropped} (${"%.1f".format(capture.dropPercent ?: 0.0)}%)",
         "Presented avg: ${formatBenchFps(capture.presentedAvgFps)} fps",
+        "Presented p95: ${formatBenchMs(capture.presentedP95Ms)}",
+        "Presented dropped: ${capture.presentedDropped} (${"%.1f".format(capture.presentedDropPercent ?: 0.0)}%)",
+        "Presented frames: ${capture.presentedFrames}",
+        "Draw path: ${capture.drawPath}",
     )
+    if (capture.glFailed) lines += "GL failed — fallback picture (gate cannot pass)"
     Column {
         for (line in lines) {
             Text(line, color = AtomicColors.onBackground, fontSize = 14.sp, style = AtomicMono)

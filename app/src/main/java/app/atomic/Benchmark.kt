@@ -8,27 +8,35 @@ import java.util.Locale
 
 // Atomic — on-device benchmark harness.
 //
-// Measures frame delivery at the one point every renderer shares:
-// the session hands a finished frame to the player (see
-// PlayerSession.emulationLoop), and the player posts it to the main
-// thread (see GameScreen). Two clocks are kept:
+// Measures frame pacing at the two points every renderer shares:
+// the session delivers a finished frame (see
+// PlayerSession.emulationLoop), and the player receives it on the
+// main thread (see GameScreen). Two clocks are kept, and the gate
+// (alpha.25) requires BOTH to pass the same thresholds — the
+// delivered clock alone cannot prove a smooth screen:
 //
-//   * delivered — the emu loop's frame pacing. This is the gate
-//     clock: it answers "can the core + chain keep up with the
-//     GBA's 59.73 fps tick". It is renderer-independent, so the
-//     number stays valid when the stub renderer is replaced by the
-//     real GLES renderer.
-//   * presented — the main thread receiving the frame. Shown for
-//     diagnosis only: Compose may coalesce frames, so presented fps
-//     can read lower than delivered even when the emu is on pace.
+//   * delivered — the emu loop's frame pacing. It answers "can the
+//     core + chain keep up with the GBA's 59.73 fps tick". It is
+//     renderer-independent, so the number stays valid when the stub
+//     renderer is replaced by the real GLES renderer.
+//   * presented — the main thread receiving the frame. It answers
+//     "did the frames actually reach the player on pace" — it
+//     includes the Handler post, recomposition, bitmap copy, and
+//     FrameRenderGate wait that the delivered clock never sees. It
+//     does NOT include the GL draw itself or vsync: it fires when
+//     the posted Runnable executes, so a main-thread stall followed
+//     by a catch-up burst records near-zero intervals and biases
+//     presented fps upward. The presented leg is therefore the
+//     lenient one; the delivered leg stays the strict one, and PASS
+//     needs both.
 //
 // The real GLES renderer has landed (DisplayRenderer hosts the GL
 // chain; drawPath() reports e.g. "gl:dedither>scalefx3x+raa>jinc2>rcas",
 // or "plain-bitmap" on the fallback path). The delivered hook does
 // not move — the session's onFrame is the one point both paths
-// share. A future refinement is to also feed [recordPresented] from
-// the GL draw callback (onDrawFrame) for a true present-time clock;
-// the gate does not depend on it.
+// share. A true present-time clock would feed [recordPresented]
+// from the GL draw callback (onDrawFrame); that is a later
+// refinement, not this build.
 //
 // Hot path: [recordDelivered] / [recordPresented] write one Long
 // into a ring buffer under a lock. No allocation, no logging, no
@@ -54,10 +62,39 @@ data class CaptureResult(
     val onePercentLowFps: Double?,
     val dropped: Int,
     val presentedAvgFps: Double?,
+    /** Presented p95 / p99 / worst / 1% low (ms / fps). */
+    val presentedP95Ms: Double?,
+    val presentedP99Ms: Double?,
+    val presentedWorstMs: Double?,
+    val presentedOnePercentLowFps: Double?,
+    val presentedDropped: Int,
+    /** How many presented intervals were recorded (should be ≈ frames). */
+    val presentedFrames: Int,
     /** Delivered intervals in arrival order, milliseconds. */
     val deliveredIntervalsMs: List<Double>,
+    /** Presented intervals in arrival order, milliseconds. */
+    val presentedIntervalsMs: List<Double>,
+    /** Labels snapshotted when the capture finished (see finishCaptureLocked). */
+    val game: String?,
+    val chain: String?,
+    val drawPath: String,
+    val outputTargetHeightPx: Int,
+    /** True when the GL chain failed during (or before) this capture. */
+    val glFailed: Boolean,
 ) {
     val dropPercent: Double? get() = if (frames > 0) dropped * 100.0 / frames else null
+    val presentedDropPercent: Double? get() =
+        if (presentedFrames > 0) presentedDropped * 100.0 / presentedFrames else null
+}
+
+/** What stopping a capture early did. */
+enum class CaptureStopOutcome {
+    /** The partial capture held ≥ 60 frames and was kept. */
+    FINISHED,
+    /** The partial capture held < 60 frames and was discarded. */
+    DISCARDED,
+    /** No capture was running. */
+    NOT_RUNNING,
 }
 
 object Benchmark {
@@ -70,10 +107,19 @@ object Benchmark {
     /** A manual stop keeps the result only with at least ~1 s of frames. */
     const val MIN_CAPTURE_FRAMES = 60
 
-    /** The Phase 1 gate: avg fps, p95 frame time, max dropped share. */
+    /** The Phase 1 gate: avg fps, p95 frame time, max dropped share.
+     *  Both clocks must meet it (see passesGate). */
     const val GATE_MIN_AVG_FPS = 59.5
     const val GATE_MAX_P95_MS = 18.0
     const val GATE_MAX_DROP_PERCENT = 1.0
+
+    /** A capture is primed from the live clock only when the last
+     *  frame is this fresh — about two GBA frame intervals. The old
+     *  1 s window could inject a stale ~1,016 ms first interval
+     *  when arming right after a pause, stop, or game switch; the
+     *  residual bound now is ~50 ms (33 ms age plus up to one frame
+     *  interval before the next frame lands). */
+    const val PRIME_WINDOW_NANOS = 2 * GBA_FRAME_INTERVAL_NANOS
 
     /** Which draw path produced the frames (DisplayRenderer.drawPath). */
     @Volatile
@@ -107,7 +153,19 @@ object Benchmark {
     private var captureDelivered: FrameStats? = null
     private var capturePresented: FrameStats? = null
     private var captureTarget = CAPTURE_FRAMES
-    private var captureGame: String? = null
+    private var captureChain: String? = null
+
+    /** True once the GL chain has failed (see noteGlFailed). Reset
+     *  when a capture starts, so a capture's gl_failed reflects
+     *  failures during that capture; the draw-path check at finish
+     *  also catches a failure from before the capture started. */
+    @Volatile
+    private var glFailedFlag: Boolean = false
+
+    /** Called by the renderer when the GL chain fails for good. */
+    fun noteGlFailed() {
+        glFailedFlag = true
+    }
 
     @Volatile
     private var lastResultField: CaptureResult? = null
@@ -157,14 +215,19 @@ object Benchmark {
      * The capture's first frame normally has no interval (there is
      * no previous timestamp yet), so the capture is primed from the
      * live rolling stats when they recorded a frame within the last
-     * second — arming mid-game then takes exactly [frames] frames.
-     * Arming before a game starts primes nothing, and the capture
-     * finishes one frame late instead, with the same [frames]
-     * intervals. Either way it always terminates.
+     * ~33 ms — about two frame intervals. Arming before a game
+     * starts primes nothing, and the capture finishes one frame
+     * late instead, with the same [frames] intervals. Either way
+     * it always terminates.
+     *
+     * The [chain] string is snapshotted at start and written into
+     * the result at finish, so a preset change between capture and
+     * export cannot mislabel the capture.
      */
     fun startCapture(
         frames: Int = CAPTURE_FRAMES,
         nowNanos: Long = System.nanoTime(),
+        chain: String? = null,
     ): Boolean {
         synchronized(lock) {
             if (captureDelivered != null) return false
@@ -175,7 +238,8 @@ object Benchmark {
             capturePresented = FrameStats(capacity = captureTarget).also {
                 primeFrom(presented, it, nowNanos)
             }
-            captureGame = currentGame
+            captureChain = chain
+            glFailedFlag = false
             return true
         }
     }
@@ -185,25 +249,29 @@ object Benchmark {
         val last = live.lastTimestamp
         if (last > 0) {
             val age = nowNanos - last
-            if (age in 0..1_000_000_000L) capture.primeTimestamp(last)
+            if (age in 0..PRIME_WINDOW_NANOS) capture.primeTimestamp(last)
         }
     }
 
     /**
      * Stops early and keeps the partial result if it holds at least
      * [MIN_CAPTURE_FRAMES] frames (marked incomplete); anything
-     * shorter is discarded as noise. False if nothing was running.
+     * shorter is discarded as noise — and the previously displayed
+     * result is cleared with it, so the Developer screen does not
+     * keep showing an older capture as if this stop had produced
+     * it. The caller shows the discard notice.
      */
-    fun stopCapture(): Boolean {
+    fun stopCapture(): CaptureStopOutcome {
         synchronized(lock) {
-            val capture = captureDelivered ?: return false
+            val capture = captureDelivered ?: return CaptureStopOutcome.NOT_RUNNING
             if (capture.size >= MIN_CAPTURE_FRAMES) {
                 finishCaptureLocked()
-            } else {
-                captureDelivered = null
-                capturePresented = null
+                return CaptureStopOutcome.FINISHED
             }
-            return true
+            captureDelivered = null
+            capturePresented = null
+            lastResultField = null
+            return CaptureStopOutcome.DISCARDED
         }
     }
 
@@ -219,9 +287,20 @@ object Benchmark {
         lastResultField = null
     }
 
-    /** The Phase 1 gate, on a finished capture. See AB-PROTOCOL.md. */
+    /** The Phase 1 gate, on a finished capture. See AB-PROTOCOL.md.
+     *  A single verdict: PASS needs BOTH clocks to meet the
+     *  thresholds, and the capture must not be on the fallback
+     *  picture. The two legs are reported separately in the export
+     *  (gate_delivered_pass / gate_presented_pass) so a failure says
+     *  which clock missed — but the verdict itself is one value. */
     fun passesGate(result: CaptureResult): Boolean {
         if (!result.completed) return false
+        if (result.glFailed) return false
+        return deliveredPassesGate(result) && presentedPassesGate(result)
+    }
+
+    /** Delivered leg: avg / p95 / drops on the emu-loop clock. */
+    fun deliveredPassesGate(result: CaptureResult): Boolean {
         val avg = result.avgFps ?: return false
         val p95 = result.p95Ms ?: return false
         val dropPercent = result.dropPercent ?: return false
@@ -230,16 +309,53 @@ object Benchmark {
             dropPercent <= GATE_MAX_DROP_PERCENT
     }
 
+    /** Presented leg: the same thresholds on the main-thread clock.
+     *  The presented clock trails the delivered clock by the
+     *  Handler-post latency — the last frame or two have not reached
+     *  the main thread when the capture closes — so the count check
+     *  is proportional, not absolute: at least 90% of the delivered
+     *  frames must have been presented. A healthy run trails by
+     *  1–2 frames; a main thread with a real backlog trails by far
+     *  more, and its summary would be untrustworthy. */
+    fun presentedPassesGate(result: CaptureResult): Boolean {
+        if (result.presentedFrames * 10 < result.frames * 9) return false
+        val avg = result.presentedAvgFps ?: return false
+        val p95 = result.presentedP95Ms ?: return false
+        val dropPercent = result.presentedDropPercent ?: return false
+        return avg >= GATE_MIN_AVG_FPS &&
+            p95 <= GATE_MAX_P95_MS &&
+            dropPercent <= GATE_MAX_DROP_PERCENT
+    }
+
+    /** Why the gate failed, or null when it passed. One line, for
+     *  the Developer screen — the verdict stays a single value. */
+    fun gateFailReason(result: CaptureResult): String? {
+        if (!result.completed) return "Capture incomplete"
+        if (result.glFailed) return "GL failed — fallback picture"
+        if (!deliveredPassesGate(result)) return "Emu cadence below the gate"
+        if (!presentedPassesGate(result)) return "Presented frames below the gate"
+        return null
+    }
+
     private fun finishCaptureLocked() {
         val capture = captureDelivered ?: return
         val capturePresentedStats = capturePresented
         val intervals = capture.intervalsInOrder()
         val summary = FrameStats.summarize(intervals)
-        val presentedSummary = capturePresentedStats?.snapshot() ?: FrameSummary(
-            0, null, null, null, null, null, null, 0,
-        )
+        val presentedIntervals = capturePresentedStats?.intervalsInOrder() ?: LongArray(0)
+        val presentedSummary = FrameStats.summarize(presentedIntervals)
         var durationNanos = 0L
         for (interval in intervals) durationNanos += interval
+        // Labels are snapshotted at finish, not at start or export:
+        // the game title is re-read here (arming before launch
+        // records the previous game's title), and the chain / draw
+        // path / target height are the values live at finish, so a
+        // preset change between capture and export cannot mislabel
+        // the capture. gl_failed is true when the GL chain failed
+        // during this capture — or when the draw path at finish is
+        // the fallback path, which also catches a failure from
+        // before the capture started.
+        val pathAtFinish = drawPath
         lastResultField = CaptureResult(
             frames = summary.count,
             completed = summary.count >= captureTarget,
@@ -252,10 +368,23 @@ object Benchmark {
             onePercentLowFps = summary.onePercentLowFps,
             dropped = summary.dropped,
             presentedAvgFps = presentedSummary.avgFps,
+            presentedP95Ms = presentedSummary.p95Ms,
+            presentedP99Ms = presentedSummary.p99Ms,
+            presentedWorstMs = presentedSummary.worstMs,
+            presentedOnePercentLowFps = presentedSummary.onePercentLowFps,
+            presentedDropped = presentedSummary.dropped,
+            presentedFrames = presentedSummary.count,
             deliveredIntervalsMs = intervals.map { it / 1_000_000.0 },
+            presentedIntervalsMs = presentedIntervals.map { it / 1_000_000.0 },
+            game = currentGame,
+            chain = captureChain,
+            drawPath = pathAtFinish,
+            outputTargetHeightPx = outputTargetHeightPx,
+            glFailed = glFailedFlag || pathAtFinish == "plain-bitmap",
         )
         captureDelivered = null
         capturePresented = null
+        captureChain = null
     }
 
     /** Downloads subfolder for benchmark exports. */
@@ -317,10 +446,13 @@ object Benchmark {
         field("core", str(CORE_VERSION))
         field("core_pin", str(CORE_PIN))
         field("device", str("${Build.MANUFACTURER} ${Build.MODEL}"))
-        field("game", str(captureGame ?: currentGame))
-        field("chain", str(chain))
-        field("draw_path", str(drawPath))
-        field("output_target_height_px", outputTargetHeightPx.toString())
+        // Labels are the ones snapshotted when the capture finished;
+        // the passed chain is only a fallback for results captured
+        // without one (older callers, tests).
+        field("game", str(result.game))
+        field("chain", str(result.chain ?: chain))
+        field("draw_path", str(result.drawPath))
+        field("output_target_height_px", result.outputTargetHeightPx.toString())
         field("capture_frames", result.frames.toString())
         field("capture_target_frames", result.targetFrames.toString())
         field("capture_completed", result.completed.toString())
@@ -333,10 +465,26 @@ object Benchmark {
         field("dropped_frames", result.dropped.toString())
         field("drop_percent", num(result.dropPercent))
         field("presented_avg_fps", num(result.presentedAvgFps))
+        field("presented_p95_ms", num(result.presentedP95Ms))
+        field("presented_p99_ms", num(result.presentedP99Ms))
+        field("presented_worst_ms", num(result.presentedWorstMs))
+        field("presented_one_percent_low_fps", num(result.presentedOnePercentLowFps))
+        field("presented_dropped_frames", result.presentedDropped.toString())
+        field("presented_drop_percent", num(result.presentedDropPercent))
+        field("presented_frames", result.presentedFrames.toString())
+        field("gl_failed", result.glFailed.toString())
         field("gate_pass", passesGate(result).toString())
-        field("gate", str("avg>=59.5fps, p95<=18.0ms, drops<=1%"))
+        field("gate_delivered_pass", deliveredPassesGate(result).toString())
+        field("gate_presented_pass", presentedPassesGate(result).toString())
+        field(
+            "gate",
+            str("delivered AND presented: avg>=59.5fps, p95<=18.0ms, drops<=1%"),
+        )
         out.append("  \"delivered_intervals_ms\": [")
         out.append(result.deliveredIntervalsMs.joinToString(",") { "%.3f".format(Locale.US, it) })
+        out.append("],\n")
+        out.append("  \"presented_intervals_ms\": [")
+        out.append(result.presentedIntervalsMs.joinToString(",") { "%.3f".format(Locale.US, it) })
         out.append("]\n")
         out.append("}\n")
         return out.toString()

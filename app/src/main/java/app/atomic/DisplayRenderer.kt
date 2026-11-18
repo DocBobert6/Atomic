@@ -359,6 +359,9 @@ class DisplayRenderer {
     /** Called by the GL renderer when the chain fails for good. */
     fun onGlFailed() {
         glFailed = true
+        // Alpha.25: the benchmark harness records the failure, so a
+        // capture on the fallback picture is flagged, never passed.
+        Benchmark.noteGlFailed()
         onGlUnavailable?.invoke()
     }
 
