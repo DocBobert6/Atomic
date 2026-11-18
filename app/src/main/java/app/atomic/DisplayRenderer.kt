@@ -197,6 +197,42 @@ class AffineFrame(
 }
 
 /**
+ * Alpha.27 (P4): the per-frame bitmap-copy skip decision. Pure, so the
+ * rule is unit-testable (see BitmapCopySkipTest).
+ *
+ * The 150 KiB `Bitmap.createBitmap` copy in [DisplayRenderer.setFrame]
+ * is dead weight on the layer path — the GL thread never reads the
+ * bitmap when a layer frame is pending (onDrawFrame clears the slot
+ * without uploading it). So the copy is skipped exactly when the
+ * layer chain will draw this frame:
+ *
+ *   * [layersEnabled] — the preset wants the layer path at all;
+ *   * [glReady] — a GL renderer is bound (false before the first
+ *     frame's view exists, so the first frames always copy);
+ *   * [glFailed] — false (a failed chain means the fallback picture
+ *     is showing, which reads the bitmap);
+ *   * [layerFramePending] — a layer frame is actually in the slot
+ *     for this frame. This is the transition guard: the session's
+ *     layer fetch can fail for a frame (deliverLayers just skips
+ *     it), and then onDrawFrame degrades to the Phase 1 chain from
+ *     the composited Bitmap — so a frame with no layer frame must
+ *     still copy, or the fallback would draw a stale bitmap. A
+ *     persistent fetch failure therefore keeps copying every frame
+ *     (live Phase 1 picture) instead of freezing on one stale
+ *     bitmap. The check is read at effect time, by which point the
+ *     session thread has normally already delivered this frame's
+ *     layers (the Bitmap lands last — alpha.22); if the effect ever
+ *     races ahead of the delivery, the safe direction is taken and
+ *     the frame copies.
+ */
+fun shouldSkipBitmapCopy(
+    layersEnabled: Boolean,
+    glReady: Boolean,
+    glFailed: Boolean,
+    layerFramePending: Boolean,
+): Boolean = layersEnabled && glReady && !glFailed && layerFramePending
+
+/**
  * Frame sink + GL host. The session calls [setFrame] once per
  * emulated frame; the GL view renders on demand (RENDERMODE_WHEN_DIRTY)
  * and the Compose Image fallback reads [latestFrame].
@@ -286,6 +322,21 @@ class DisplayRenderer {
         // the session may not have delivered its layers yet. The
         // gate requests the render, exactly once, when both sides
         // have reported (or now, if the session already finished).
+        if (frameGate.onFrameLanded()) glView?.requestRender()
+    }
+
+    /**
+     * Alpha.27 (P4): the frame Bitmap landed, but on the layer path
+     * there is no bitmap to hand the GL thread — it reads the layer
+     * slots, not the bitmap. Only runs the frame gate (which requests
+     * the render when the session has also finished delivering, exactly
+     * as [setFrame] does). The caller must have decided via
+     * [shouldSkipBitmapCopy] that the copy is safe to skip for this
+     * frame; the fallback path still uses [setFrame], so [latestFrame]
+     * and [pendingFrame] keep flowing exactly as before whenever the
+     * layer chain is not drawing.
+     */
+    fun noteFrameLanded() {
         if (frameGate.onFrameLanded()) glView?.requestRender()
     }
 

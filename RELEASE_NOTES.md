@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.26
+# Atomic 0.1.0-alpha.27
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -66,7 +66,13 @@ layer path allocates: the tile data, the palette history, and the
 deband planes are now reused instead of re-allocated every frame,
 so the garbage collector runs less often while a game is playing;
 the new code was proven byte-identical to the old code on real
-game frames before it shipped.
+game frames before it shipped. Alpha.27 removes dead weight from
+the frame path: on the layer path the per-frame bitmap copy is
+skipped (the graphics thread never reads it there), and the player
+screen no longer re-draws its overlay and controls sixty times a
+second — only the game view updates per frame. The picture is
+unchanged, and the fallback picture still draws exactly as before
+when layers are off.
 
 ## New features
 

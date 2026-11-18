@@ -61,6 +61,34 @@ import kotlinx.coroutines.delay
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
+ * Alpha.27 (P5): the per-frame picture, owned by the player view.
+ *
+ * The frame state used to live in [GameScreen], so every frame write
+ * re-executed the whole player body — overlay, D-pad, benchmark line —
+ * about fifteen composables per frame while the overlay was up. The
+ * state now lives here, and only [GameGlView] reads it, so only the
+ * view subtree recomposes per frame; the rest of the player only
+ * recomposes when its own state (pause, message, overlay visibility)
+ * changes. Generic over the frame type so the holder's contract is
+ * unit-testable without an Android Bitmap (see FrameHostTest); the
+ * player uses [FrameHost]<Bitmap>.
+ *
+ * The session posts each frame from its onFrame callback (main
+ * thread); the view reads [frame] for the no-GL fallback image and
+ * drives the frame into the renderer from its LaunchedEffect.
+ */
+class FrameHost<T> {
+    /** The latest frame posted by the session, or null before the first. */
+    var frame by mutableStateOf<T?>(null)
+        private set
+
+    /** Publish a frame. Called on the main thread, once per emulated frame. */
+    fun postFrame(value: T) {
+        frame = value
+    }
+}
+
+/**
  * The player view. The Phase 1 GLES chain (AtomicGlRenderer) draws the
  * frame when GL is available; the Compose Image path below is the
  * no-GL fallback, and stays working if the view cannot be created or
@@ -68,7 +96,7 @@ import kotlinx.coroutines.delay
  */
 @Composable
 fun GameGlView(
-    bitmap: Bitmap?,
+    frameHost: FrameHost<Bitmap>,
     renderer: DisplayRenderer,
     onTap: () -> Unit,
     modifier: Modifier = Modifier,
@@ -82,6 +110,40 @@ fun GameGlView(
             Handler(Looper.getMainLooper()).post { useGl = false }
         }
         onDispose { renderer.onGlUnavailable = null }
+    }
+
+    // Alpha.27 (P4 + P5): the frame effect lives here, in the view
+    // subtree, so only the view recomposes per frame. On the layer
+    // path the per-frame bitmap copy is skipped (the GL thread never
+    // reads the bitmap when a layer frame is pending — see
+    // shouldSkipBitmapCopy); the gate alone runs, exactly as setFrame
+    // runs it. Every other state takes the copy path, so the fallback
+    // picture still flows exactly as before.
+    LaunchedEffect(frameHost.frame) {
+        frameHost.frame?.let { bitmap ->
+            if (shouldSkipBitmapCopy(
+                    layersEnabled = renderer.preset.layersEnabled,
+                    glReady = renderer.glRenderer != null,
+                    glFailed = renderer.glFailed,
+                    layerFramePending = renderer.pendingLayers != null,
+                )
+            ) {
+                renderer.noteFrameLanded()
+            } else {
+                renderer.setFrame(bitmap)
+            }
+            // Keep the harness's draw-path label current (the chain
+            // name only changes when the preset does, so this writes
+            // only on change; the per-frame cost is one short string
+            // next to the bitmap copy). The active target height rides
+            // along the same way, so a capture's JSON is unambiguous
+            // about which resolution it was measured at (0 = the
+            // renderer has not drawn yet).
+            val path = renderer.drawPath()
+            if (path != Benchmark.drawPath) Benchmark.drawPath = path
+            val height = renderer.glRenderer?.activeTargetHeight ?: 0
+            if (height > 0) Benchmark.outputTargetHeightPx = height
+        }
     }
 
     Box(
@@ -116,7 +178,7 @@ fun GameGlView(
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
-            bitmap?.let {
+            frameHost.frame?.let {
                 Image(
                     bitmap = it.asImageBitmap(),
                     contentDescription = "Game picture",
@@ -138,7 +200,10 @@ fun GameScreen(
     val repository = remember(store) { LibraryRepository(store) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
-    var frame by remember { mutableStateOf<Bitmap?>(null) }
+    // Alpha.27 (P5): the per-frame picture lives in the view-level
+    // holder, not in this scope — GameScreen itself no longer
+    // recomposes per frame. Only GameGlView reads it (see FrameHost).
+    val frameHost = remember { FrameHost<Bitmap>() }
     var sessionState by remember { mutableStateOf<SessionState>(SessionState.Idle) }
     var booted by remember { mutableStateOf(false) }
     var overlayVisible by remember { mutableStateOf(true) }
@@ -167,7 +232,7 @@ fun GameScreen(
             sha = entry.sha,
             onFrame = { bitmap ->
                 mainHandler.post {
-                    frame = bitmap
+                    frameHost.postFrame(bitmap)
                     // Presented clock (diagnosis only — see Benchmark):
                     // the frame reaching the player on the main thread.
                     Benchmark.recordPresented(System.nanoTime())
@@ -210,23 +275,6 @@ fun GameScreen(
         )
     }
 
-    LaunchedEffect(frame) {
-        frame?.let {
-            renderer.setFrame(it)
-            // Keep the harness's draw-path label current (the chain
-            // name only changes when the preset does, so this writes
-            // only on change; the per-frame cost is one short string
-            // next to setFrame's bitmap copy). The active target
-            // height rides along the same way, so a capture's JSON
-            // is unambiguous about which resolution it was measured
-            // at (0 = the renderer has not drawn yet).
-            val path = renderer.drawPath()
-            if (path != Benchmark.drawPath) Benchmark.drawPath = path
-            val height = renderer.glRenderer?.activeTargetHeight ?: 0
-            if (height > 0) Benchmark.outputTargetHeightPx = height
-        }
-    }
-
     DisposableEffect(session) {
         Benchmark.setCurrentGame(entry.title)
         session.start()
@@ -252,6 +300,40 @@ fun GameScreen(
         touch()
     }
 
+    // Alpha.27 (P5): the overlay and D-pad take fresh lambdas every
+    // recomposition, which defeats Compose skipping — so they re-ran
+    // per frame along with GameScreen. These callbacks are remembered
+    // once, so the overlay and pad skip when their inputs are
+    // unchanged. Safe to remember: hold/touch only read and write
+    // remembered state objects (inputMask, lastInteraction,
+    // overlayVisible, sessionState, message) at call time, and the
+    // session is remember(entry)-stable — no captured value can go
+    // stale. onExit is passed through: it is a parent parameter whose
+    // identity does not change across this screen's own
+    // recompositions.
+    val onHold = remember { { bit: Int, held: Boolean -> hold(bit, held) } }
+    val onHoldL = remember { { held: Boolean -> hold(GbaInput.L, held) } }
+    val onHoldR = remember { { held: Boolean -> hold(GbaInput.R, held) } }
+    val onPauseToggle = remember {
+        {
+            if (sessionState is SessionState.Paused) session.resume()
+            else session.pause()
+            touch()
+        }
+    }
+    val onSaveState = remember {
+        {
+            message = if (session.saveState(0)) "State saved" else "No saved state yet"
+            touch()
+        }
+    }
+    val onLoadState = remember {
+        {
+            message = if (session.loadState(0)) "State loaded" else "No saved state yet"
+            touch()
+        }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -260,30 +342,20 @@ fun GameScreen(
         if (!booted) {
             LogoSweepBoot(onDone = { booted = true })
         } else {
-            GameGlView(bitmap = frame, renderer = renderer, onTap = { touch() })
+            GameGlView(frameHost = frameHost, renderer = renderer, onTap = { touch() })
             if (overlayVisible) {
                 PlayerOverlay(
                     title = entry.title,
                     paused = sessionState is SessionState.Paused,
                     onExit = onExit,
-                    onPauseToggle = {
-                        if (sessionState is SessionState.Paused) session.resume()
-                        else session.pause()
-                        touch()
-                    },
-                    onSaveState = {
-                        message = if (session.saveState(0)) "State saved" else "No saved state yet"
-                        touch()
-                    },
-                    onLoadState = {
-                        message = if (session.loadState(0)) "State loaded" else "No saved state yet"
-                        touch()
-                    },
-                    onHoldL = { held -> hold(GbaInput.L, held) },
-                    onHoldR = { held -> hold(GbaInput.R, held) },
+                    onPauseToggle = onPauseToggle,
+                    onSaveState = onSaveState,
+                    onLoadState = onLoadState,
+                    onHoldL = onHoldL,
+                    onHoldR = onHoldR,
                 )
                 ControlPad(
-                    onHold = { bit, held -> hold(bit, held) },
+                    onHold = onHold,
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
             }
