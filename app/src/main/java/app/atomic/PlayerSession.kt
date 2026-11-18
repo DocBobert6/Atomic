@@ -635,7 +635,6 @@ class PlayerSession(
             val data = ByteArray(size)
             if (!Bridge.nativeSerialize(data)) return false
             store.saveStateFile(sha, slot, data)
-            true
         }.getOrDefault(false)
     }
 
@@ -948,13 +947,21 @@ class PlayerSession(
             readSaveRam = { Bridge.nativeReadSaveRam(it) },
             writeSaveRam = {
                 store.savesDir.mkdirs()
-                store.saveRamFile(sha).writeBytes(it)
+                // Atomic write (audit S8/F9): a crash mid-write
+                // leaves the previous save intact. A failed write
+                // throws so writeBatterySaveData logs it instead of
+                // treating a silent false as success.
+                if (!writeFileAtomically(store.saveRamFile(sha), it)) {
+                    throw java.io.IOException("atomic battery-save write failed")
+                }
             },
             rtcSize = rtcSize,
             readRtc = { Bridge.nativeReadRtc(it) },
             writeRtc = {
                 store.savesDir.mkdirs()
-                store.rtcFile(sha).writeBytes(it)
+                if (!writeFileAtomically(store.rtcFile(sha), it)) {
+                    throw java.io.IOException("atomic RTC write failed")
+                }
             },
         )
     }

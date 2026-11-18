@@ -195,6 +195,47 @@ object PresetStore {
 }
 
 /**
+ * SHA-256 hex of a byte array; the stable per-game identity.
+ * Same digest as [AtomicStore.sha256] on a file holding the same
+ * bytes, so an import can name its copy by hash before writing it.
+ */
+fun sha256Hex(bytes: ByteArray): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    digest.update(bytes)
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
+/**
+ * Writes [bytes] to [file] atomically (audit S8/F9): to a temp file
+ * in the same directory, then renamed over the target. A crash or
+ * failure mid-write leaves the old file intact (or no file at all),
+ * never a truncated live file, and the temp file is deleted. The
+ * temp file lives in the same directory precisely so the rename
+ * never crosses filesystems (rename(2) is atomic within one).
+ * Returns false, never throws, when the write or the rename fails.
+ */
+fun writeFileAtomically(file: File, bytes: ByteArray): Boolean {
+    file.parentFile?.mkdirs()
+    val tmp = File(file.parentFile, "${file.name}.tmp")
+    return try {
+        tmp.writeBytes(bytes)
+        if (tmp.renameTo(file)) {
+            true
+        } else {
+            tmp.delete()
+            false
+        }
+    } catch (e: Exception) {
+        tmp.delete()
+        false
+    }
+}
+
+/** Text form of [writeFileAtomically]. */
+fun writeTextAtomically(file: File, text: String): Boolean =
+    writeFileAtomically(file, text.toByteArray(Charsets.UTF_8))
+
+/**
  * File access for games, presets, states, and saves, rooted at the
  * app's files directory. Plain java.io.File throughout: no Android
  * classes, so this is unit-testable on the JVM with a temp directory.
@@ -225,6 +266,10 @@ class AtomicStore(private val root: File) {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
+    /** SHA-256 hex of a byte array; same digest as [sha256] on a
+     *  file holding the same bytes. */
+    fun sha256(bytes: ByteArray): String = sha256Hex(bytes)
+
     fun presetFile(sha: String): File = File(presetsDir, "$sha.json")
 
     fun loadPreset(sha: String): GamePreset {
@@ -234,16 +279,21 @@ class AtomicStore(private val root: File) {
             .getOrDefault(PresetStore.defaultPreset())
     }
 
-    fun savePreset(sha: String, preset: GamePreset) {
+    fun savePreset(sha: String, preset: GamePreset): Boolean {
         presetsDir.mkdirs()
-        presetFile(sha).writeText(PresetStore.toJson(preset))
+        return writeTextAtomically(presetFile(sha), PresetStore.toJson(preset))
     }
 
     fun stateFile(sha: String, slot: Int): File = File(statesDir, "$sha-slot$slot.state")
 
-    fun saveStateFile(sha: String, slot: Int, data: ByteArray) {
+    /**
+     * Writes a state atomically (audit S8/F9): a crash mid-write
+     * leaves the previous state intact instead of a truncated slot.
+     * Returns false when the write fails; the caller reports it.
+     */
+    fun saveStateFile(sha: String, slot: Int, data: ByteArray): Boolean {
         statesDir.mkdirs()
-        stateFile(sha, slot).writeBytes(data)
+        return writeFileAtomically(stateFile(sha, slot), data)
     }
 
     fun loadStateFile(sha: String, slot: Int): ByteArray? =

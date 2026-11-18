@@ -418,15 +418,27 @@ object Benchmark {
      * to be shared as-is. This is the fallback for Android versions
      * without a shared Downloads store; on Android 10+ the export
      * goes to Downloads/benchmarks instead (see BenchmarkExport.kt).
+     * The write is atomic (audit S8/F9). When [fileName] is given
+     * the file carries exactly that name — the export entry point
+     * generates the name once and passes it to both the Downloads
+     * path and this fallback, so the two never disagree (the old
+     * code generated a fresh timestamped name here, so the fallback
+     * file could carry a different timestamp than the attempted
+     * Downloads name).
      */
-    fun exportResult(filesDir: File, chain: String): File? {
+    fun exportResult(
+        filesDir: File,
+        chain: String,
+        fileName: String = exportFileName(),
+    ): File? {
         val json = exportJson(chain) ?: return null
         val dir = File(filesDir, EXPORT_DOWNLOADS_SUBFOLDER).apply { mkdirs() }
-        val file = File(dir, exportFileName())
-        return runCatching {
-            file.writeText(json)
+        val file = File(dir, fileName)
+        return if (writeFileAtomically(file, json.toByteArray(Charsets.UTF_8))) {
             file
-        }.getOrNull()
+        } else {
+            null
+        }
     }
 
     private fun buildExportJson(result: CaptureResult, chain: String): String {

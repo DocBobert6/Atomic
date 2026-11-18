@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.30
+# Atomic 0.1.0-alpha.31
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -87,7 +87,14 @@ Alpha.30 hardens the GL failure path: if a frame upload or the
 chain fails, the player now falls back to the plain picture with
 audio instead of running with audio and a black screen, and a
 rebuilt GL surface clears the failure so the chain gets a fresh
-chance. The picture is unchanged.
+chance. The picture is unchanged. Alpha.31 hardens file handling:
+game copies, save states, battery saves, and benchmark exports are
+now written through a temp file and renamed into place, so an
+interrupted write can no longer leave a truncated file behind;
+imports refuse files over 64 MB instead of loading them whole, two
+different games sharing a title no longer overwrite each other, and
+a damaged library entry no longer takes down the whole list. The
+picture is unchanged.
 
 ## New features
 

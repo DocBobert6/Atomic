@@ -327,8 +327,10 @@ class LibraryImportTest {
         val result = repository.importStream("Golden Sun.gba") { ByteArrayInputStream(rom) }
         val added = result as ImportResult.Added
         assertEquals("GOLDEN SUN", added.entry.title)
-        assertEquals("Golden Sun.gba", added.entry.fileName)
-        assertTrue(File(store.gamesDir, "Golden Sun.gba").exists())
+        // The stored copy is named by the ROM's SHA-256 (alpha.31,
+        // audit S8/F14), not by the picked file's name.
+        assertEquals("${store.sha256(rom)}.gba", added.entry.fileName)
+        assertTrue(File(store.gamesDir, added.entry.fileName).exists())
         val games = repository.listGames()
         assertEquals(1, games.size)
         assertEquals("GOLDEN SUN", games[0].title)
@@ -386,14 +388,16 @@ class LibraryImportTest {
 
     @Test
     fun `zip holding a gba imports the inner rom`() {
-        val zip = zipWith("Golden Sun.gba" to fakeRom())
+        val rom = fakeRom()
+        val zip = zipWith("Golden Sun.gba" to rom)
         val result = repository.importStream("golden-sun.zip") {
             ByteArrayInputStream(zip)
         }
         val added = result as ImportResult.Added
         assertEquals("GOLDEN SUN", added.entry.title)
-        // The stored copy takes the ROM title's name, not the zip's.
-        assertEquals("GOLDEN SUN.gba", added.entry.fileName)
+        // The stored copy takes the ROM's SHA name, not the zip's
+        // name and not the ROM title's name (alpha.31, audit S8/F14).
+        assertEquals("${store.sha256(rom)}.gba", added.entry.fileName)
         assertEquals(1, repository.listGames().size)
     }
 
@@ -447,6 +451,17 @@ class LibraryImportTest {
         assertEquals(
             FolderSummary.UNREADABLE,
             FolderImportResult(added = 0, examined = 0, unreadable = true).summary(),
+        )
+        // Games added outrank a partially unreadable tree (alpha.31,
+        // audit S8/F13): five added plus one unreadable subdirectory
+        // is ADDED_SOME, not UNREADABLE.
+        assertEquals(
+            FolderSummary.ADDED_SOME,
+            FolderImportResult(added = 5, examined = 6, unreadable = true).summary(),
+        )
+        assertEquals(
+            FolderSummary.ADDED_SOME,
+            FolderImportResult(added = 6, examined = 6, unreadable = true).summary(),
         )
     }
 }

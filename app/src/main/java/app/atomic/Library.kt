@@ -39,6 +39,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.documentfile.provider.DocumentFile
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.text.SimpleDateFormat
@@ -257,7 +258,12 @@ data class GameEntry(
     val title: String,
     val fileName: String,
     val lastPlayedMillis: Long = 0L,
-)
+) {
+    // No body: the fields above are the whole entry. The braces
+    // exist so the pure-test runner's brace-matching extractor can
+    // find the end of this declaration (alpha.29 lesson: a brace-less
+    // declaration swallows the following one).
+}
 
 /** Why an import was rejected — every failure path reports one of
  *  these, so a failed import can always say why. */
@@ -266,6 +272,7 @@ enum class ImportFailure {
     TOO_SMALL,
     BAD_HEADER,
     EMPTY_ZIP,
+    TOO_LARGE,
     WRITE_ERROR;
 
     /** User-facing string for this reason. */
@@ -274,6 +281,7 @@ enum class ImportFailure {
         TOO_SMALL -> R.string.import_too_small
         BAD_HEADER -> R.string.import_bad_header
         EMPTY_ZIP -> R.string.import_empty_zip
+        TOO_LARGE -> R.string.import_too_large
         WRITE_ERROR -> R.string.import_write_error
     }
 }
@@ -302,13 +310,42 @@ data class FolderImportResult(
     val examined: Int,
     val unreadable: Boolean = false,
 ) {
+    /**
+     * Games added take precedence over a partially unreadable tree:
+     * five games added plus one unreadable subdirectory is
+     * ADDED_SOME, not UNREADABLE (audit S8/F13 — the old order
+     * checked `unreadable` first and reported "Could not read that
+     * folder" even though the games were added). UNREADABLE is only
+     * reported when nothing was added at all.
+     */
     fun summary(): FolderSummary = when {
+        added > 0 && added == examined && !unreadable -> FolderSummary.ADDED_ALL
+        added > 0 -> FolderSummary.ADDED_SOME
         unreadable -> FolderSummary.UNREADABLE
         examined == 0 -> FolderSummary.NONE_FOUND
-        added == examined -> FolderSummary.ADDED_ALL
-        added > 0 -> FolderSummary.ADDED_SOME
         else -> FolderSummary.NONE_ADDED
     }
+}
+
+/**
+ * Reads at most [cap] bytes; returns null when the stream holds
+ * more than [cap] bytes. The over-cap chunk is never buffered, so
+ * a lying stream cannot grow memory without bound (audit S8/F12:
+ * the old code called readBytes() with no cap at all). A GBA ROM is
+ * at most 32 MB; the import cap is 64 MB.
+ */
+internal fun readCapped(input: InputStream, cap: Int): ByteArray? {
+    val out = ByteArrayOutputStream()
+    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+    var total = 0
+    while (true) {
+        val read = input.read(buffer)
+        if (read == -1) break
+        if (total + read > cap) return null
+        out.write(buffer, 0, read)
+        total += read
+    }
+    return out.toByteArray()
 }
 
 /**
@@ -317,6 +354,16 @@ data class FolderImportResult(
  * A .zip is opened and its first .gba entry is used.
  */
 class LibraryRepository(private val store: AtomicStore) {
+    companion object {
+        /**
+         * Largest importable ROM, in bytes. A real GBA ROM is at
+         * most 32 MB; the cap is 64 MB so a corrupt or lying stream
+         * is refused instead of being loaded whole into memory
+         * (audit S8/F12).
+         */
+        const val MAX_ROM_BYTES = 64 * 1024 * 1024
+    }
+
     private val lastPlayedFile: File get() = File(store.gamesDir, ".last-played")
 
     fun listGames(): List<GameEntry> {
@@ -324,18 +371,41 @@ class LibraryRepository(private val store: AtomicStore) {
         val played = readLastPlayed()
         return store.gamesDir.listFiles()
             ?.filter { it.isFile && it.extension.equals("gba", ignoreCase = true) }
-            ?.mapNotNull { file ->
-                val header = readHeader(file) ?: return@mapNotNull null
-                val title = RomHeader.parseTitle(header) ?: file.nameWithoutExtension
-                GameEntry(
-                    sha = store.sha256(file),
-                    title = title,
-                    fileName = file.name,
-                    lastPlayedMillis = played[file.name] ?: 0L,
-                )
-            }
+            ?.mapNotNull { file -> entryForFile(file, played, store::sha256) }
             ?.sortedBy { it.title.lowercase(Locale.ROOT) }
             ?: emptyList()
+    }
+
+    /**
+     * One file's library entry, or null when the file cannot be
+     * read or hashed. A failure in one file never takes down the
+     * whole list (audit S8/F10: `sha256(file)` used to throw out of
+     * `listGames()` and could crash the library screen); the skip
+     * is traced so a damaged entry is visible, not silent.
+     * `hash` is a parameter so the guard is host-testable with a
+     * throwing hash.
+     */
+    internal fun entryForFile(
+        file: File,
+        played: Map<String, Long>,
+        hash: (File) -> String,
+    ): GameEntry? {
+        return runCatching {
+            val header = readHeader(file) ?: return null
+            val title = RomHeader.parseTitle(header) ?: file.nameWithoutExtension
+            GameEntry(
+                sha = hash(file),
+                title = title,
+                fileName = file.name,
+                lastPlayedMillis = played[file.name] ?: 0L,
+            )
+        }.onFailure { e ->
+            ImportTrace.add(
+                "LIB",
+                "listGames: skipping '${file.name}': " +
+                    "${e::class.simpleName}: ${e.message}",
+            )
+        }.getOrNull()
     }
 
     /** Imports one file from an input stream. Returns the entry, or a
@@ -358,6 +428,13 @@ class LibraryRepository(private val store: AtomicStore) {
                 ImportTrace.add("IMPORT", "result: Rejected EMPTY_ZIP (zip has no .gba entry)")
                 return ImportResult.Rejected(ImportFailure.EMPTY_ZIP)
             }
+            RomBytes.TooLarge -> {
+                ImportTrace.add(
+                    "IMPORT",
+                    "result: Rejected TOO_LARGE (over ${MAX_ROM_BYTES} bytes)",
+                )
+                return ImportResult.Rejected(ImportFailure.TOO_LARGE)
+            }
         }
         ImportTrace.add("IMPORT", "bytes read: ${bytes.size}")
         if (bytes.size < RomHeader.HEADER_SIZE) {
@@ -378,27 +455,37 @@ class LibraryRepository(private val store: AtomicStore) {
             ImportTrace.add("IMPORT", "result: Rejected BAD_HEADER")
             return ImportResult.Rejected(ImportFailure.BAD_HEADER)
         }
-        val safeName = fileName.substringAfterLast('/').substringAfterLast('\\')
-            .takeIf { it.endsWith(".gba", ignoreCase = true) }
-            ?: "$title.gba"
-        val target = File(store.gamesDir, safeName)
-        return try {
-            target.writeBytes(bytes)
-            ImportTrace.add("IMPORT", "write: OK -> ${target.name} (${bytes.size} bytes)")
-            ImportTrace.add("IMPORT", "result: Added '$title'")
-            ImportResult.Added(
-                GameEntry(
-                    sha = store.sha256(target),
-                    title = title,
-                    fileName = target.name,
-                    lastPlayedMillis = 0L,
-                ),
-            )
+        // The stored copy is named by the ROM's SHA-256 (audit
+        // S8/F14): two different ROMs sharing a header title no
+        // longer overwrite each other, and a re-import of the same
+        // ROM lands on the same name and replaces the copy. States
+        // and saves are already keyed by SHA, so the file name and
+        // the save identity finally agree.
+        val sha = store.sha256(bytes)
+        val target = File(store.gamesDir, "$sha.gba")
+        // Atomic write (audit S8/F9): a crash mid-write leaves the
+        // previous copy intact, never a truncated .gba that lists
+        // and then fails at nativeLoadGame.
+        val written = try {
+            writeFileAtomically(target, bytes)
         } catch (e: Exception) {
             ImportTrace.add("IMPORT", "write: FAILED ${e::class.simpleName}: ${e.message}")
-            ImportTrace.add("IMPORT", "result: Rejected WRITE_ERROR")
-            ImportResult.Rejected(ImportFailure.WRITE_ERROR)
+            false
         }
+        if (!written) {
+            ImportTrace.add("IMPORT", "result: Rejected WRITE_ERROR")
+            return ImportResult.Rejected(ImportFailure.WRITE_ERROR)
+        }
+        ImportTrace.add("IMPORT", "write: OK -> ${target.name} (${bytes.size} bytes)")
+        ImportTrace.add("IMPORT", "result: Added '$title'")
+        return ImportResult.Added(
+            GameEntry(
+                sha = sha,
+                title = title,
+                fileName = target.name,
+                lastPlayedMillis = 0L,
+            ),
+        )
     }
 
     /** Imports every .gba/.zip under a document tree. Returns how many
@@ -521,6 +608,7 @@ class LibraryRepository(private val store: AtomicStore) {
         data class Ok(val bytes: ByteArray) : RomBytes
         data object StreamUnavailable : RomBytes
         data object EmptyZip : RomBytes
+        data object TooLarge : RomBytes
     }
 
     private fun readRomBytes(fileName: String, openStream: () -> InputStream?): RomBytes {
@@ -546,7 +634,8 @@ class LibraryRepository(private val store: AtomicStore) {
                             if (!entry.isDirectory &&
                                 entry.name.endsWith(".gba", ignoreCase = true)
                             ) {
-                                val bytes = zip.readBytes()
+                                val bytes = readCapped(zip, MAX_ROM_BYTES)
+                                    ?: return RomBytes.TooLarge
                                 ImportTrace.add(
                                     "IMPORT",
                                     "zip: using entry '${entry.name}' (${bytes.size} bytes)",
@@ -558,7 +647,8 @@ class LibraryRepository(private val store: AtomicStore) {
                         RomBytes.EmptyZip
                     }
                 } else {
-                    RomBytes.Ok(input.readBytes())
+                    readCapped(input, MAX_ROM_BYTES)?.let { RomBytes.Ok(it) }
+                        ?: RomBytes.TooLarge
                 }
             }
         } catch (e: Exception) {
@@ -579,11 +669,12 @@ class LibraryRepository(private val store: AtomicStore) {
     }
 
     private fun writeLastPlayed(played: Map<String, Long>) {
-        runCatching {
-            lastPlayedFile.writeText(
-                played.entries.joinToString("\n") { "${it.key}=${it.value}" },
-            )
-        }
+        // Atomic write: a crash mid-write leaves the previous map
+        // intact instead of a truncated .last-played (audit S8/F9).
+        writeTextAtomically(
+            lastPlayedFile,
+            played.entries.joinToString("\n") { "${it.key}=${it.value}" },
+        )
     }
 }
 
