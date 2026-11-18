@@ -382,7 +382,28 @@ object Debanding {
      * A (the flag byte) is never touched.
      */
     fun rampPlane(rgba: IntArray, regions: List<GradientRegion>): IntArray {
-        val out = rgba.copyOf()
+        return rampPlaneInto(rgba, regions, rgba.copyOf())
+    }
+
+    /**
+     * The ramp writing into [out] instead of a fresh array (P2):
+     * the caller reuses one plane scratch for detection and
+     * ramping, so the deband path stops allocating two fresh
+     * 153,600-byte planes per layer per frame. May be called
+     * in place (`out === rgba`): the loop only ever reads the
+     * alpha byte of each texel, which the ramp never modifies, so
+     * in-place output is byte-identical to the fresh-array output.
+     * Texels outside any region are copied from [rgba] exactly.
+     */
+    fun rampPlaneInto(
+        rgba: IntArray,
+        regions: List<GradientRegion>,
+        out: IntArray,
+    ): IntArray {
+        require(out.size == rgba.size) {
+            "rampPlaneInto: out must hold the whole plane"
+        }
+        rgba.copyInto(out)
         for (r in regions) {
             val ls = DoubleArray(3) { LinearLight.srgbDecode(r.start[it] / 255.0) }
             val le = DoubleArray(3) { LinearLight.srgbDecode(r.end[it] / 255.0) }

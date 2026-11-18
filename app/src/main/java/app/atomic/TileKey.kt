@@ -217,6 +217,32 @@ object TileKey {
 }
 
 /**
+ * Reusable scratch for [TileFrameData.from]: the same arrays,
+ * refilled every frame, so the GL thread stops allocating ~900 KB
+ * of transient garbage per layer frame (P2). A [TileFrameData]
+ * built from a scratch BORROWS its arrays: the data is only valid
+ * until the next [TileFrameData.from] call on the same scratch — no
+ * consumer may retain a TileFrameData across frames. Nothing does:
+ * GlRenderer builds one per frame in onDrawFrame and consumes it
+ * synchronously inside runLayerChain (dedup stamp, dither, deband
+ * eligibility); the motion tracker keeps its own copies. The
+ * no-scratch `from` path allocates a fresh scratch (the old
+ * behaviour) and is what tests use when they need a long-lived
+ * value.
+ */
+class TileFrameScratch {
+    val grid = IntArray(TileKey.GRID_CELLS)
+    val versions = IntArray(TileKey.VERSIONS_U32)
+    val palGen = IntArray(TileKey.PALETTE_GENS)
+    val vramGen = IntArray(TileKey.VRAM_SLOTS)
+    val flags = Array(TileKey.LAYERS) { ByteArray(160 * 240) }
+    val rgba = Array(TileKey.LAYERS) { ByteArray(LayerFrame.LAYER_BYTES) }
+    val metaBytes = ByteArray(LayerFrame.META_BYTES)
+    val bgHofs = Array(TileKey.LAYERS) { IntArray(160) }
+    val bgVofs = Array(TileKey.LAYERS) { IntArray(160) }
+}
+
+/**
  * One frame of tile-dedup data, bulk-copied out of the session's
  * direct ByteBuffers into plain arrays the key code can index
  * without a bounds-checked ByteBuffer call per texel. Built once
@@ -235,26 +261,39 @@ class TileFrameData(
     val metaBytes: ByteArray, // raw 160x144 metadata, for eligibility
 ) {
     companion object {
-        /** Builds the frame data from a delivered TileFrame + LayerFrame. */
-        fun from(tileFrame: TileFrame, layerFrame: LayerFrame): TileFrameData {
-            val grid = IntArray(TileKey.GRID_CELLS)
+        /**
+         * Builds the frame data from a delivered TileFrame +
+         * LayerFrame. With [scratch] the big arrays are refilled in
+         * place and the returned value borrows them (see
+         * [TileFrameScratch]); without it a fresh scratch is
+         * allocated, the old behaviour.
+         */
+        fun from(
+            tileFrame: TileFrame,
+            layerFrame: LayerFrame,
+            scratch: TileFrameScratch? = null,
+        ): TileFrameData {
+            val s = scratch ?: TileFrameScratch()
             tileFrame.grid.duplicate().order(ByteOrder.nativeOrder())
-                .asIntBuffer().get(grid)
-            val versions = IntArray(TileKey.VERSIONS_U32)
+                .asIntBuffer().get(s.grid)
             tileFrame.versions.duplicate().order(ByteOrder.nativeOrder())
-                .asIntBuffer().get(versions)
-            val palGen = versions.copyOfRange(0, TileKey.PALETTE_GENS)
-            val vramGen = versions.copyOfRange(
+                .asIntBuffer().get(s.versions)
+            s.versions.copyInto(s.palGen, 0, 0, TileKey.PALETTE_GENS)
+            s.versions.copyInto(
+                s.vramGen, 0,
                 TileKey.PALETTE_GENS, TileKey.PALETTE_GENS + TileKey.VRAM_SLOTS,
             )
-            val epoch = versions[TileKey.EPOCH_INDEX]
+            val epoch = s.versions[TileKey.EPOCH_INDEX]
             val gridOverflow =
-                versions[TileKey.FLAGS_INDEX] and TileKey.FLAG_GRID_OVERFLOW != 0
+                s.versions[TileKey.FLAGS_INDEX] and TileKey.FLAG_GRID_OVERFLOW != 0
             // Flag planes: the alpha channel of each layer's RGBA8888
             // buffer (the core's flag byte rides in A, Phase 2.1).
-            val flags = Array(TileKey.LAYERS) { ByteArray(160 * 240) }
+            // The RGBA plane is read into the scratch and only the
+            // alpha bytes are kept — the colour bytes are never used
+            // here (the GL upload reads the layer buffers directly).
+            val flags = s.flags
             for (layer in 0 until TileKey.LAYERS) {
-                val rgba = ByteArray(LayerFrame.LAYER_BYTES)
+                val rgba = s.rgba[layer]
                 layerFrame.layers[layer].duplicate().get(rgba)
                 val plane = flags[layer]
                 for (p in plane.indices) {
@@ -262,20 +301,19 @@ class TileFrameData(
                 }
             }
             // Per-scanline scroll + the raw metadata (eligibility).
-            val metaBytes = ByteArray(LayerFrame.META_BYTES)
-            layerFrame.meta.duplicate().get(metaBytes)
-            val bgHofs = Array(TileKey.LAYERS) { IntArray(160) }
-            val bgVofs = Array(TileKey.LAYERS) { IntArray(160) }
+            layerFrame.meta.duplicate().get(s.metaBytes)
+            val bgHofs = s.bgHofs
+            val bgVofs = s.bgVofs
             for (y in 0 until 160) {
                 val off = y * ScanlineMeta.SIZE_BYTES
                 for (layer in 0 until TileKey.LAYERS) {
-                    bgHofs[layer][y] = u16(metaBytes, off + 44 + layer * 2)
-                    bgVofs[layer][y] = u16(metaBytes, off + 52 + layer * 2)
+                    bgHofs[layer][y] = u16(s.metaBytes, off + 44 + layer * 2)
+                    bgVofs[layer][y] = u16(s.metaBytes, off + 52 + layer * 2)
                 }
             }
             return TileFrameData(
-                grid, flags, palGen, vramGen, epoch, gridOverflow,
-                bgHofs, bgVofs, metaBytes,
+                s.grid, flags, s.palGen, s.vramGen, epoch, gridOverflow,
+                bgHofs, bgVofs, s.metaBytes,
             )
         }
 

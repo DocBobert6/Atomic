@@ -313,6 +313,18 @@ class AtomicGlRenderer(
     private val debandTexturesAllocated = BooleanArray(TileKey.LAYERS)
     private val debandBuffer: ByteBuffer =
         ByteBuffer.allocateDirect(160 * 240 * 4).order(ByteOrder.nativeOrder())
+    /** P2 allocation cut: reusable per-frame scratch for the tile
+     *  frame data (see [TileFrameScratch]), the affine palette
+     *  history, and the deband plane. All three are refilled every
+     *  layer frame and consumed synchronously inside onDrawFrame,
+     *  so no consumer can observe a buffer after it is
+     *  overwritten. The deband plane scratch is shared by
+     *  detection and the ramp (rampPlaneInto is in-place safe — it
+     *  only reads the alpha byte, which the ramp never modifies). */
+    private val tileFrameScratch = TileFrameScratch()
+    private val paletteScratch = ByteArray(AffineFrame.PALETTE_HISTORY_BYTES)
+    private val debandPlaneScratch =
+        IntArray(Debanding.PLANE_WIDTH * Debanding.PLANE_HEIGHT)
     /** Tile-dedup atlas (Phase 2.2): one shared 1024x1024 RGBA8
      *  texture + FBO, 16x16 slots -> 4,096 slots. Created in
      *  onSurfaceCreated like the layer textures; storage is
@@ -702,17 +714,21 @@ class AtomicGlRenderer(
             affineFrameEpoch = null
             val tileData = tiles?.let {
                 host.clearPendingTiles(it)
-                runCatching { TileFrameData.from(it, layers) }.getOrNull()
+                runCatching { TileFrameData.from(it, layers, tileFrameScratch) }.getOrNull()
             }
-            // The meta bytes are copied once per layer frame (they
-            // are not in the tile data when dedup is off), and feed
-            // both the eligibility reads below and the per-scanline
-            // motion field (Phase 3, 5.10). The palette history is
+            // The meta bytes feed both the eligibility reads below
+            // and the per-scanline motion field (Phase 3, 5.10).
+            // They are the copy TileFrameData already holds when a
+            // tile frame arrived (same source buffer, same bytes);
+            // only when no tile frame arrived is a fresh copy made.
+            // The motion tracker retains its own copies, so sharing
+            // this array is safe (P2). The palette history is
             // copied only when an affine frame arrived; a missing
             // affine frame means the motion field treats the palette
             // as changed (conservative — see MotionField.combine).
-            val metaBytes = ByteArray(LayerFrame.META_BYTES)
-            layers.meta.duplicate().get(metaBytes)
+            val metaBytes = tileData?.metaBytes ?: ByteArray(LayerFrame.META_BYTES).also {
+                layers.meta.duplicate().get(it)
+            }
             var paletteBytes: ByteArray? = null
             // Affine supersampling (Phase 2.5): upload the VRAM +
             // palette history when the versions say they changed,
@@ -730,8 +746,8 @@ class AtomicGlRenderer(
                 // reuses the affine frame's textures, so it is
                 // only eligible when an affine frame arrived.
                 bitmapEligible = bitmapEligibleLayers(metaBytes)
-                paletteBytes = ByteArray(AffineFrame.PALETTE_HISTORY_BYTES)
-                affine.paletteHistory.duplicate().get(paletteBytes)
+                affine.paletteHistory.duplicate().get(paletteScratch)
+                paletteBytes = paletteScratch
             }
             // Per-scanline motion field (Phase 3, 5.10): diff this
             // frame against the previous one. No draw-path code
@@ -1013,10 +1029,9 @@ class AtomicGlRenderer(
         for (i in 0 until TileKey.LAYERS) {
             if (!debandEligible[i]) continue
             if (eligible[i] && dedupData != null) continue
-            val plane = IntArray(Debanding.PLANE_WIDTH * Debanding.PLANE_HEIGHT)
             layers.layers[i].duplicate().order(ByteOrder.nativeOrder())
-                .asIntBuffer().get(plane)
-            val regions = Debanding.detectRegions(plane)
+                .asIntBuffer().get(debandPlaneScratch)
+            val regions = Debanding.detectRegions(debandPlaneScratch)
             if (regions.isNotEmpty()) debandRegions[i] = regions
         }
         if (preset.temporalStabilisationEnabled != lastTemporalEnabled) {
@@ -1493,10 +1508,9 @@ class AtomicGlRenderer(
         layers: LayerFrame,
         regions: List<Debanding.GradientRegion>,
     ): Int {
-        val plane = IntArray(Debanding.PLANE_WIDTH * Debanding.PLANE_HEIGHT)
         layers.layers[layer].duplicate().order(ByteOrder.nativeOrder())
-            .asIntBuffer().get(plane)
-        val debanded = Debanding.rampPlane(plane, regions)
+            .asIntBuffer().get(debandPlaneScratch)
+        val debanded = Debanding.rampPlaneInto(debandPlaneScratch, regions, debandPlaneScratch)
         debandBuffer.clear()
         debandBuffer.asIntBuffer().put(debanded)
         debandBuffer.position(0)

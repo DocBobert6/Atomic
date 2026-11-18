@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.25
+# Atomic 0.1.0-alpha.26
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -61,7 +61,12 @@ benchmark gate measure what is actually presented, not just what
 the emulator delivers: the gate now needs both the emu-loop clock
 and the main-thread presentation clock to hold 60 fps, and the
 export carries both interval lists so either clock can be checked.
-The picture is unchanged.
+The picture is unchanged. Alpha.26 cuts the per-frame garbage the
+layer path allocates: the tile data, the palette history, and the
+deband planes are now reused instead of re-allocated every frame,
+so the garbage collector runs less often while a game is playing;
+the new code was proven byte-identical to the old code on real
+game frames before it shipped.
 
 ## New features
 

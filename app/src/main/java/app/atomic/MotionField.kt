@@ -350,6 +350,14 @@ fun combine(motion: MotionField, pal: PaletteChange?): MotionField {
 class MotionFieldTracker {
     private var prevMeta: ByteArray? = null
     private var prevPal: ByteArray? = null
+    // Retained-history buffers, reused across frames: the retained
+    // state is still a COPY of the delivered bytes — never an alias
+    // of a live input buffer — the copy just lands in a private
+    // buffer instead of a fresh array each frame (P2). The buffers
+    // are only ever read by the diff above and written here, so no
+    // consumer can observe a stale or overwritten copy.
+    private var prevMetaBuf: ByteArray? = null
+    private var prevPalBuf: ByteArray? = null
 
     fun update(metaBytes: ByteArray, paletteHistoryBytes: ByteArray?): MotionField {
         val prev = prevMeta
@@ -363,10 +371,22 @@ class MotionFieldTracker {
             }
             combine(diffMotion(prev, metaBytes), pal)
         }
-        prevMeta = metaBytes.copyOf()
+        prevMeta = retain(metaBytes, prevMetaBuf)
+        prevMetaBuf = prevMeta
         // Null clears: never pair a history with the wrong frame.
-        prevPal = paletteHistoryBytes?.copyOf()
+        prevPal = paletteHistoryBytes?.let { retain(it, prevPalBuf) }
+        prevPalBuf = prevPal
         return field
+    }
+
+    /** Copies [src] into [buf] (a fresh array when [buf] is null or
+     *  the wrong size — e.g. the first frame, or a palette history
+     *  whose size changed). The caller keeps the returned array as
+     *  the buffer for the next frame. */
+    private fun retain(src: ByteArray, buf: ByteArray?): ByteArray {
+        val dst = if (buf == null || buf.size != src.size) ByteArray(src.size) else buf
+        src.copyInto(dst)
+        return dst
     }
 
     fun reset() {
