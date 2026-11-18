@@ -191,6 +191,10 @@ fun GameScreen(
             // same ride — either toggle wanting tiles is enough
             // to fetch them (see PlayerSession.deliverTiles).
             ditherInversionEnabled = { renderer.preset.ditherInversionEnabled },
+            // Debanding (Phase 3, gated): same tile frame, same
+            // ride — any of the three toggles wanting tiles is
+            // enough to fetch them.
+            debandingEnabled = { renderer.preset.debandingEnabled },
             onTiles = { tiles -> renderer.setTiles(tiles) },
             // Affine supersampling (Phase 2.5): no separate toggle
             // — affine data rides with layers, and the renderer

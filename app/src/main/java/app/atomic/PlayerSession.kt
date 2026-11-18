@@ -127,6 +127,11 @@ sealed interface SessionState {
  *  (Phase 3, 5.2); read once per frame, like [tileDedupEnabled].
  *  The tile frame serves dedup AND dither inversion — either one
  *  wanting it is enough to fetch it. Defaults to false.
+ * @param debandingEnabled whether debanding is wanted (Phase 3,
+ *  gated); read once per frame, like [ditherInversionEnabled].
+ *  The tile frame serves debanding too (the eligibility reads the
+ *  metadata) — any of the three wanting it is enough to fetch it.
+ *  Defaults to false.
  * @param onTiles called on the emulation thread with each delivered
  *  tile frame, when dedup is on and the core supports it. Any fetch
  *  failure skips tiles for that frame (the renderer falls back to
@@ -149,6 +154,7 @@ class PlayerSession(
     private val onLayers: (LayerFrame) -> Unit = {},
     private val tileDedupEnabled: () -> Boolean = { false },
     private val ditherInversionEnabled: () -> Boolean = { false },
+    private val debandingEnabled: () -> Boolean = { false },
     private val onTiles: (TileFrame) -> Unit = {},
     private val onAffine: (AffineFrame) -> Unit = {},
 ) {
@@ -507,7 +513,8 @@ class PlayerSession(
         if (!layersActive) return
         val wantDedup = runCatching { tileDedupEnabled() }.getOrDefault(false)
         val wantDither = runCatching { ditherInversionEnabled() }.getOrDefault(false)
-        if (!wantDedup && !wantDither) return
+        val wantDeband = runCatching { debandingEnabled() }.getOrDefault(false)
+        if (!wantDedup && !wantDither && !wantDeband) return
         if (!runCatching { Bridge.nativeTilesAvailable() }.getOrDefault(false)) return
         val (grid, versions) = tileBuffers()
         val ok = runCatching {

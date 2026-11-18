@@ -259,6 +259,19 @@ class AtomicGlRenderer(
     private val ditherPalTexturesAllocated = BooleanArray(TileKey.LAYERS)
     private val ditherPalBuffer: ByteBuffer =
         ByteBuffer.allocateDirect(160 * 240).order(ByteOrder.nativeOrder())
+    /** Debanding (Phase 3, gated): one RGBA8 240x160 texture per BG
+     *  layer holding the CPU-ramped plane (the linear-light
+     *  endpoint lerp over the detected gradient regions). Created
+     *  in onSurfaceCreated like the dither palette textures;
+     *  storage is allocated on the first upload per layer, then
+     *  updated with texSubImage2D. NEAREST (the MMPX pass reads
+     *  exact texel values from it, exactly as from the layer
+     *  texture). The upload buffer is reused across frames (one
+     *  direct buffer, not one allocation per layer per frame). */
+    private val debandTextures = IntArray(TileKey.LAYERS)
+    private val debandTexturesAllocated = BooleanArray(TileKey.LAYERS)
+    private val debandBuffer: ByteBuffer =
+        ByteBuffer.allocateDirect(160 * 240 * 4).order(ByteOrder.nativeOrder())
     /** Tile-dedup atlas (Phase 2.2): one shared 1024x1024 RGBA8
      *  texture + FBO, 16x16 slots -> 4,096 slots. Created in
      *  onSurfaceCreated like the layer textures; storage is
@@ -376,10 +389,14 @@ class AtomicGlRenderer(
      *  out of the layer path — the composite already resamples to
      *  the game area. The dither marker appears when dither
      *  inversion is on (Phase 3, 5.2): eligible layers take the
-     *  dither pass at 1x before their MMPX pass. */
+     *  dither pass at 1x before their MMPX pass. The deband marker
+     *  appears when debanding is on (Phase 3, gated): eligible
+     *  layers take the deband ramp at 1x before their MMPX pass
+     *  (and before the dither pass when both run). */
     fun layerChainName(): String {
         val dither = if (host.preset.ditherInversionEnabled) "dither>" else ""
-        return "gl:layers>$dither" + "layerupscale2x>composite>rcas"
+        val deband = if (host.preset.debandingEnabled) "deband>" else ""
+        return "gl:layers>$deband$dither" + "layerupscale2x>composite>rcas"
     }
 
     // ---- Pass lists -------------------------------------------------
@@ -448,6 +465,12 @@ class AtomicGlRenderer(
         // each layer.
         for (i in ditherPalTextures.indices) ditherPalTextures[i] = createSourceTexture()
         ditherPalTexturesAllocated.fill(false)
+        // Debanding (Phase 3, gated): a fresh context means empty
+        // debanded-plane textures, so the per-layer allocation
+        // state resets with them — the next deband upload re-fills
+        // each layer.
+        for (i in debandTextures.indices) debandTextures[i] = createSourceTexture()
+        debandTexturesAllocated.fill(false)
         // Tile-dedup atlas (Phase 2.2): a fresh context means every
         // texture ID is dead, so the atlas texture + FBO are rebuilt
         // here and the slot table is dropped with them (§3.4:
@@ -578,16 +601,18 @@ class AtomicGlRenderer(
         // the layer frame, and only when the preset wants dedup.
         // Dither inversion (Phase 3, 5.2) needs the same tile
         // frame (grid + flags + HOFS for the palette plane), so
-        // the fetch widens to dedup OR dither. A missing tile
-        // frame is not an error — the layer chain just runs
-        // without dedup / inversion for the frame.
+        // the fetch widens to dedup OR dither. Debanding (Phase 3,
+        // gated) needs it too (the eligibility reads the metadata).
+        // A missing tile frame is not an error — the layer chain just runs
+        // without dedup / inversion / debanding for the frame.
         // Affine supersampling (Phase 2.5): the affine frame rides
         // alongside the layer frame too. A missing affine frame is
         // not an error — affine layers just take the MMPX pass for
         // the frame.
         val layers = if (host.preset.layersEnabled) host.pendingLayers else null
         val tiles = if (host.preset.layersEnabled &&
-            (host.preset.tileDedupEnabled || host.preset.ditherInversionEnabled)
+            (host.preset.tileDedupEnabled || host.preset.ditherInversionEnabled ||
+                host.preset.debandingEnabled)
         ) {
             host.pendingTiles
         } else {
@@ -671,7 +696,7 @@ class AtomicGlRenderer(
             // does not use it; clear it so it does not linger.
             if (bitmap != null) host.clearPendingFrame(bitmap)
             frameCount++
-            runCatching { runLayerChain(tileData, affineEligible, bitmapEligible) }.onFailure { e ->
+            runCatching { runLayerChain(tileData, affineEligible, bitmapEligible, layers) }.onFailure { e ->
                 Log.w(TAG, "layer chain failed, falling back to plain bitmap", e)
                 failed = true
                 host.onGlFailed()
@@ -842,6 +867,7 @@ class AtomicGlRenderer(
         tileData: TileFrameData?,
         affineEligible: BooleanArray,
         bitmapEligible: BooleanArray,
+        layers: LayerFrame,
     ) {
         val preset = host.preset
         val resolvedHeight = resolveTargetHeight(
@@ -921,6 +947,32 @@ class AtomicGlRenderer(
         } else {
             BooleanArray(TileKey.LAYERS)
         }
+        // Debanding (Phase 3, gated): the deband scope IS the
+        // dither scope (mode 0/1 text layers, mosaic-free, enabled,
+        // constant mode) — the same eligibility function, read from
+        // this frame's metadata. Detection runs up front, once per
+        // eligible layer per frame, on the raw RGBA8 plane — the
+        // producer prediction below needs to know whether the layer
+        // will be debanded. A layer with no region takes the plain
+        // MMPX path, byte-identical to today. A missing tile frame
+        // means no debanding this frame (the eligibility needs the
+        // metadata). Stamped layers are skipped: debanding is not
+        // applied to them in v1 (same limitation as 5.2 §3.2).
+        val debandEligible = if (tileData != null && preset.debandingEnabled) {
+            Debanding.debandEligibleLayers(tileData.metaBytes)
+        } else {
+            BooleanArray(TileKey.LAYERS)
+        }
+        val debandRegions = arrayOfNulls<List<Debanding.GradientRegion>>(TileKey.LAYERS)
+        for (i in 0 until TileKey.LAYERS) {
+            if (!debandEligible[i]) continue
+            if (eligible[i] && dedupData != null) continue
+            val plane = IntArray(Debanding.PLANE_WIDTH * Debanding.PLANE_HEIGHT)
+            layers.layers[i].duplicate().order(ByteOrder.nativeOrder())
+                .asIntBuffer().get(plane)
+            val regions = Debanding.detectRegions(plane)
+            if (regions.isNotEmpty()) debandRegions[i] = regions
+        }
         if (preset.temporalStabilisationEnabled != lastTemporalEnabled) {
             reuseValid.fill(false)
             lastTemporalEnabled = preset.temporalStabilisationEnabled
@@ -936,7 +988,15 @@ class AtomicGlRenderer(
                 // so a toggle flip or eligibility flip changes the
                 // producer and 5.5 can never serve a texture
                 // rendered under the other inversion state.
+                // Debanding (Phase 3, gated): same argument — a
+                // layer with a detected region is debanded at 1x
+                // before its MMPX pass (and before the dither pass
+                // when both run), so the deband state is part of
+                // the producer identity too.
+                i < TileKey.LAYERS && ditherEligible[i] && tileData != null &&
+                    debandRegions[i] != null -> PRODUCER_MMPX_DITHER_DEBAND
                 i < TileKey.LAYERS && ditherEligible[i] && tileData != null -> PRODUCER_MMPX_DITHER
+                i < TileKey.LAYERS && debandRegions[i] != null -> PRODUCER_MMPX_DEBAND
                 else -> PRODUCER_MMPX
             }
         }
@@ -1008,12 +1068,38 @@ class AtomicGlRenderer(
                     // mode). The dither pass renders into a pool 1x
                     // target; the FrameTargetPool guarantees it is
                     // not handed out twice in one frame.
-                    val ditherTex = drawDitherPass(i, tileData)
+                    // Debanding (Phase 3, gated): when the layer
+                    // also has a detected region, the ramp runs
+                    // FIRST on the raw plane (CPU, uploaded into
+                    // the deband texture) and the dither pass reads
+                    // the debanded texture instead of the layer
+                    // texture. The two are disjoint by construction
+                    // (E5a), so the sequential composition is safe.
+                    val sourceTex = if (debandRegions[i] != null) {
+                        drawDebandPass(i, layers, debandRegions[i]!!)
+                    } else {
+                        layerTextures[i]
+                    }
+                    val ditherTex = drawDitherPass(i, tileData, sourceTex)
                     drawPass(
                         PassSpec("layerupscale2x", "common.vert", "layer-upscale-2x.frag", 2f, 2f),
                         ditherTex, GAME_WIDTH, GAME_HEIGHT, target,
                     )
-                    actualProducer = PRODUCER_MMPX_DITHER
+                    actualProducer = if (debandRegions[i] != null) {
+                        PRODUCER_MMPX_DITHER_DEBAND
+                    } else {
+                        PRODUCER_MMPX_DITHER
+                    }
+                } else if (i < TileKey.LAYERS && debandRegions[i] != null) {
+                    // Debanding only: ramp the raw plane at 1x,
+                    // then MMPX-upscale from the debanded texture
+                    // instead of the layer texture.
+                    val debandTex = drawDebandPass(i, layers, debandRegions[i]!!)
+                    drawPass(
+                        PassSpec("layerupscale2x", "common.vert", "layer-upscale-2x.frag", 2f, 2f),
+                        debandTex, GAME_WIDTH, GAME_HEIGHT, target,
+                    )
+                    actualProducer = PRODUCER_MMPX_DEBAND
                 } else {
                     drawPass(
                         PassSpec("layerupscale2x", "common.vert", "layer-upscale-2x.frag", 2f, 2f),
@@ -1312,7 +1398,52 @@ class AtomicGlRenderer(
      * itself; the FrameTargetPool guarantees it is not handed out
      * twice in one frame.
      */
-    private fun drawDitherPass(layer: Int, tileData: TileFrameData): Int {
+    /**
+     * Debanding (Phase 3, gated): ramp one layer's raw RGBA8 plane
+     * over its detected gradient regions (linear-light endpoint
+     * lerp, the 2.4 rule) and upload the debanded plane into the
+     * layer's deband texture. Returns the deband texture, which the
+     * MMPX pass (or the dither pass, when both run) reads instead of
+     * layerTextures[i]. Only called for layers with a detected
+     * region — a layer with no region takes the plain MMPX path,
+     * byte-identical to today. The plane is read from a duplicate,
+     * so no position/limit is disturbed (the hashLayerPlane idiom).
+     */
+    private fun drawDebandPass(
+        layer: Int,
+        layers: LayerFrame,
+        regions: List<Debanding.GradientRegion>,
+    ): Int {
+        val plane = IntArray(Debanding.PLANE_WIDTH * Debanding.PLANE_HEIGHT)
+        layers.layers[layer].duplicate().order(ByteOrder.nativeOrder())
+            .asIntBuffer().get(plane)
+        val debanded = Debanding.rampPlane(plane, regions)
+        debandBuffer.clear()
+        debandBuffer.asIntBuffer().put(debanded)
+        debandBuffer.position(0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, debandTextures[layer])
+        if (!debandTexturesAllocated[layer]) {
+            GLES30.glTexImage2D(
+                GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8,
+                GAME_WIDTH, GAME_HEIGHT, 0,
+                GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, debandBuffer,
+            )
+            debandTexturesAllocated[layer] = true
+        } else {
+            GLES30.glTexSubImage2D(
+                GLES30.GL_TEXTURE_2D, 0, 0, 0,
+                GAME_WIDTH, GAME_HEIGHT,
+                GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, debandBuffer,
+            )
+        }
+        return debandTextures[layer]
+    }
+
+    private fun drawDitherPass(
+        layer: Int,
+        tileData: TileFrameData,
+        sourceTexture: Int = layerTextures[layer],
+    ): Int {
         val plane = DitherInversion.palettePlane(
             tileData.grid, tileData.flags[layer], tileData.bgHofs[layer], layer,
         )
@@ -1335,14 +1466,14 @@ class AtomicGlRenderer(
             )
         }
         val target = getTarget(
-            GAME_WIDTH, GAME_HEIGHT, layerTextures[layer], linearFilter = false,
+            GAME_WIDTH, GAME_HEIGHT, sourceTexture, linearFilter = false,
         )
         val program = getProgram("common.vert", "dither-invert.frag")
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, target.fbo)
         GLES30.glViewport(0, 0, target.width, target.height)
         GLES30.glUseProgram(program.id)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, layerTextures[layer])
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTexture)
         setSampler(program.id, "uTexture", 0)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, ditherPalTextures[layer])

@@ -131,6 +131,18 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_DITHER_INVERSION_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_DITHER_INVERSION_ENABLED, value).apply()
 
+    /**
+     * Debanding (Phase 3, gated): smooth the visible steps in large
+     * gradients (skies, fades) that come from only 32 levels per
+     * channel — detected in palette space, applied only to true
+     * gradients, never blindly. Default ON. Inert when layers are
+     * off. Applies on the next game launch, like the other display
+     * settings. A per-game preset may override it.
+     */
+    var debandingEnabled: Boolean
+        get() = prefs.getBoolean(KEY_DEBANDING_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_DEBANDING_ENABLED, value).apply()
+
     /** Audio volume, 0..100 percent. Placeholder wiring: the player
      *  reads this when it builds its AudioTrack in a later build. */
     var volumePercent: Int
@@ -146,6 +158,7 @@ class SettingsStore(context: Context) {
         tileDedupEnabled = tileDedupEnabled,
         temporalStabilisationEnabled = temporalStabilisationEnabled,
         ditherInversionEnabled = ditherInversionEnabled,
+        debandingEnabled = debandingEnabled,
     )
 
     companion object {
@@ -157,6 +170,7 @@ class SettingsStore(context: Context) {
         const val KEY_TILE_DEDUP_ENABLED = "tile_dedup_enabled"
         const val KEY_TEMPORAL_STABILISATION_ENABLED = "temporal_stabilisation_enabled"
         const val KEY_DITHER_INVERSION_ENABLED = "dither_inversion_enabled"
+        const val KEY_DEBANDING_ENABLED = "debanding_enabled"
         const val KEY_VOLUME = "volume"
     }
 }
@@ -180,6 +194,7 @@ fun SettingsScreen(
     var tileDedupEnabled by remember { mutableStateOf(settings.tileDedupEnabled) }
     var temporalStabilisationEnabled by remember { mutableStateOf(settings.temporalStabilisationEnabled) }
     var ditherInversionEnabled by remember { mutableStateOf(settings.ditherInversionEnabled) }
+    var debandingEnabled by remember { mutableStateOf(settings.debandingEnabled) }
     var volume by remember { mutableFloatStateOf(settings.volumePercent.toFloat()) }
     var notice by remember { mutableStateOf<String?>(null) }
 
@@ -298,6 +313,23 @@ fun SettingsScreen(
             "Replaces checkerboard dither on background layers with " +
                 "the exact intended colour — smoother gradients on " +
                 "dithered games. Needs per-layer framebuffers on. " +
+                "Applies on the next launch.",
+            color = AtomicColors.muted,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        ToggleRow(
+            label = "Debanding",
+            checked = debandingEnabled,
+            onChange = {
+                debandingEnabled = it
+                settings.debandingEnabled = it
+            },
+        )
+        Text(
+            "Smooths visible steps in large gradients (skies, fades) " +
+                "— only where the picture is a true gradient, never " +
+                "on flat art. Needs per-layer framebuffers on. " +
                 "Applies on the next launch.",
             color = AtomicColors.muted,
             fontSize = 13.sp,

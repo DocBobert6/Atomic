@@ -50,6 +50,14 @@ data class GamePreset(
      * Inert when layers are off.
      */
     val ditherInversionEnabled: Boolean? = null,
+    /**
+     * Debanding (Phase 3, gated): smooth the visible steps in large
+     * gradients (skies, fades) that come from only 32 levels per
+     * channel — detected in palette space, applied only to true
+     * gradients, never blindly. Null = use the global default (on).
+     * Inert when layers are off.
+     */
+    val debandingEnabled: Boolean? = null,
 )
 
 /** Global display defaults, as stored by Settings. */
@@ -76,6 +84,12 @@ data class GlobalDisplayDefaults(
      *  invert, chessboard/brick/text do not, and no real-dump layer
      *  inverts over 5%). Inert when layers are off. */
     val ditherInversionEnabled: Boolean = true,
+    /** Debanding (Phase 3, gated). Default ON (decided 2026-11-18:
+     *  the host proof passed every row — skies fire, cel/brick/text/
+     *  cylinder do not, the chain fix is measured, and the verdicts
+     *  are warp-identical under gamma 0.9/1.1). Inert when layers
+     *  are off. */
+    val debandingEnabled: Boolean = true,
 )
 
 object PresetStore {
@@ -116,6 +130,8 @@ object PresetStore {
                 ?: defaults.temporalStabilisationEnabled,
             ditherInversionEnabled = preset.ditherInversionEnabled
                 ?: defaults.ditherInversionEnabled,
+            debandingEnabled = preset.debandingEnabled
+                ?: defaults.debandingEnabled,
         )
 
     data class ResolvedPreset(
@@ -127,6 +143,7 @@ object PresetStore {
         val tileDedupEnabled: Boolean = false,
         val temporalStabilisationEnabled: Boolean = true,
         val ditherInversionEnabled: Boolean = true,
+        val debandingEnabled: Boolean = true,
     )
 
     /** Minimal JSON writer for the known keys. */
@@ -139,6 +156,7 @@ object PresetStore {
         preset.tileDedupEnabled?.let { parts += "\"tileDedupEnabled\":$it" }
         preset.temporalStabilisationEnabled?.let { parts += "\"temporalStabilisationEnabled\":$it" }
         preset.ditherInversionEnabled?.let { parts += "\"ditherInversionEnabled\":$it" }
+        preset.debandingEnabled?.let { parts += "\"debandingEnabled\":$it" }
         return "{${parts.joinToString(",")}}"
     }
 
@@ -152,10 +170,11 @@ object PresetStore {
         val tileDedupEnabled = booleanValue(json, "tileDedupEnabled")
         val temporalStabilisationEnabled = booleanValue(json, "temporalStabilisationEnabled")
         val ditherInversionEnabled = booleanValue(json, "ditherInversionEnabled")
+        val debandingEnabled = booleanValue(json, "debandingEnabled")
         return GamePreset(
             upscaler, colorCorrection, deDither, layersEnabled,
             tileDedupEnabled, temporalStabilisationEnabled,
-            ditherInversionEnabled,
+            ditherInversionEnabled, debandingEnabled,
         )
     }
 

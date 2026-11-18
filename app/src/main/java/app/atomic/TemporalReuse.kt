@@ -50,6 +50,18 @@ const val PRODUCER_BITMAP = 3
  *  a texture rendered under the other inversion state. */
 const val PRODUCER_MMPX_DITHER = 4
 
+/** Phase 3, debanding: the layer was debanded (CPU ramp) before its
+ *  MMPX pass. Debanding state is part of the producer identity, the
+ *  same argument as dither: a toggle flip or a region appearing /
+ *  disappearing changes the producer, so 5.5 can never serve a
+ *  texture rendered under the other debanding state. */
+const val PRODUCER_MMPX_DEBAND = 5
+
+/** Phase 3, debanding + dither: the layer was debanded first and
+ *  then dither-inverted before its MMPX pass. The two passes are
+ *  disjoint by construction (E5a) and compose sequentially. */
+const val PRODUCER_MMPX_DITHER_DEBAND = 6
+
 /**
  * FNV-1a-64 over a layer plane's bytes, in memory order. Read as
  * u64 words (`duplicate().asLongBuffer()`, 19,200 words) with each

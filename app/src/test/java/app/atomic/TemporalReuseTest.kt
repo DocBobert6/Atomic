@@ -398,6 +398,51 @@ class TemporalReuseTest {
     }
 
     @Test
+    fun debandProducerChangeBlocksReuse() {
+        // Phase 3, debanding: debanding state is part of the
+        // producer identity — a toggle flip (MMPX -> MMPX_DEBAND)
+        // with an unchanged plane must NOT reuse that frame.
+        val tracker = TemporalReuseTracker()
+        val hashes = hashesOf(zeroPlane())
+        tracker.update(allStaticField(), hashes, mmpxProducers(), 7, 3, true)
+        val deband = IntArray(MOTION_LAYERS) { PRODUCER_MMPX }
+        deband[1] = PRODUCER_MMPX_DEBAND
+        val out = tracker.update(allStaticField(), hashes, deband, 7, 3, true)
+        assertTrue(out[0])
+        assertFalse(out[1])
+    }
+
+    @Test
+    fun debandProducerStableReuses() {
+        // ...and once the deband producer is the stored one, reuse
+        // resumes the next frame.
+        val tracker = TemporalReuseTracker()
+        val hashes = hashesOf(zeroPlane())
+        val deband = IntArray(MOTION_LAYERS) { PRODUCER_MMPX_DEBAND }
+        val out = secondDecision(tracker, allStaticField(), hashes, deband)
+        assertTrue(out.all { it })
+    }
+
+    @Test
+    fun ditherDebandProducerChangeBlocksReuse() {
+        // The combined producer (deband first, then dither-invert)
+        // is its own identity: MMPX_DITHER -> MMPX_DITHER_DEBAND
+        // with an unchanged plane must NOT reuse that frame, and
+        // reuse resumes once it is the stored producer.
+        val tracker = TemporalReuseTracker()
+        val hashes = hashesOf(zeroPlane())
+        val dither = IntArray(MOTION_LAYERS) { PRODUCER_MMPX_DITHER }
+        tracker.update(allStaticField(), hashes, dither, 7, 3, true)
+        val both = IntArray(MOTION_LAYERS) { PRODUCER_MMPX_DITHER }
+        both[1] = PRODUCER_MMPX_DITHER_DEBAND
+        val out = tracker.update(allStaticField(), hashes, both, 7, 3, true)
+        assertTrue(out[0])
+        assertFalse(out[1])
+        val stable = secondDecision(tracker, allStaticField(), hashes, both)
+        assertTrue(stable.all { it })
+    }
+
+    @Test
     fun timingPrint() {
         // Reported, not asserted (CI must never flake on timing).
         val plane = zeroPlane()
