@@ -33,6 +33,17 @@
 // conversion. When tiles are unavailable the bridge reports false and
 // the app falls back to the full-screen MMPX pass for the frame.
 //
+// Affine supersampling (Phase 2.5): the header also exports the
+// game's VRAM (96 KB), the per-scanline palette history (160 rows x
+// 512 mColor entries) and the invalidation state (VRAM version,
+// epoch, 32 palette generations). nativeAffineAvailable /
+// nativeGetAffine expose it: VRAM and versions copy straight into
+// the caller's direct ByteBuffers, the palette history is converted
+// mColor -> RGBA8888 like the layer colours (colour-corrected when
+// the core's correction is on, same LUT as the layer planes). When
+// affine data is unavailable the bridge reports false and the app
+// falls back to the full-screen MMPX pass for the frame.
+//
 // Rules this file lives by:
 //   * Every libretro call runs under g_coreMutex, so UI-thread calls
 //     (save states, battery saves, options) can never race the
@@ -130,6 +141,20 @@ uint8_t g_layerFlags[kLayerCount][kFramePixels];
 constexpr int kTileGridBytes = 81920;
 constexpr int kTileVersionsBytes =
     (ATOMIC_TILES_PALETTE_GENS + ATOMIC_TILES_VRAM_SLOTS) * 4 + 4 + 4;
+
+// Affine supersampling (Phase 2.5): the game's VRAM (98304 bytes),
+// the per-scanline palette history (160 rows x 512 mColor entries,
+// converted to RGBA8888 like the layer colours), and the
+// invalidation state (VRAM version + epoch + 32 palette
+// generations, 136 bytes). The palette history needs a temp buffer
+// for the core's mColor values (BSS, like the layer colours, so a
+// 160 KB frame never sits on the stack); VRAM and versions copy
+// straight into the caller's direct ByteBuffers.
+constexpr int kAffineVramBytes = ATOMIC_AFFINE_VRAM_SIZE;
+constexpr int kAffinePaletteEntries =
+    ATOMIC_AFFINE_PALETTE_ROWS * ATOMIC_AFFINE_PALETTE_COLS;
+constexpr int kAffineVersionsBytes = ATOMIC_AFFINE_VERSIONS_COUNT * 4;
+uint16_t g_affinePaletteHistory[kAffinePaletteEntries];
 
 // Audio ring: 65536 stereo frames (~1 s at the core's 65536 Hz).
 // Written by the core's audio callback (emu thread), drained by
@@ -1149,6 +1174,86 @@ Java_app_atomic_Bridge_nativeGetTiles(JNIEnv* env, jobject /* thiz */,
     uint32_t* flags = epoch + 1;
     if (!atomic_tiles_get_versions(palGen, vramGen, epoch, flags)) {
         return JNI_FALSE;
+    }
+    return JNI_TRUE;
+}
+
+// ------------------------------------------------------------------
+// Affine supersampling (Phase 2.5).
+// ------------------------------------------------------------------
+
+JNIEXPORT jboolean JNICALL
+Java_app_atomic_Bridge_nativeAffineAvailable(JNIEnv* /* env */, jobject /* thiz */) {
+    std::lock_guard<std::mutex> lock(g_coreMutex);
+    return atomic_affine_available() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_app_atomic_Bridge_nativeGetAffine(JNIEnv* env, jobject /* thiz */,
+                                       jobject vram, jobject paletteHistory,
+                                       jobject versions) {
+    // One direct ByteBuffer with the game's VRAM (98304 bytes), one
+    // with the per-scanline palette history (160*512 RGBA8888
+    // bytes), one with the invalidation state (136 bytes: VRAM
+    // version, epoch, 32 palette generations). Fills them from the
+    // core for the frame retro_run just produced. Returns false when
+    // affine data is unavailable (caller falls back to the
+    // full-screen MMPX pass for the frame) or the buffers are too
+    // small / not direct.
+    if (vram == nullptr || paletteHistory == nullptr ||
+        versions == nullptr) {
+        return JNI_FALSE;
+    }
+    uint8_t* vramDst =
+        static_cast<uint8_t*>(env->GetDirectBufferAddress(vram));
+    if (vramDst == nullptr) return JNI_FALSE;
+    uint8_t* palDst =
+        static_cast<uint8_t*>(env->GetDirectBufferAddress(paletteHistory));
+    if (palDst == nullptr) return JNI_FALSE;
+    uint8_t* versionsDst =
+        static_cast<uint8_t*>(env->GetDirectBufferAddress(versions));
+    if (versionsDst == nullptr) return JNI_FALSE;
+
+    std::lock_guard<std::mutex> lock(g_coreMutex);
+    clearError();
+    // The sizes are a core contract: if the core ever changes one,
+    // refuse rather than write a mismatched layout into the caller's
+    // buffer.
+    if (atomic_affine_vram_size() !=
+            static_cast<size_t>(kAffineVramBytes) ||
+        atomic_affine_palette_history_size() !=
+            static_cast<size_t>(kAffinePaletteEntries * 2) ||
+        atomic_affine_versions_size() !=
+            static_cast<size_t>(kAffineVersionsBytes)) {
+        setError("Affine data size changed in the core.");
+        return JNI_FALSE;
+    }
+    if (env->GetDirectBufferCapacity(vram) <
+            static_cast<jlong>(kAffineVramBytes) ||
+        env->GetDirectBufferCapacity(paletteHistory) <
+            static_cast<jlong>(kAffinePaletteEntries * 4) ||
+        env->GetDirectBufferCapacity(versions) <
+            static_cast<jlong>(kAffineVersionsBytes)) {
+        return JNI_FALSE;
+    }
+    uint32_t vramVersion = 0;
+    if (!atomic_affine_get_vram(vramDst, &vramVersion)) return JNI_FALSE;
+    if (!atomic_layers_get_palette_history(g_affinePaletteHistory)) {
+        return JNI_FALSE;
+    }
+    if (!atomic_affine_get_versions(
+            reinterpret_cast<uint32_t*>(versionsDst))) {
+        return JNI_FALSE;
+    }
+    // Convert mColor (RGB565 layout) -> RGBA8888, the same expansion
+    // as the layer conversion. The palette texture is colour-only,
+    // so the alpha is opaque.
+    for (int p = 0; p < kAffinePaletteEntries; ++p) {
+        const uint32_t argb = convertRgb565(g_affinePaletteHistory[p]);
+        palDst[p * 4 + 0] = static_cast<uint8_t>((argb >> 16) & 0xFF);
+        palDst[p * 4 + 1] = static_cast<uint8_t>((argb >> 8) & 0xFF);
+        palDst[p * 4 + 2] = static_cast<uint8_t>(argb & 0xFF);
+        palDst[p * 4 + 3] = 0xFF;
     }
     return JNI_TRUE;
 }

@@ -70,6 +70,22 @@ object Bridge {
         grid: java.nio.ByteBuffer,
         versions: java.nio.ByteBuffer,
     ): Boolean
+    // Affine supersampling (Phase 2.5). nativeGetAffine fills one
+    // direct ByteBuffer with the game's 96 KB VRAM (raw bytes), one
+    // with the per-scanline palette history (160 rows x 512 entries,
+    // RGBA8888 — the core's mColor values expanded like the layer
+    // conversion, colour-corrected when the core's correction is
+    // on), and one with the invalidation state (VRAM version +
+    // epoch + 32 palette generations, 136 bytes). Returns false
+    // when affine data is unavailable (the caller falls back to
+    // the full-screen MMPX pass for the frame). Call after
+    // nativeGetLayers, on the emulation thread, when layers are on.
+    external fun nativeAffineAvailable(): Boolean
+    external fun nativeGetAffine(
+        vram: java.nio.ByteBuffer,
+        paletteHistory: java.nio.ByteBuffer,
+        versions: java.nio.ByteBuffer,
+    ): Boolean
     external fun nativeReadAudio(samples: ShortArray, maxFrames: Int): Int
     external fun nativeSetAudioDiscard(discard: Boolean)
     external fun nativeSetInput(mask: Int)

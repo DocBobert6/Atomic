@@ -169,6 +169,33 @@ class TileFrame(
     }
 }
 
+/** One frame of affine-supersampling data (Phase 2.5): the game's
+ *  VRAM (98304 bytes, raw), the per-scanline palette history (160
+ *  rows x 512 entries, RGBA8888, 327680 bytes), and the
+ *  invalidation state (136 bytes). The buffers are owned by the
+ *  session and double-buffered there; the GL thread uploads them
+ *  on the frame they arrive, before the session reuses that set.
+ *  Layout of [versions] (u32s, native order): VRAM version [0],
+ *  epoch [1], palette generations [2..33]. */
+class AffineFrame(
+    val vram: ByteBuffer,
+    val paletteHistory: ByteBuffer,
+    val versions: ByteBuffer,
+) {
+    companion object {
+        const val VRAM_BYTES = 98304
+        const val PALETTE_ROWS = 160
+        const val PALETTE_COLS = 512
+        const val PALETTE_HISTORY_BYTES = PALETTE_ROWS * PALETTE_COLS * 4 // 327680
+        const val PALETTE_GENS = 32
+        const val VERSIONS_U32 = 2 + PALETTE_GENS // 34
+        const val VERSIONS_BYTES = VERSIONS_U32 * 4 // 136
+        const val VRAM_VERSION_INDEX = 0
+        const val EPOCH_INDEX = 1
+        const val PALETTE_GENS_INDEX = 2
+    }
+}
+
 /**
  * Frame sink + GL host. The session calls [setFrame] once per
  * emulated frame; the GL view renders on demand (RENDERMODE_WHEN_DIRTY)
@@ -216,6 +243,16 @@ class DisplayRenderer {
      *  layer chain runs without dedup (the full-screen MMPX pass). */
     @Volatile
     var pendingTiles: TileFrame? = null
+        private set
+
+    /** The next affine frame for the GL thread, or null. Set by the
+     *  session when layers are on and the core delivered affine
+     *  data; the GL thread uploads it alongside [pendingLayers]
+     *  and clears the slot. Null means "no affine data for this
+     *  frame" — affine layers just take the MMPX pass for the
+     *  frame. */
+    @Volatile
+    var pendingAffine: AffineFrame? = null
         private set
 
     /** True once the GL chain has failed; the player falls back to the
@@ -268,6 +305,21 @@ class DisplayRenderer {
      *  clears the pending slot if no newer tile frame has arrived. */
     fun clearPendingTiles(frame: TileFrame) {
         if (pendingTiles === frame) pendingTiles = null
+    }
+
+    /** Hands an affine frame to the GL thread (Phase 2.5). The
+     *  affine frame rides alongside its layer frame; the GL thread
+     *  uploads it on the frame it arrives. */
+    fun setAffine(frame: AffineFrame) {
+        pendingAffine = frame
+        glView?.requestRender()
+    }
+
+    /** Called by the GL thread once it has uploaded [frame]. Only
+     *  clears the pending slot if no newer affine frame has
+     *  arrived. */
+    fun clearPendingAffine(frame: AffineFrame) {
+        if (pendingAffine === frame) pendingAffine = null
     }
 
     /** Called by the GL view's owner once the view exists. */

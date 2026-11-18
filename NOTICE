@@ -19,8 +19,9 @@ Mozilla Public License, version 2.0 (MPL-2.0).
 
 Source for the core, as used by Atomic, is available at
 https://github.com/DocBobert6/mgba
-(pinned commit 3644ff5fd1eec052d17c5b7e172b7661c715c693, mGBA 0.11.0
-plus the Atomic Phase 2.1 per-layer framebuffer patch; see CORE.md).
+(pinned commit 815c904b86e3a30d448a5cf944e4571c76b0ee5a, mGBA 0.11.0
+plus the Atomic Phase 2.1 per-layer framebuffer, Phase 2.2
+tile-dedup and Phase 2.5 affine-supersampling patches; see CORE.md).
 The core is built from that fork.
 
 Kotlin and AndroidX runtime

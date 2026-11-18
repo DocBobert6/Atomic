@@ -19,7 +19,8 @@ import java.nio.ByteOrder
 // 82 bgPriority[4] u8, 86 bgEnabled[4] u8, 90 winEndX[5] u8,
 // 95 winControl[5] u8, 100 winoutControl u8, 101 objwinControl u8,
 // 102 objwinMask[30] u8 (LSB-first: bit x&7 of byte x>>3),
-// 132 reserved[12] u8.
+// 132 bgCnt[2] u16 (Phase 2.5: BG2CNT/BG3CNT map geometry),
+// 136 reserved[8] u8.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /** One scanline's metadata, decoded from 144 bytes. */
@@ -52,6 +53,12 @@ data class ScanlineMeta(
     val winoutControl: Int,
     val objwinControl: Int,
     val objwinMask: ByteArray,
+    /** BG2CNT/BG3CNT (Phase 2.5): the affine map geometry. Zero
+     *  means "unknown" (an old dump, or a scanline never
+     *  snapshotted) — an affine layer with bgCnt 0 falls back to
+     *  the MMPX pass (see [affineEligibleLayers]). Defaults to
+     *  unknown, so test-constructed metas need not pass it. */
+    val bgCnt: IntArray = IntArray(2),
 ) {
     /** DISPCNT bit 15: the OBJWIN slow path is in use. */
     val slow: Int get() = (dispcnt shr 15) and 1
@@ -120,13 +127,16 @@ data class ScanlineMeta(
             val objwinControl = b.get().toInt() and 0xFF
             val objwinMask = ByteArray(30)
             b.get(objwinMask)
+            // Phase 2.5: bgCnt[2] at offset 132; the remaining 8
+            // bytes (136..143) stay reserved.
+            val bgCnt = IntArray(2) { b.short.toInt() and 0xFFFF }
             return ScanlineMeta(
                 dispcnt, bldcnt, bldalpha, bldy, backdrop, mosaic,
                 bgRefX, bgRefY, bgSx, bgSy, bgHofs, bgVofs,
                 bgPa, bgPb, bgPc, bgPd,
                 blendEffect, forceTarget1, forcedBlank, stereo, nWindows,
                 bgPriority, bgEnabled, winEndX, winControl,
-                winoutControl, objwinControl, objwinMask,
+                winoutControl, objwinControl, objwinMask, bgCnt,
             )
         }
     }
@@ -160,7 +170,8 @@ data class ScanlineMeta(
             winControl.contentEquals(other.winControl) &&
             winoutControl == other.winoutControl &&
             objwinControl == other.objwinControl &&
-            objwinMask.contentEquals(other.objwinMask)
+            objwinMask.contentEquals(other.objwinMask) &&
+            bgCnt.contentEquals(other.bgCnt)
     }
 
     override fun hashCode(): Int {
@@ -192,6 +203,7 @@ data class ScanlineMeta(
         result = 31 * result + winoutControl
         result = 31 * result + objwinControl
         result = 31 * result + objwinMask.contentHashCode()
+        result = 31 * result + bgCnt.contentHashCode()
         return result
     }
 }
@@ -227,3 +239,69 @@ fun resolveLayerMode(
     layersAvailable && hasLayerFrame -> LayerMode.LAYERS
     else -> LayerMode.FALLBACK
 }
+
+/** Whether [layer] is an affine BG layer in display [mode]:
+ *  mode 1 → BG2 only (BG3 is not drawn); mode 2 → BG2 and BG3.
+ *  Modes 3/4/5 use a bitmap BG2, not an affine one (the bitmap
+ *  variant is deferred — Phase 2.5 plan §12). */
+fun isAffineLayer(mode: Int, layer: Int): Boolean = when (mode) {
+    1 -> layer == 2
+    2 -> layer == 2 || layer == 3
+    else -> false
+}
+
+/**
+ * Affine supersampling eligibility (Phase 2.5), per BG layer for
+ * this frame. Reads the raw 160x144 metadata, like
+ * [DedupEligibility.eligibleLayers], so no ScanlineMeta objects
+ * are allocated on the hot path.
+ *
+ * Rules (plan §4 + the 2.2 homogeneity rule):
+ * - The mode must be CONSTANT across all 160 scanlines. A
+ *   mid-frame mode switch falls back for the frame.
+ * - The layer's enable bit must be constant across the frame and
+ *   set — a layer that flips mid-frame, or is off, is not
+ *   eligible.
+ * - The layer's bgCnt must be nonzero on EVERY scanline. Zero
+ *   means "unknown geometry" (an old dump, or a scanline never
+ *   snapshotted) — the shader would read geometry 0 and produce
+ *   garbage for that scanline, so the layer falls back to the
+ *   MMPX pass for the frame.
+ * - Only the mode's affine layers qualify (see [isAffineLayer]).
+ *   A layer that is not eligible keeps its full-screen MMPX pass
+ *   — the layer is never lost, only its supersample.
+ */
+fun affineEligibleLayers(metaBytes: ByteArray): BooleanArray {
+    require(metaBytes.size >= ScanlineMeta.SIZE_BYTES * ScanlineMeta.SCANLINES) {
+        "metadata buffer too small for 160 scanlines"
+    }
+    val elig = BooleanArray(4)
+    var mode = -1
+    val enabledFirst = IntArray(4) { -1 }
+    var enabledConstant = true
+    // bgCnt[2] lives at offset 132 (BG2) and 134 (BG3).
+    val bgCntZero = BooleanArray(4)
+    for (y in 0 until ScanlineMeta.SCANLINES) {
+        val off = y * ScanlineMeta.SIZE_BYTES
+        val m = metaU16At(metaBytes, off) and 0x7
+        if (mode < 0) mode = m else if (m != mode) return elig // mixed mode
+        for (layer in 0 until 4) {
+            val en = metaBytes[off + 86 + layer].toInt() and 0xFF
+            if (enabledFirst[layer] < 0) enabledFirst[layer] = en
+            else if (en != enabledFirst[layer]) enabledConstant = false
+        }
+        if (metaU16At(metaBytes, off + 132) == 0) bgCntZero[2] = true
+        if (metaU16At(metaBytes, off + 134) == 0) bgCntZero[3] = true
+    }
+    if (!enabledConstant) return elig
+    for (layer in 0 until 4) {
+        elig[layer] = isAffineLayer(mode, layer) &&
+            enabledFirst[layer] != 0 && !bgCntZero[layer]
+    }
+    return elig
+}
+
+private fun metaU16At(bytes: ByteArray, off: Int): Int =
+    (bytes[off].toInt() and 0xFF) or
+        ((bytes[off + 1].toInt() and 0xFF) shl 8)
+

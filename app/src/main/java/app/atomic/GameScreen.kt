@@ -188,6 +188,12 @@ fun GameScreen(
             // renderer alongside the layers.
             tileDedupEnabled = { renderer.preset.tileDedupEnabled },
             onTiles = { tiles -> renderer.setTiles(tiles) },
+            // Affine supersampling (Phase 2.5): no separate toggle
+            // — affine data rides with layers, and the renderer
+            // decides per layer from the metadata whether the
+            // affine pass applies. The affine frame rides straight
+            // to the renderer alongside the layers.
+            onAffine = { affine -> renderer.setAffine(affine) },
         )
     }
 

@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.14
+# Atomic 0.1.0-alpha.15
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -14,10 +14,22 @@ composite sample is snapped to that layer's tile-space phase, so
 scrolling backgrounds stop shimmering. Phase 2.4 adds linear-light
 blending to the layer path: the composite resamples and blends in
 linear light, so translucent water, fog, and fade-in/out blends
-are perceptually correct instead of gamma-space mixes.
+are perceptually correct instead of gamma-space mixes. Phase 2.5
+adds affine supersampling to the layer path: affine BG layers are
+evaluated per output pixel at 2x, so rotated and scaled backgrounds
+get smoother diagonals instead of stair-stepped ones.
 
 ## New features
 
+- Affine supersampling for rotated and scaled backgrounds
+  (experimental, rides the per-layer framebuffers toggle — no new
+  setting): when per-layer framebuffers are on, affine BG layers
+  (Mode 1 BG2, Mode 2 BG2/BG3) are evaluated per output pixel at
+  2x intermediate res instead of upscaling the 1x layer, so the
+  diagonals of rotated backgrounds — the Mario Kart road is the
+  test case — come out genuinely smoother instead of stair-stepped.
+  Affine sprites are not supersampled yet, and there is no 4x
+  variant.
 - Tile dedup (experimental, off by default): Settings → Tile
   dedup. When on (and per-layer framebuffers are on), the core
   records a per-layer tile-key grid and the app upscales each
@@ -91,10 +103,12 @@ are perceptually correct instead of gamma-space mixes.
   1080p display.
 - The core is mGBA 0.11.0 plus the Atomic Phase 2.1 patch (per-layer
   capture at the composite funnel, pre-blend colours only, with
-  per-scanline metadata) and the Phase 2.2 patch (per-layer tile-key
-  grid with palette/VRAM versions, recorded at the tile fetch); the
-  composited frame path is untouched, so the Phase 1 picture is
-  unchanged when layers are off.
+  per-scanline metadata), the Phase 2.2 patch (per-layer tile-key
+  grid with palette/VRAM versions, recorded at the tile fetch), and
+  the Phase 2.5 patch (the VRAM, per-scanline palette history and
+  BG2CNT/BG3CNT geometry the affine shader reads, recorded at the
+  per-scanline snapshot); the composited frame path is untouched, so
+  the Phase 1 picture is unchanged when layers are off.
 
 ## Bug fixes
 

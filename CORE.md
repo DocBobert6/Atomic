@@ -7,7 +7,7 @@ with the **mGBA** core, version **0.11.0**.
 
 - Upstream project: https://github.com/mgba-emu/mgba
 - Fork used by Atomic: https://github.com/DocBobert6/mgba (public)
-- Pinned commit: `3644ff5fd1eec052d17c5b7e172b7661c715c693`
+- Pinned commit: `815c904b86e3a30d448a5cf944e4571c76b0ee5a`
 - Licence: Mozilla Public License, version 2.0 (MPL-2.0).
   The core's `LICENSE` file is the full MPL-2.0 text.
 
@@ -18,7 +18,7 @@ checks out the pinned commit, and builds it:
 
 ```
 git clone --filter=blob:none https://github.com/DocBobert6/mgba.git core/mgba
-git -C core/mgba checkout 3644ff5fd1eec052d17c5b7e172b7661c715c693
+git -C core/mgba checkout 815c904b86e3a30d448a5cf944e4571c76b0ee5a
 cmake -S core/mgba -B build-core \
   -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
   -DANDROID_ABI=arm64-v8a \
@@ -110,6 +110,40 @@ those operations: init, load game, run frame, read frame, read audio,
 set input, set option, save states, save RAM, RTC, unload, deinit,
 and the three layer functions (`nativeSetLayersEnabled`,
 `nativeLayersAvailable`, `nativeGetLayers`).
+
+## The Atomic patch (Phase 2.5, alpha.15)
+
+On top of the 2.2 patch (parent commit
+`3644ff5fd1eec052d17c5b7e172b7661c715c693`), on the fork's
+`atomic/phase-2.5` branch, the pinned commit adds affine
+supersampling: the GPU affine rasteriser's raw inputs. The software
+renderer already evaluates affine layers on the CPU per scanline, so
+the patch exports what the app-side shader needs to replay that
+evaluation per output pixel at 2× — nothing is re-implemented in the
+core, and the draw path is untouched. `AtomicSnapshotScanline`
+records the BG2CNT/BG3CNT map geometry (`bgCnt[2]`, at offset 132 of
+the 144-byte metadata struct — the struct stays 144 bytes) and
+memcpys the renderer's 512-entry `normalPalette` into a per-scanline
+palette history (one row per scanline); `WriteVRAM` bumps a VRAM
+version counter alongside the existing VRAM generation. The
+frontend reads the game's VRAM (96 KB) plus the palette history and
+the invalidation state (VRAM version, epoch, 32 palette
+generations).
+
+The patch exposes seven more `atomic_*` functions (nineteen in
+total): `atomic_affine_available`, `atomic_affine_get_vram`,
+`atomic_layers_get_palette_history`, `atomic_affine_get_versions`,
+`atomic_affine_vram_size`, `atomic_affine_palette_history_size`,
+`atomic_affine_versions_size`. The palette history is colour-corrected
+with the same LUT as the layer planes when the core's correction is
+on. The app evaluates affine BG layers (Mode 1 BG2, Mode 2 BG2/BG3)
+per output pixel at 2× in the shader (`affine-upscale-2x.frag`),
+blending the four neighbouring texels in linear light; affine
+sprites and bitmap-mode affine are not exported (no OAM export
+exists, and no affine bitmap content was found to test against), so
+those keep their existing paths. The 4× variant was measured on the
+host and deferred: it scored worse than 2× on the kink metric and
+would need a composite rework for per-layer 960×640 targets.
 
 ## Changing the core
 

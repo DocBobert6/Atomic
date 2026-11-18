@@ -228,6 +228,24 @@ class AtomicGlRenderer(
      *  texelFetch. */
     private var metaTexture = 0
     private var metaTextureAllocated = false
+    /** Affine supersampling (Phase 2.5): the VRAM texture (R8UI,
+     *  256x384 = the game's 96 KB VRAM, one byte per texel) and the
+     *  per-scanline palette texture (RGBA8, 512x160 — one row per
+     *  scanline). Created in onSurfaceCreated like the layer
+     *  textures; storage is allocated on the first upload, then
+     *  updated only when the versions say the data changed. NEAREST
+     *  (the shader fetches exact bytes with texelFetch). The
+     *  version state is reset in onSurfaceCreated with the textures
+     *  (a fresh context means empty textures, whatever the versions
+     *  say). The epoch tracks save-state loads / renderer resets:
+     *  the content may have changed without the versions moving. */
+    private var vramTexture = 0
+    private var vramTextureAllocated = false
+    private var vramVersion: Int? = null
+    private var paletteTexture = 0
+    private var paletteTextureAllocated = false
+    private var paletteGens: IntArray? = null
+    private var affineEpoch: Int? = null
     /** Tile-dedup atlas (Phase 2.2): one shared 1024x1024 RGBA8
      *  texture + FBO, 16x16 slots -> 4,096 slots. Created in
      *  onSurfaceCreated like the layer textures; storage is
@@ -353,6 +371,16 @@ class AtomicGlRenderer(
         layerTexturesAllocated = false
         metaTexture = createSourceTexture()
         metaTextureAllocated = false
+        // Affine supersampling (Phase 2.5): a fresh context means
+        // empty VRAM/palette textures, so the version state resets
+        // with them — the next affine upload re-fills both.
+        vramTexture = createSourceTexture()
+        vramTextureAllocated = false
+        vramVersion = null
+        paletteTexture = createSourceTexture()
+        paletteTextureAllocated = false
+        paletteGens = null
+        affineEpoch = null
         // Tile-dedup atlas (Phase 2.2): a fresh context means every
         // texture ID is dead, so the atlas texture + FBO are rebuilt
         // here and the slot table is dropped with them (§3.4:
@@ -409,12 +437,17 @@ class AtomicGlRenderer(
         // the layer frame, and only when the preset wants dedup.
         // A missing tile frame is not an error — the layer chain
         // just runs without dedup for the frame.
+        // Affine supersampling (Phase 2.5): the affine frame rides
+        // alongside the layer frame too. A missing affine frame is
+        // not an error — affine layers just take the MMPX pass for
+        // the frame.
         val layers = if (host.preset.layersEnabled) host.pendingLayers else null
         val tiles = if (host.preset.layersEnabled && host.preset.tileDedupEnabled) {
             host.pendingTiles
         } else {
             null
         }
+        val affine = if (host.preset.layersEnabled) host.pendingAffine else null
         // Layers off: the atlas holds entries from before the toggle.
         // They would be unreachable anyway (the key carries the
         // palette/VRAM versions and the epoch), but §3.4 requires a
@@ -433,11 +466,26 @@ class AtomicGlRenderer(
                 host.clearPendingTiles(it)
                 runCatching { TileFrameData.from(it, layers) }.getOrNull()
             }
+            // Affine supersampling (Phase 2.5): upload the VRAM +
+            // palette history when the versions say they changed,
+            // and resolve per-layer eligibility from the metadata.
+            // The eligibility read needs the raw meta bytes (they
+            // are not in the tile data when dedup is off), so it
+            // happens here, next to the upload — runLayerChain just
+            // consumes the BooleanArray, like the dedup one.
+            var affineEligible = BooleanArray(4)
+            if (affine != null) {
+                host.clearPendingAffine(affine)
+                uploadAffine(affine)
+                val metaBytes = ByteArray(LayerFrame.META_BYTES)
+                layers.meta.duplicate().get(metaBytes)
+                affineEligible = affineEligibleLayers(metaBytes)
+            }
             // The composited Bitmap arrived too, but the layer chain
             // does not use it; clear it so it does not linger.
             if (bitmap != null) host.clearPendingFrame(bitmap)
             frameCount++
-            runCatching { runLayerChain(tileData) }.onFailure { e ->
+            runCatching { runLayerChain(tileData, affineEligible) }.onFailure { e ->
                 Log.w(TAG, "layer chain failed, falling back to plain bitmap", e)
                 failed = true
                 host.onGlFailed()
@@ -586,7 +634,7 @@ class AtomicGlRenderer(
      * 2x target, and neither fill nor stamp touches
      * [chainNeedsFinalFlip] or the chain pass count.
      */
-    private fun runLayerChain(tileData: TileFrameData?) {
+    private fun runLayerChain(tileData: TileFrameData?, affineEligible: BooleanArray) {
         val preset = host.preset
         val resolvedHeight = resolveTargetHeight(
             preset.renderResolution, surfaceWidth, surfaceHeight,
@@ -654,10 +702,20 @@ class AtomicGlRenderer(
                 false
             }
             if (!stamped) {
-                drawPass(
-                    PassSpec("layerupscale2x", "common.vert", "layer-upscale-2x.frag", 2f, 2f),
-                    layerTextures[i], GAME_WIDTH, GAME_HEIGHT, target,
-                )
+                // Affine supersampling (Phase 2.5): an eligible
+                // affine BG layer takes the affine pass, which
+                // replaces the MMPX pass 1-for-1 for this layer —
+                // the FBO-pass count stays even, so RCAS still
+                // runs with flipV=false. Every other layer takes
+                // the MMPX pass, exactly as before.
+                if (i < TileKey.LAYERS && affineEligible[i]) {
+                    drawAffinePass(i, target)
+                } else {
+                    drawPass(
+                        PassSpec("layerupscale2x", "common.vert", "layer-upscale-2x.frag", 2f, 2f),
+                        layerTextures[i], GAME_WIDTH, GAME_HEIGHT, target,
+                    )
+                }
             }
             layer2x[i] = target.texture
         }
@@ -729,6 +787,132 @@ class AtomicGlRenderer(
             )
         }
         metaTextureAllocated = true
+    }
+
+    // ---- Affine supersampling (Phase 2.5) --------------------------
+
+    /**
+     * Uploads one AffineFrame's VRAM + palette history. Storage is
+     * allocated on the first upload, then updated in place — but
+     * only when the versions say the data changed (the VRAM version
+     * bumps on every VRAM write; the palette generations bump per
+     * 16-entry palette group). The epoch also forces a re-upload:
+     *  on a save-state load / renderer reset the content may have
+     *  changed without the versions moving (the atlas tracks the
+     *  same epoch for the same reason). The bridge writes the
+     *  buffers via raw addresses, so the position/limit are reset
+     *  here before each upload (glTexImage2D reads from the
+     *  buffer's position).
+     */
+    private fun uploadAffine(affine: AffineFrame) {
+        val versions = IntArray(AffineFrame.VERSIONS_U32)
+        affine.versions.duplicate().order(ByteOrder.nativeOrder())
+            .asIntBuffer().get(versions)
+        val vramVersion = versions[AffineFrame.VRAM_VERSION_INDEX]
+        val epoch = versions[AffineFrame.EPOCH_INDEX]
+        val epochChanged = affineEpoch != epoch
+        if (vramVersion != this.vramVersion || epochChanged ||
+            !vramTextureAllocated
+        ) {
+            val buf = affine.vram
+            buf.position(0)
+            buf.limit(buf.capacity())
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, vramTexture)
+            if (!vramTextureAllocated) {
+                GLES30.glTexImage2D(
+                    GLES30.GL_TEXTURE_2D, 0, GLES30.GL_R8UI,
+                    256, 384, 0,
+                    GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_BYTE, buf,
+                )
+            } else {
+                GLES30.glTexSubImage2D(
+                    GLES30.GL_TEXTURE_2D, 0, 0, 0,
+                    256, 384,
+                    GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_BYTE, buf,
+                )
+            }
+            vramTextureAllocated = true
+            this.vramVersion = vramVersion
+        }
+        val palGen = versions.copyOfRange(
+            AffineFrame.PALETTE_GENS_INDEX,
+            AffineFrame.PALETTE_GENS_INDEX + AffineFrame.PALETTE_GENS,
+        )
+        if (paletteGens == null || !paletteGens.contentEquals(palGen) ||
+            epochChanged || !paletteTextureAllocated
+        ) {
+            val buf = affine.paletteHistory
+            buf.position(0)
+            buf.limit(buf.capacity())
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, paletteTexture)
+            if (!paletteTextureAllocated) {
+                GLES30.glTexImage2D(
+                    GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8,
+                    AffineFrame.PALETTE_COLS, AffineFrame.PALETTE_ROWS, 0,
+                    GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, buf,
+                )
+            } else {
+                GLES30.glTexSubImage2D(
+                    GLES30.GL_TEXTURE_2D, 0, 0, 0,
+                    AffineFrame.PALETTE_COLS, AffineFrame.PALETTE_ROWS,
+                    GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, buf,
+                )
+            }
+            paletteTextureAllocated = true
+            paletteGens = palGen
+        }
+        affineEpoch = epoch
+    }
+
+    /**
+     * Draws one affine BG layer's 2x upscale into [target]
+     * (Phase 2.5). Binds the 1x layer texture (the parent pixel's
+     * flag byte), the metadata, the VRAM and the palette-history
+     * textures, plus the layer index. One FBO pass, replacing the
+     * MMPX pass 1-for-1 for this layer. bindAndDraw only handles
+     * two samplers, so this pass has its own binder, following
+     * drawComposite's structure (same quad, same attribs).
+     */
+    private fun drawAffinePass(layer: Int, target: GlTarget) {
+        val program = getProgram("common.vert", "affine-upscale-2x.frag")
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, target.fbo)
+        GLES30.glViewport(0, 0, target.width, target.height)
+        GLES30.glUseProgram(program.id)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, layerTextures[layer])
+        setSampler(program.id, "uLayer", 0)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, metaTexture)
+        setSampler(program.id, "uMeta", 1)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, vramTexture)
+        setSampler(program.id, "uVram", 2)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE3)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, paletteTexture)
+        setSampler(program.id, "uPalette", 3)
+        setInt(program.id, "uLayerIndex", layer)
+        setVec2(
+            program.id, "uLayerSize",
+            (GAME_WIDTH * 2).toFloat(), (GAME_HEIGHT * 2).toFloat(),
+        )
+        setMat4Identity(program.id, "MVPMatrix")
+        val posLoc = GLES30.glGetAttribLocation(program.id, "VertexCoord")
+        val texLoc = GLES30.glGetAttribLocation(program.id, "TexCoord")
+        val quad = quadBuffer ?: return
+        if (posLoc >= 0) {
+            quad.position(0)
+            GLES30.glEnableVertexAttribArray(posLoc)
+            GLES30.glVertexAttribPointer(posLoc, 4, GLES30.GL_FLOAT, false, 6 * 4, quad)
+        }
+        if (texLoc >= 0) {
+            quad.position(4)
+            GLES30.glEnableVertexAttribArray(texLoc)
+            GLES30.glVertexAttribPointer(texLoc, 2, GLES30.GL_FLOAT, false, 6 * 4, quad)
+        }
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+        if (posLoc >= 0) GLES30.glDisableVertexAttribArray(posLoc)
+        if (texLoc >= 0) GLES30.glDisableVertexAttribArray(texLoc)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
     }
 
     // ---- Tile dedup (Phase 2.2) ------------------------------------

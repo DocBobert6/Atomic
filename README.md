@@ -7,9 +7,9 @@ no texture packs, no AI, no CRT/LCD modes.
 - **Package:** `app.atomic` · **Licence:** GPL-3.0 (see `LICENSE`)
 - **Emulation core:** mGBA, MPL-2.0 — built from the fork
   [DocBobert6/mgba](https://github.com/DocBobert6/mgba), pinned commit
-  `3644ff5fd1eec052d17c5b7e172b7661c715c693` (mGBA 0.11.0 plus the
-  Atomic Phase 2.1 per-layer framebuffer and Phase 2.2 tile-dedup
-  patches).
+  `815c904b86e3a30d448a5cf944e4571c76b0ee5a` (mGBA 0.11.0 plus the
+  Atomic Phase 2.1 per-layer framebuffer, Phase 2.2 tile-dedup and
+  Phase 2.5 affine-supersampling patches).
   See `CORE.md` for the pin, the build route, and the bridge options.
   Third-party notices live in `NOTICE` (also in-app, under Licences).
 - **Picture (Phase 1):** GBA colour correction in the core, before
@@ -51,6 +51,15 @@ no texture packs, no AI, no CRT/LCD modes.
   pass; the index-space upscale was investigated and rejected: an
   index-equality scaler deletes the brick-wall mortar grid exactly
   as the palette-aware prior did). See `PHASE-2-4-PLAN.md` in
+  gba-4k-plan.
+- **Picture (Phase 2.5, experimental):** affine supersampling —
+  affine BG layers (Mode 1 BG2, Mode 2 BG2/BG3) are evaluated per
+  output pixel at 2x intermediate res instead of upscaling the
+  1x layer, so rotated and scaled backgrounds (the Mario Kart
+  road is the test case) get genuinely smoother diagonals instead
+  of stair-stepped ones (rides the per-layer framebuffers toggle,
+  no new setting, no new pass; affine sprites are not supersampled
+  yet, and there is no 4x variant). See `PHASE-2-5-PLAN.md` in
   gba-4k-plan.
 - **Device gate:** the in-app benchmark harness (Developer screen)
   measures frame delivery on the device; the Phase 1 gate is

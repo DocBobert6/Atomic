@@ -127,6 +127,13 @@ sealed interface SessionState {
  *  tile frame, when dedup is on and the core supports it. Any fetch
  *  failure skips tiles for that frame (the renderer falls back to
  *  the full-screen MMPX pass for the frame).
+ * @param onAffine called on the emulation thread with each delivered
+ *  affine frame (Phase 2.5), when layers are on and the core
+ *  supports it. Any fetch failure skips affine data for that frame
+ *  (the renderer falls back to the full-screen MMPX pass for
+ *  affine layers). There is no separate toggle: affine data rides
+ *  with layers, and the renderer decides per layer from the
+ *  metadata whether the affine pass applies.
  */
 class PlayerSession(
     context: Context,
@@ -138,6 +145,7 @@ class PlayerSession(
     private val onLayers: (LayerFrame) -> Unit = {},
     private val tileDedupEnabled: () -> Boolean = { false },
     private val onTiles: (TileFrame) -> Unit = {},
+    private val onAffine: (AffineFrame) -> Unit = {},
 ) {
     private val store = AtomicStore(context.filesDir)
     private val systemDir = File(context.filesDir, "system").apply { mkdirs() }
@@ -201,7 +209,7 @@ class PlayerSession(
      * is one grid buffer (81920 bytes) + one versions buffer
      * (12424 bytes).
      */
-    private var tileSets: Array<ByteBuffer>? = null
+    private val tileSets: Array<ByteBuffer>? = null
     private var tileVersions: Array<ByteBuffer>? = null
     private var tileBackBuffer = 0
 
@@ -215,6 +223,40 @@ class PlayerSession(
                 .order(ByteOrder.nativeOrder())
         }.also { tileVersions = it }
         return Pair(grids[tileBackBuffer], versions[tileBackBuffer])
+    }
+
+    /**
+     * Affine-supersampling buffers (Phase 2.5), allocated lazily on
+     * the first affine frame so the default (layers off) path
+     * allocates nothing. Two sets, double-buffered like the layer
+     * sets: the session writes one set while the GL thread uploads
+     * the other. Each set is one VRAM buffer (98304 bytes) + one
+     * palette-history buffer (327680 bytes) + one versions buffer
+     * (136 bytes).
+     */
+    private var affineVrams: Array<ByteBuffer>? = null
+    private var affinePalettes: Array<ByteBuffer>? = null
+    private var affineVersions: Array<ByteBuffer>? = null
+    private var affineBackBuffer = 0
+
+    private fun affineBuffers(): Triple<ByteBuffer, ByteBuffer, ByteBuffer> {
+        val vrams = affineVrams ?: Array(2) {
+            ByteBuffer.allocateDirect(AffineFrame.VRAM_BYTES)
+                .order(ByteOrder.nativeOrder())
+        }.also { affineVrams = it }
+        val palettes = affinePalettes ?: Array(2) {
+            ByteBuffer.allocateDirect(AffineFrame.PALETTE_HISTORY_BYTES)
+                .order(ByteOrder.nativeOrder())
+        }.also { affinePalettes = it }
+        val versions = affineVersions ?: Array(2) {
+            ByteBuffer.allocateDirect(AffineFrame.VERSIONS_BYTES)
+                .order(ByteOrder.nativeOrder())
+        }.also { affineVersions = it }
+        return Triple(
+            vrams[affineBackBuffer],
+            palettes[affineBackBuffer],
+            versions[affineBackBuffer],
+        )
     }
 
     private fun setState(next: SessionState) {
@@ -394,6 +436,14 @@ class PlayerSession(
                         // untouched and the renderer falls back to
                         // the full-screen MMPX pass for the frame.
                         deliverTiles()
+                        // Affine supersampling (Phase 2.5): after
+                        // the tiles, when layers are on and the core
+                        // supports it, fetch the VRAM + palette
+                        // history for this frame. A failed affine
+                        // fetch just skips affine data for the frame
+                        // — the renderer falls back to the MMPX pass
+                        // for affine layers.
+                        deliverAffine()
                     }
                 }
             }
@@ -458,6 +508,27 @@ class PlayerSession(
         if (!ok) return
         onTiles(TileFrame(grid, versions))
         tileBackBuffer = 1 - tileBackBuffer
+    }
+
+    /**
+     * Affine-supersampling delivery for one frame (Phase 2.5). Runs
+     * after [deliverTiles], only when layers are on. When the core
+     * reports affine data available, fills the current affine buffer
+     * set and hands it to [onAffine]. Never throws and never blocks
+     * the frame: any failure just skips affine data for this frame
+     * (the renderer falls back to the full-screen MMPX pass for
+     * affine layers).
+     */
+    private fun deliverAffine() {
+        if (!layersActive) return
+        if (!runCatching { Bridge.nativeAffineAvailable() }.getOrDefault(false)) return
+        val (vram, paletteHistory, versions) = affineBuffers()
+        val ok = runCatching {
+            Bridge.nativeGetAffine(vram, paletteHistory, versions)
+        }.getOrDefault(false)
+        if (!ok) return
+        onAffine(AffineFrame(vram, paletteHistory, versions))
+        affineBackBuffer = 1 - affineBackBuffer
     }
 
     private fun frameIntervalNanos(avInfo: IntArray): Long {
