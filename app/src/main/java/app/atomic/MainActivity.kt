@@ -9,6 +9,7 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -286,18 +287,25 @@ private fun AtomicApp(
     // F18 (alpha.33): the stack survives recreation (e.g. a
     // font-scale change, which is NOT in configChanges) via
     // rememberSaveable with a string-key saver; Player entries are
-    // rebuilt from the library by SHA. Known limitation: the
-    // session itself is NOT preserved across recreation — the old
-    // composition's onDispose still stops it and the new
-    // composition starts a fresh session (the battery save is
-    // written on stop, so progress is safe; the game restarts).
-    // Only the stack persistence is in scope for this build.
+    // rebuilt from the library by SHA. The saver wraps the
+    // MutableState itself — rememberSaveable holds the state object
+    // (init returns mutableStateOf(...)), so a saver for the plain
+    // list does not compile as the `by` delegate (first fix CI
+    // caught exactly that: getValue/setValue delegate mismatch).
+    // Known limitation: the session itself is NOT preserved across
+    // recreation — the old composition's onDispose still stops it
+    // and the new composition starts a fresh session (the battery
+    // save is written on stop, so progress is safe; the game
+    // restarts). Only the stack persistence is in scope for this
+    // build.
     var stack by rememberSaveable(
         saver = Saver(
-            save = { screens: List<AtomicScreen> -> screens.map(::encodeNavScreen) },
+            save = { state: MutableState<List<AtomicScreen>> ->
+                state.value.map(::encodeNavScreen)
+            },
             restore = { saved ->
                 val keys = (saved as? List<*>)?.filterIsInstance<String>() ?: emptyList()
-                decodeNavStack(keys, repository::findBySha)
+                mutableStateOf(decodeNavStack(keys, repository::findBySha))
             },
         ),
     ) { mutableStateOf(listOf(AtomicScreen.Library)) }
