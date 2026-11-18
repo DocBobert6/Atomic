@@ -143,8 +143,10 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_DEBANDING_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_DEBANDING_ENABLED, value).apply()
 
-    /** Audio volume, 0..100 percent. Placeholder wiring: the player
-     *  reads this when it builds its AudioTrack in a later build. */
+    /** Audio volume, 0..100 percent. Wired in alpha.33 (F17): the
+     *  session reads this when it builds its AudioTrack and calls
+     *  setVolume. Applies on the next game launch, like the other
+     *  settings. */
     var volumePercent: Int
         get() = prefs.getInt(KEY_VOLUME, 80).coerceIn(0, 100)
         set(value) = prefs.edit().putInt(KEY_VOLUME, value.coerceIn(0, 100)).apply()
@@ -174,6 +176,13 @@ class SettingsStore(context: Context) {
         const val KEY_VOLUME = "volume"
     }
 }
+
+/**
+ * Clear-saved-states notice (alpha.33, audit F17): the Settings
+ * screen shows the honest outcome of store.clearStates() instead of
+ * always claiming success. Pure, so both branches are host-testable.
+ */
+internal fun clearStatesNotice(cleared: Boolean): String = if (cleared) "Saved states cleared" else "Could not clear saved states"
 
 @Composable
 fun SettingsScreen(
@@ -357,8 +366,7 @@ fun SettingsScreen(
         ) {
             Text("Saved states", color = AtomicColors.onBackground, fontSize = 15.sp)
             TextButton(onClick = {
-                store.clearStates()
-                notice = "Saved states cleared"
+                notice = clearStatesNotice(store.clearStates())
             }) {
                 Text("Clear saved states", color = AtomicColors.indigo)
             }

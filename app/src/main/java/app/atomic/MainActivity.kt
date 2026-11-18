@@ -12,7 +12,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.documentfile.provider.DocumentFile
@@ -47,6 +48,50 @@ sealed interface AtomicScreen {
     data object Licences : AtomicScreen
     data object Developer : AtomicScreen
     data object Trace : AtomicScreen
+}
+
+/**
+ * Navigation-stack persistence (alpha.33, audit F18): one screen
+ * as a string key, for rememberSaveable. A Player entry is keyed
+ * by its game's SHA, not its title or file name — the SHA is the
+ * stable per-game identity. Pure, so the encoding is host-testable.
+ */
+internal fun encodeNavScreen(screen: AtomicScreen): String = when (screen) {
+    AtomicScreen.Library -> "library"
+    is AtomicScreen.Player -> "player:${screen.entry.sha}"
+    AtomicScreen.Settings -> "settings"
+    AtomicScreen.Licences -> "licences"
+    AtomicScreen.Developer -> "developer"
+    AtomicScreen.Trace -> "trace"
+}
+
+/**
+ * Rebuilds a navigation stack from saved string keys (alpha.33,
+ * audit F18). Player entries are rebuilt from the library by SHA
+ * via [lookup]; a key whose game is gone (removed while the app
+ * was dead) drops that entry and the stack falls back to the
+ * Library — never a dangling Player for a missing game. Unknown
+ * keys are dropped the same way, and an empty result is the
+ * Library. Pure, so the rebuild rules are host-testable; the real
+ * lookup is LibraryRepository.findBySha.
+ */
+internal fun decodeNavStack(
+    keys: List<String>,
+    lookup: (String) -> GameEntry?,
+): List<AtomicScreen> {
+    val decoded = keys.mapNotNull { key ->
+        when {
+            key == "library" -> AtomicScreen.Library
+            key == "settings" -> AtomicScreen.Settings
+            key == "licences" -> AtomicScreen.Licences
+            key == "developer" -> AtomicScreen.Developer
+            key == "trace" -> AtomicScreen.Trace
+            key.startsWith("player:") ->
+                lookup(key.removePrefix("player:"))?.let { AtomicScreen.Player(it) }
+            else -> null
+        }
+    }
+    return decoded.ifEmpty { listOf(AtomicScreen.Library) }
 }
 
 class MainActivity : ComponentActivity() {
@@ -238,7 +283,24 @@ private fun AtomicApp(
     onAddGame: () -> Unit,
     onAddFolder: () -> Unit,
 ) {
-    var stack by remember { mutableStateOf<List<AtomicScreen>>(listOf(AtomicScreen.Library)) }
+    // F18 (alpha.33): the stack survives recreation (e.g. a
+    // font-scale change, which is NOT in configChanges) via
+    // rememberSaveable with a string-key saver; Player entries are
+    // rebuilt from the library by SHA. Known limitation: the
+    // session itself is NOT preserved across recreation — the old
+    // composition's onDispose still stops it and the new
+    // composition starts a fresh session (the battery save is
+    // written on stop, so progress is safe; the game restarts).
+    // Only the stack persistence is in scope for this build.
+    var stack by rememberSaveable(
+        saver = Saver(
+            save = { screens: List<AtomicScreen> -> screens.map(::encodeNavScreen) },
+            restore = { saved ->
+                val keys = (saved as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+                decodeNavStack(keys, repository::findBySha)
+            },
+        ),
+    ) { mutableStateOf(listOf(AtomicScreen.Library)) }
 
     fun push(screen: AtomicScreen) {
         stack = stack + screen

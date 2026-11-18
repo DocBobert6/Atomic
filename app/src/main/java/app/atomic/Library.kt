@@ -589,6 +589,15 @@ class LibraryRepository(private val store: AtomicStore) {
 
     fun gameFile(entry: GameEntry): File = File(store.gamesDir, entry.fileName)
 
+    /**
+     * Library lookup by SHA (alpha.33, audit F18): the navigation
+     * stack is restored from saved string keys, and a Player entry
+     * is rebuilt by finding its game in the library. Null when the
+     * game is gone (removed while the app was dead) — the caller
+     * falls back to the Library.
+     */
+    fun findBySha(sha: String): GameEntry? = listGames().find { it.sha == sha }
+
     private fun readHeader(file: File): ByteArray? = try {
         file.inputStream().use { input ->
             val header = ByteArray(RomHeader.HEADER_SIZE)

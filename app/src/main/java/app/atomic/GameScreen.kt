@@ -5,6 +5,7 @@ import android.opengl.GLSurfaceView
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -159,6 +160,25 @@ internal fun pauseCaptureUiState(
 internal fun overlayAlwaysVisible(): Boolean = true
 
 /**
+ * Save-state message (alpha.33, audit F7): save failures used to
+ * show "No saved state yet" — wrong, a failed save is not a
+ * missing file. Distinct strings, pure so both branches are
+ * host-testable.
+ */
+internal fun saveStateMessage(saved: Boolean): String = if (saved) "State saved" else "Could not save state"
+
+/**
+ * Load-state message (alpha.33, audit F7): a failed load with a
+ * state file present means the file is corrupt; a failed load
+ * with no file means there is nothing to load. The session's
+ * loadState returns only a Boolean, so the caller passes
+ * hasState(0) — checked on the main thread in the async callback
+ * — to separate the two. Pure, so all three branches are
+ * host-testable.
+ */
+internal fun loadStateMessage(loaded: Boolean, hasStateFile: Boolean): String = if (loaded) "State loaded" else if (hasStateFile) "Saved state is corrupt" else "No saved state yet"
+
+/**
  * The player view. The Phase 1 GLES chain (AtomicGlRenderer) draws the
  * frame when GL is available; the Compose Image path below is the
  * no-GL fallback, and stays working if the view cannot be created or
@@ -265,6 +285,10 @@ fun GameScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current.applicationContext
+    // F18 (alpha.33): system Back on the Player screen returns to
+    // the library instead of exiting the app. The Back button in
+    // the overlay calls the same onExit.
+    BackHandler { onExit() }
     // Alpha.28 (S3): the activity, for the backgrounding observer.
     // LocalContext is the activity here (MainActivity sets the
     // content); the safe cast keeps previews and tests working.
@@ -347,7 +371,6 @@ fun GameScreen(
 
     DisposableEffect(session) {
         Benchmark.setCurrentGame(entry.title)
-        session.start()
         // Alpha.28 (S3): pause when the activity backgrounds — Home,
         // lock, incoming call, recents. No auto-resume: the user
         // resumes deliberately with the Resume button. The observer
@@ -365,6 +388,20 @@ fun GameScreen(
             activity?.lifecycle?.removeObserver(observer)
             session.stop()
         }
+    }
+
+    // F19 (alpha.33): the game must not start during the 600 ms logo
+    // sweep — start() lives here, gated on booted, not in the
+    // DisposableEffect above. Benchmark.setCurrentGame and the
+    // lifecycle observer stay in DisposableEffect; session.stop()
+    // stays in onDispose. A start error therefore lands while the
+    // player (not the boot sweep) is showing, so PlayerError is
+    // visible. Edge case preserved: if the user backgrounds the app
+    // during the sweep, ON_PAUSE fires session.pause() while not
+    // running (no-op, as before); when booted fires start(), the
+    // loop already reports Paused instead of Running when paused.
+    LaunchedEffect(booted) {
+        if (booted) session.start()
     }
 
     // Alpha.32: the controls are always on screen — the 3 s auto-hide
@@ -399,12 +436,20 @@ fun GameScreen(
     }
     val onSaveState = remember {
         {
-            message = if (session.saveState(0)) "State saved" else "No saved state yet"
+            // S10 (alpha.33): save runs on the session's state-op
+            // thread; the message is set from the callback's Boolean.
+            session.saveStateAsync(0) { ok -> message = saveStateMessage(ok) }
         }
     }
     val onLoadState = remember {
         {
-            message = if (session.loadState(0)) "State loaded" else "No saved state yet"
+            // S10 (alpha.33): load runs on the session's state-op
+            // thread; the corrupt-vs-nothing distinction comes from
+            // hasState(0), checked on the main thread in the
+            // callback (the session's Boolean alone cannot tell).
+            session.loadStateAsync(0) { ok ->
+                message = loadStateMessage(ok, session.hasState(0))
+            }
         }
     }
 

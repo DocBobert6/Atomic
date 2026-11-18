@@ -308,9 +308,17 @@ class DisplayRenderer {
         private set
 
     /** Called (on the GL thread) the first time the chain fails. The
-     *  player uses it to switch to the fallback path. */
+     *  player uses it to switch to the fallback path. F15
+     *  (alpha.33): @Volatile — written on the main thread (GameGlView
+     *  assigns it in DisposableEffect), read on the GL thread in
+     *  onGlFailed(). */
+    @Volatile
     var onGlUnavailable: (() -> Unit)? = null
 
+    // F15 (alpha.33): @Volatile — set in attachGlView (main thread),
+    // read from the emu/main threads (setFrame/noteFrameLanded/
+    // commitFrame/drawPath).
+    @Volatile
     private var glView: GLSurfaceView? = null
 
     fun setFrame(bitmap: Bitmap) {

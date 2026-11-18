@@ -5,10 +5,13 @@ import android.graphics.Bitmap
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -53,6 +56,46 @@ object GbaInput {
  *  a leak, not a crash, and the next start re-inits. */
 internal fun shouldUnloadCore(coreReady: Boolean, emuThreadAlive: Boolean): Boolean =
     coreReady && !emuThreadAlive
+
+/**
+ * Volume gain (alpha.33, audit F17): the Settings volume slider
+ * (0..100 percent) as an AudioTrack gain. Clamped, so a stale or
+ * out-of-range stored value can never push the gain above 1 or
+ * below 0. Pure, so the mapping is host-testable.
+ */
+internal fun volumeGain(percent: Int): Float = percent.coerceIn(0, 100) / 100f
+
+/**
+ * Whether teardown() resets coreReady at the end (alpha.33, audit
+ * F16). Always true, by design, even when a thread is still alive
+ * after its join: fail-closed — the guards then refuse while the
+ * core is in an indeterminate state, instead of letting a later
+ * start() believe a half-torn-down core is ready. The parameter
+ * is the thread-liveness teardown observed; the decision ignores
+ * it, and the test pins that.
+ */
+internal fun shouldResetCoreReady(emuThreadAlive: Boolean): Boolean = true
+
+/**
+ * State-op dispatch (alpha.33, audit S10): runs [work] on the
+ * background runner and delivers its Boolean to [onResult] via the
+ * main-thread poster. The session passes its single state-op
+ * executor and a main Handler; the shape — work off the calling
+ * thread, result back on the main thread — is extracted so it is
+ * host-testable (see StateOpDispatchTest). The real wiring (which
+ * executor, which Handler) is verified by inspection.
+ */
+internal fun dispatchStateOp(
+    runOnBackground: ((() -> Unit) -> Unit),
+    postOnMain: ((() -> Unit) -> Unit),
+    work: () -> Boolean,
+    onResult: (Boolean) -> Unit,
+) {
+    runOnBackground {
+        val result = work()
+        postOnMain { onResult(result) }
+    }
+}
 
 /**
  * Whether stop() may release the audio track: only once the audio
@@ -307,6 +350,23 @@ class PlayerSession(
 ) {
     private val store = AtomicStore(context.filesDir)
     private val systemDir = File(context.filesDir, "system").apply { mkdirs() }
+    private val appContext: Context = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    companion object {
+        /**
+         * Single background thread for state ops (alpha.33, audit
+         * S10): save/load and the pause-time battery save all run
+         * here, never on the UI thread, so a hung emu frame can
+         * never block the UI on the core mutex. One thread for the
+         * whole app (not one per session): state ops serialise, and
+         * no thread is leaked per game launch. App-lifetime: it is
+         * never shut down, it just idles between games.
+         */
+        private val stateOpExecutor = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "atomic-state")
+        }
+    }
 
     @Volatile
     var state: SessionState = SessionState.Idle
@@ -317,8 +377,17 @@ class PlayerSession(
     private val inputMask = AtomicInteger(0)
     private val coreReady = AtomicBoolean(false)
 
+    // F15 (alpha.33): cross-thread fields. audioThread is assigned
+    // on the emu thread, audioTrack on the audio thread, both read
+    // on the main thread in stop()/teardown — a stale read could
+    // skip a join and release the track while the audio thread is
+    // still writing. emuThread is written on the main thread and
+    // read on the teardown thread. @Volatile closes all three.
+    @Volatile
     private var emuThread: Thread? = null
+    @Volatile
     private var audioThread: Thread? = null
+    @Volatile
     private var audioTrack: AudioTrack? = null
 
     /**
@@ -350,7 +419,13 @@ class PlayerSession(
 
     private val pixels = IntArray(GAME_WIDTH * GAME_HEIGHT)
     private val dims = IntArray(2)
+    // F10 (alpha.33): triple-buffered. The session writes one slot
+    // while the GL thread uploads another; with two slots a slow
+    // upload could still meet the writer. ~150 KiB extra, one-time.
+    // Fallback path only — the layer path never uploads the bitmap —
+    // so the picture is unchanged.
     private val frameBitmaps = arrayOf(
+        Bitmap.createBitmap(GAME_WIDTH, GAME_HEIGHT, Bitmap.Config.ARGB_8888),
         Bitmap.createBitmap(GAME_WIDTH, GAME_HEIGHT, Bitmap.Config.ARGB_8888),
         Bitmap.createBitmap(GAME_WIDTH, GAME_HEIGHT, Bitmap.Config.ARGB_8888),
     )
@@ -471,13 +546,37 @@ class PlayerSession(
     fun pause() {
         if (!running.get()) return
         paused.set(true)
-        writeBatterySave()
+        // Audio pause (alpha.33): pause + flush the track so no
+        // stale buffered audio can play on resume. Null-guarded
+        // (no track yet when paused while loading) and caught: a
+        // track error here must never break the pause itself. The
+        // audio thread already checks paused at the top of each
+        // loop iteration before writing, so once paused is set no
+        // new writes start; a write already in flight when pause()
+        // runs is at most one buffer of current audio.
+        audioTrack?.let { track ->
+            runCatching { track.pause() }
+            runCatching { track.flush() }
+        }
+        // S10 (alpha.33): the battery save moves onto the state-op
+        // thread — pause() must still set paused + state
+        // synchronously (truthfulness), but the save itself takes
+        // the core mutex and must never block the UI thread. The
+        // teardown path still writes it directly (it already runs
+        // on the teardown thread — no double dispatch).
+        stateOpExecutor.execute { writeBatterySave() }
         setState(SessionState.Paused)
     }
 
     fun resume() {
         if (!running.get()) return
         paused.set(false)
+        // Audio resume (alpha.33): restart the paused track, same
+        // guards as pause() — a track error here must never break
+        // the resume itself.
+        audioTrack?.let { track ->
+            runCatching { track.play() }
+        }
         setState(SessionState.Running)
     }
 
@@ -599,6 +698,15 @@ class PlayerSession(
                 }
             }
         }.onFailure { Log.w("AtomicSession", "teardown failed partway", it) }
+        // F16 (alpha.33): reset coreReady at the end of teardown,
+        // AFTER the WRITE_SAVE step above (the battery save must
+        // still be written — resetting before it would make
+        // writeBatterySave() no-op) and before Idle. Unconditional
+        // (see shouldResetCoreReady): even if a thread is still
+        // alive after its join, the guards then refuse while the
+        // core is in an indeterminate state. The loop itself never
+        // reads coreReady, so a live thread is unaffected.
+        if (shouldResetCoreReady(emuAlive)) coreReady.set(false)
         setState(SessionState.Idle)
     }
 
@@ -647,6 +755,39 @@ class PlayerSession(
         }.getOrDefault(false)
     }
 
+    /**
+     * Async save (alpha.33, audit S10): runs the synchronous
+     * [saveState] on the state-op thread and delivers the Boolean
+     * to [onResult] on the main thread, so a hung emu frame can
+     * never block the UI on the core mutex (nativeSerialize takes
+     * g_coreMutex, as does nativeRunFrame). The synchronous
+     * saveState keeps its semantics as the worker implementation.
+     */
+    fun saveStateAsync(slot: Int, onResult: (Boolean) -> Unit) {
+        dispatchStateOp(
+            runOnBackground = { block -> stateOpExecutor.execute(block) },
+            postOnMain = { block -> mainHandler.post(block) },
+            work = { saveState(slot) },
+            onResult = onResult,
+        )
+    }
+
+    /**
+     * Async load (alpha.33, audit S10): same shape as
+     * [saveStateAsync], over [loadState] (nativeUnserialize takes
+     * g_coreMutex too). The caller checks hasState(0) on the main
+     * thread in the callback to separate "corrupt" from
+     * "nothing to load" — the session's Boolean alone cannot.
+     */
+    fun loadStateAsync(slot: Int, onResult: (Boolean) -> Unit) {
+        dispatchStateOp(
+            runOnBackground = { block -> stateOpExecutor.execute(block) },
+            postOnMain = { block -> mainHandler.post(block) },
+            work = { loadState(slot) },
+            onResult = onResult,
+        )
+    }
+
     fun hasState(slot: Int): Boolean = store.hasState(sha, slot)
 
     private fun emulationLoop() {
@@ -666,6 +807,12 @@ class PlayerSession(
         }.getOrDefault(false)
         if (!ready) {
             running.set(false)
+            // F16 (alpha.33): coreReady was already set true above,
+            // and the core never became usable — reset it here, so
+            // the guards refuse instead of believing a failed core
+            // is ready. (The ensureLoaded-failure path above never
+            // set it, so no reset is needed there.)
+            coreReady.set(false)
             val detail = runCatching { Bridge.nativeLastError() }.getOrDefault("")
             setState(
                 SessionState.Error(
@@ -695,7 +842,7 @@ class PlayerSession(
                         bitmap.setPixels(
                             pixels, 0, GAME_WIDTH, 0, 0, GAME_WIDTH, GAME_HEIGHT,
                         )
-                        backBuffer = 1 - backBuffer
+                        backBuffer = (backBuffer + 1) % 3
                         onFrame(bitmap)
                         // Benchmark hook (the frame-delivery point):
                         // one timestamp per delivered frame, no
@@ -878,6 +1025,14 @@ class PlayerSession(
             }.getOrNull()
             if (track != null) {
                 audioTrack = track
+                // F17 (alpha.33): the Settings volume slider now
+                // drives the track. Read once, at track creation;
+                // a slider change applies on the next game launch,
+                // like every other setting in this app. Caught: a
+                // settings-read failure must never break audio.
+                runCatching {
+                    track.setVolume(volumeGain(SettingsStore(appContext).volumePercent))
+                }
                 val samples = ShortArray(2048)
                 try {
                     while (running.get() && sessionGeneration.isCurrent(gen)) {
