@@ -33,6 +33,8 @@ class LayerMetadataTest {
         winoutControl: Int = 0x3F,
         objwinControl: Int = 0x3F,
         objwinMask: ByteArray = ByteArray(30),
+        // Phase 2.6: per-BG mosaic enable (metadata offset 136).
+        mosaicEnable: Int = 0,
     ): ByteArray {
         val b = ByteBuffer.allocate(ScanlineMeta.SIZE_BYTES)
             .order(ByteOrder.LITTLE_ENDIAN)
@@ -65,7 +67,11 @@ class LayerMetadataTest {
         b.put(winoutControl.toByte())
         b.put(objwinControl.toByte())
         b.put(objwinMask)
-        repeat(12) { b.put(0) } // reserved
+        // Phase 2.5: bgCnt[2] (4 zero bytes here). Phase 2.6:
+        // mosaicEnable at offset 136, then 7 reserved bytes.
+        repeat(4) { b.put(0) }
+        b.put(mosaicEnable.toByte())
+        repeat(7) { b.put(0) }
         return b.array()
     }
 
@@ -160,5 +166,32 @@ class LayerMetadataTest {
         assertFalse(m.blendEnabled(0x1F))
         assertTrue(m.objEnabled(0x10))
         assertFalse(m.objEnabled(0x0F))
+    }
+
+    @Test
+    fun mosaicEnableDecode() {
+        // Phase 2.6: the byte at offset 136 is the per-BG mosaic
+        // enable — bit i = BGCNT[i] bit 6 for that scanline.
+        val m = ScanlineMeta.decode(metaBytes(mosaicEnable = 0b0101))
+        assertEquals(0b0101, m.mosaicEnable)
+        val all = ScanlineMeta.decode(metaBytes(mosaicEnable = 0b1111))
+        assertEquals(0b1111, all.mosaicEnable)
+    }
+
+    @Test
+    fun mosaicEnableDefaultsToZeroOnOldDumps() {
+        // An old dump (all-zero tail) reads "no mosaic info" — the
+        // composite renders today's picture for that scanline.
+        val m = ScanlineMeta.decode(metaBytes())
+        assertEquals(0, m.mosaicEnable)
+    }
+
+    @Test
+    fun mosaicEnableParticipatesInEquality() {
+        val a = ScanlineMeta.decode(metaBytes(mosaicEnable = 0b0001))
+        val b = ScanlineMeta.decode(metaBytes(mosaicEnable = 0b0001))
+        val c = ScanlineMeta.decode(metaBytes(mosaicEnable = 0b0010))
+        assertEquals(a, b)
+        assertFalse(a == c)
     }
 }

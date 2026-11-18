@@ -39,21 +39,35 @@ class ScrollPhaseEligibilityTest {
     }
 
     @Test
-    fun nonzeroMosaicDisablesSnapForThatScanline() {
-        // Any nonzero mosaic field (offset 10) -> no snap, even in
-        // mode 0 with all layers text.
-        for (mosaic in listOf(1, 0x11, 0xFF, 0x0100, 0xFFFF)) {
-            for (layer in 0..3) {
-                assertFalse("mosaic $mosaic layer $layer",
-                    ScrollPhase.snapEligible(0, mosaic, layer))
-            }
+    fun mosaicDisablesSnapOnlyForItsOwnLayer() {
+        // Phase 2.6: the gate is per-layer now. Mosaic on BG0 only
+        // (enable byte 0b0001) disables the snap for BG0 — BG1-3
+        // keep snapping on the same scanline. Mosaic on all layers
+        // (0b1111) disables it for all four.
+        for (layer in 0..3) {
+            val want = layer != 0
+            if (want) assertTrue("enable 0b0001 layer $layer",
+                ScrollPhase.snapEligible(0, 0b0001, layer))
+            else assertFalse("enable 0b0001 layer $layer",
+                ScrollPhase.snapEligible(0, 0b0001, layer))
+        }
+        for (layer in 0..3) {
+            assertFalse("enable 0b1111 layer $layer",
+                ScrollPhase.snapEligible(0, 0b1111, layer))
+        }
+        // Out-of-range bits (the core only sets bits 0-3) disable
+        // nothing: enable 0x0100 snaps all four layers in mode 0.
+        for (layer in 0..3) {
+            assertTrue("enable 0x0100 layer $layer",
+                ScrollPhase.snapEligible(0, 0x0100, layer))
         }
     }
 
     @Test
     fun mosaicDisablesSnapInMode1Too() {
-        assertFalse(ScrollPhase.snapEligible(1, 1, 0))
-        assertFalse(ScrollPhase.snapEligible(1, 1, 1))
+        // Mosaic on BG1 only: BG0 still snaps in mode 1, BG1 does not.
+        assertTrue(ScrollPhase.snapEligible(1, 0b0010, 0))
+        assertFalse(ScrollPhase.snapEligible(1, 0b0010, 1))
     }
 
     @Test

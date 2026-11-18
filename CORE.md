@@ -7,7 +7,7 @@ with the **mGBA** core, version **0.11.0**.
 
 - Upstream project: https://github.com/mgba-emu/mgba
 - Fork used by Atomic: https://github.com/DocBobert6/mgba (public)
-- Pinned commit: `815c904b86e3a30d448a5cf944e4571c76b0ee5a`
+- Pinned commit: `5a0557135e965cfd8b553920a8180498ddd8fbeb`
 - Licence: Mozilla Public License, version 2.0 (MPL-2.0).
   The core's `LICENSE` file is the full MPL-2.0 text.
 
@@ -18,7 +18,7 @@ checks out the pinned commit, and builds it:
 
 ```
 git clone --filter=blob:none https://github.com/DocBobert6/mgba.git core/mgba
-git -C core/mgba checkout 815c904b86e3a30d448a5cf944e4571c76b0ee5a
+git -C core/mgba checkout 5a0557135e965cfd8b553920a8180498ddd8fbeb
 cmake -S core/mgba -B build-core \
   -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
   -DANDROID_ABI=arm64-v8a \
@@ -144,6 +144,31 @@ exists, and no affine bitmap content was found to test against), so
 those keep their existing paths. The 4× variant was measured on the
 host and deferred: it scored worse than 2× on the kink metric and
 would need a composite rework for per-layer 960×640 targets.
+
+## The Atomic patch (Phase 2.6, alpha.16)
+
+On top of the 2.5 patch (parent commit
+`815c904b86e3a30d448a5cf944e4571c76b0ee5a`), on the fork's
+`atomic/phase-2.6` branch, the pinned commit adds mosaic
+re-application: the core exports the per-BG mosaic enable, and one
+flag bit for OBJ mosaic. `AtomicSnapshotScanline` records a
+`mosaicEnable` byte (metadata offset 136, bit i = BGCNT[i] bit 6 —
+the struct stays 144 bytes; the old `reserved[8]` tail becomes
+`mosaicEnable` + `reserved[7]`), and the OBJ store ORs
+`ATOMIC_FLAG_MOSAIC` (0x40, the one flag-byte bit that was free)
+into a sprite pixel's flag byte when that sprite was drawn with
+mosaic on. No new getter, no new symbol. The app re-applies the
+mosaic at display resolution in the composite shader: a mosaic'd BG
+layer samples the 1x layer texture at the mosaic block origin
+instead of the 2x texture, so the block edge is a single
+output-pixel step; an OBJ pixel does the same behind an equality
+guard (the remapped texel is used only when it equals the
+un-remapped texel, because the OBJ layer is a composite of sprites
+and a block origin can belong to a different sprite). Mosaic is
+re-applied only — it is never inverted to reveal art the game
+intended to hide. The snap gate is per-layer now: a mosaic'd layer
+stops snapping, a mosaic-free layer on the same scanline keeps
+snapping.
 
 ## Changing the core
 

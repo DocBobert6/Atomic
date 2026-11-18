@@ -17,10 +17,17 @@ linear light, so translucent water, fog, and fade-in/out blends
 are perceptually correct instead of gamma-space mixes. Phase 2.5
 adds affine supersampling to the layer path: affine BG layers are
 evaluated per output pixel at 2x, so rotated and scaled backgrounds
-get smoother diagonals instead of stair-stepped ones.
+get smoother diagonals instead of stair-stepped ones. Phase 2.6 adds
+mosaic re-application to the layer path: mosaic blocks are
+re-applied at display resolution instead of upscaling a mosaic'd
+image, so mosaic edges are crisp instead of soft and smeared.
 
 ## New features
 
+- Mosaic effects (battle swirls, fades) are now re-applied at
+  display resolution in the layer path: mosaic blocks have crisp
+  edges instead of the soft, smeared look, on both text and sprite
+  layers. (Experimental — rides the per-layer framebuffers toggle.)
 - Affine supersampling for rotated and scaled backgrounds
   (experimental, rides the per-layer framebuffers toggle — no new
   setting): when per-layer framebuffers are on, affine BG layers
@@ -105,10 +112,12 @@ get smoother diagonals instead of stair-stepped ones.
   capture at the composite funnel, pre-blend colours only, with
   per-scanline metadata), the Phase 2.2 patch (per-layer tile-key
   grid with palette/VRAM versions, recorded at the tile fetch), and
-  the Phase 2.5 patch (the VRAM, per-scanline palette history and
   BG2CNT/BG3CNT geometry the affine shader reads, recorded at the
-  per-scanline snapshot); the composited frame path is untouched, so
-  the Phase 1 picture is unchanged when layers are off.
+  per-scanline snapshot), and the Phase 2.6 patch (the per-BG
+  mosaic-enable byte and the OBJ mosaic flag bit the composite
+  shader reads to re-apply mosaic at display resolution); the
+  composited frame path is untouched, so the Phase 1 picture is
+  unchanged when layers are off.
 
 ## Bug fixes
 

@@ -20,7 +20,8 @@ import java.nio.ByteOrder
 // 95 winControl[5] u8, 100 winoutControl u8, 101 objwinControl u8,
 // 102 objwinMask[30] u8 (LSB-first: bit x&7 of byte x>>3),
 // 132 bgCnt[2] u16 (Phase 2.5: BG2CNT/BG3CNT map geometry),
-// 136 reserved[8] u8.
+// 136 mosaicEnable u8 (Phase 2.6: per-BG mosaic enable, bit i =
+// BGCNT[i] bit 6), 137 reserved[7] u8.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /** One scanline's metadata, decoded from 144 bytes. */
@@ -59,6 +60,12 @@ data class ScanlineMeta(
      *  the MMPX pass (see [affineEligibleLayers]). Defaults to
      *  unknown, so test-constructed metas need not pass it. */
     val bgCnt: IntArray = IntArray(2),
+    /** Per-BG mosaic enable (Phase 2.6, metadata offset 136):
+     *  bit i = BGCNT[i] bit 6 for that scanline. Zero means "no
+     *  mosaic info" (an old dump, or a scanline never snapshotted)
+     *  — the composite renders today's picture for that scanline.
+     *  Defaults to 0, so test-constructed metas need not pass it. */
+    val mosaicEnable: Int = 0,
 ) {
     /** DISPCNT bit 15: the OBJWIN slow path is in use. */
     val slow: Int get() = (dispcnt shr 15) and 1
@@ -127,9 +134,11 @@ data class ScanlineMeta(
             val objwinControl = b.get().toInt() and 0xFF
             val objwinMask = ByteArray(30)
             b.get(objwinMask)
-            // Phase 2.5: bgCnt[2] at offset 132; the remaining 8
-            // bytes (136..143) stay reserved.
+            // Phase 2.5: bgCnt[2] at offset 132. Phase 2.6:
+            // mosaicEnable at offset 136; the remaining 7 bytes
+            // (137..143) stay reserved.
             val bgCnt = IntArray(2) { b.short.toInt() and 0xFFFF }
+            val mosaicEnable = b.get().toInt() and 0xFF
             return ScanlineMeta(
                 dispcnt, bldcnt, bldalpha, bldy, backdrop, mosaic,
                 bgRefX, bgRefY, bgSx, bgSy, bgHofs, bgVofs,
@@ -137,6 +146,7 @@ data class ScanlineMeta(
                 blendEffect, forceTarget1, forcedBlank, stereo, nWindows,
                 bgPriority, bgEnabled, winEndX, winControl,
                 winoutControl, objwinControl, objwinMask, bgCnt,
+                mosaicEnable,
             )
         }
     }
@@ -171,7 +181,8 @@ data class ScanlineMeta(
             winoutControl == other.winoutControl &&
             objwinControl == other.objwinControl &&
             objwinMask.contentEquals(other.objwinMask) &&
-            bgCnt.contentEquals(other.bgCnt)
+            bgCnt.contentEquals(other.bgCnt) &&
+            mosaicEnable == other.mosaicEnable
     }
 
     override fun hashCode(): Int {
@@ -204,6 +215,7 @@ data class ScanlineMeta(
         result = 31 * result + objwinControl
         result = 31 * result + objwinMask.contentHashCode()
         result = 31 * result + bgCnt.contentHashCode()
+        result = 31 * result + mosaicEnable
         return result
     }
 }

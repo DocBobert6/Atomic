@@ -46,7 +46,7 @@ import kotlinx.coroutines.delay
 // except render resolution, which is global only in this build.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-const val CORE_PIN = "3644ff5fd1eec052d17c5b7e172b7661c715c693"
+const val CORE_PIN = "5a0557135e965cfd8b553920a8180498ddd8fbeb"
 const val CORE_VERSION = "mGBA 0.11.0"
 const val CORE_FORK_URL = "https://github.com/DocBobert6/mgba"
 const val APP_VERSION = "0.1.0-alpha.15"

@@ -36,6 +36,7 @@ object CompositeRules {
 
     // Flag-byte bits (the captured per-pixel flags).
     const val FB_COVERED = 0x80
+    const val FB_MOSAIC = 0x40
     const val FB_REBLEND = 0x20
     const val FB_SEMITRANS = 0x10
     const val FB_TARGET_2 = 0x08
@@ -144,6 +145,63 @@ object CompositeRules {
             c = current and (0x00FFFFFFL or FLAG_REBLEND or FLAG_OBJWIN)
         }
         return c and 0xFFFFFFFFL
+    }
+
+    /**
+     * The mosaic block origin of game pixel ([x], [y]) for a mosaic
+     * of size ([mh], [mv]): x' = (x / mh) * mh, y' = y - (y % mv).
+     * Integer division; x, y >= 0. With size 1 the quantisation is
+     * the identity. Mirrors the composite shader's quantisation.
+     */
+    fun mosaicOrigin(x: Int, y: Int, mh: Int, mv: Int): Pair<Int, Int> =
+        Pair((x / mh) * mh, y - (y % mv))
+
+    /**
+     * The composited RGB565 colour of game pixel ([x], [gY]) under
+     * Phase 2.6's mosaic re-application. [layers1x] are the five
+     * 1x layer planes (indexed [layer][gY][x], row = scanline) — the
+     * core's baked layers, mosaic included. For each BG layer i whose
+     * mosaic-enable bit is set, the pixel is the baked texel at the
+     * block origin; a mosaic-free layer takes the texel at (x, gY).
+     * For OBJ the 1x texel at (x, gY) is read first: if its
+     * FB_MOSAIC bit is set and the OBJ mosaic size is > 1, the
+     * block-origin texel is used ONLY when it equals the
+     * un-remapped texel on the full pixel (colour AND flags) — the
+     * equality guard: the OBJ layer is a composite of sprites, so a
+     * block origin can belong to a different sprite, or to no
+     * sprite at all. Otherwise the pixel is the un-remapped texel.
+     * The five resulting pixels are composited by [compositePixel].
+     * BG sizes come from MOSAIC bits 0-3 (H) / 4-7 (V), OBJ sizes
+     * from bits 8-11 (H) / 12-15 (V); each is the register field + 1.
+     */
+    fun compositeMosaicPixel(
+        layers1x: Array<Array<Array<LayerPixel>>>,
+        meta: ScanlineMeta,
+        x: Int,
+        gY: Int,
+    ): Int {
+        val bgMh = (meta.mosaic and 0xF) + 1
+        val bgMv = ((meta.mosaic shr 4) and 0xF) + 1
+        val objMh = ((meta.mosaic shr 8) and 0xF) + 1
+        val objMv = ((meta.mosaic shr 12) and 0xF) + 1
+        val (xq, yq) = mosaicOrigin(x, gY, bgMh, bgMv)
+        val (oxq, oyq) = mosaicOrigin(x, gY, objMh, objMv)
+        val pixels = Array(5) { LayerPixel(0, 0) }
+        for (i in 0..3) {
+            pixels[i] = if ((meta.mosaicEnable shr i) and 1 != 0) {
+                layers1x[i][yq][xq]
+            } else {
+                layers1x[i][gY][x]
+            }
+        }
+        val objSrc = layers1x[4][gY][x]
+        pixels[4] = if ((objSrc.flags and FB_MOSAIC) != 0 && (objMh > 1 || objMv > 1)) {
+            val remap = layers1x[4][oyq][oxq]
+            if (remap == objSrc) remap else objSrc
+        } else {
+            objSrc
+        }
+        return compositePixel(pixels, meta, x)
     }
 
     /**

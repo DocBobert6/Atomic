@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 env:
-  CORE_PIN: 815c904b86e3a30d448a5cf944e4571c76b0ee5a
+  CORE_PIN: 5a0557135e965cfd8b553920a8180498ddd8fbeb
   CORE_FORK: https://github.com/DocBobert6/mgba.git
   CORE_VERSION: 0.11.0
 
@@ -393,6 +393,7 @@ jobs:
             echo "- Run: $GITHUB_RUN_ID"
             echo "- APK: atomic-$TAG.apk ($BYTES bytes)"
             echo "- SHA-256: $SHA256"
+            echo "- Core pin: $CORE_PIN (mgba fork)"
             echo "- Signed with the Atomic release key; signature and version verified by the build job (apksigner v2)."
           } > release-notes.txt
           if gh release view "$TAG" >/dev/null 2>&1; then

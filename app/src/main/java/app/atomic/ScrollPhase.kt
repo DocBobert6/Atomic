@@ -38,9 +38,9 @@ package app.atomic
 // shader uses one sign pair at all resolutions.)
 //
 // Eligibility (§4, per scanline): mode 0 -> BG0-3 snap, mode 1 ->
-// BG0/BG1 only, modes 2-5 -> none; any nonzero mosaic field
-// (offset 10, whole u16 — conservative, mirroring the plan §4
-// "metaU16(10) == 0" gate) -> no snap for that scanline. OBJ is
+// BG0/BG1 only, modes 2-5 -> none; a layer whose mosaic-enable bit
+// (metadata offset 136, Phase 2.6) is set does not snap — but a
+// mosaic-free layer on the same scanline keeps snapping. OBJ is
 // never snapped (no per-sprite scroll register exists); there is no
 // OBJ entry here by design.
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -97,13 +97,17 @@ object ScrollPhase {
 
     /**
      * Whether BG layer [layer] (0..3) is snapped on a scanline with
-     * this DISPCNT mode and this BG mosaic field (the raw u16 at
-     * metadata offset 10 for that scanline; nonzero means no snap).
-     * Mode matrix mirrors DedupEligibility (§4): mode 0 -> BG0-3,
-     * mode 1 -> BG0/BG1 only, modes 2-5 -> none (affine/bitmap).
+     * this DISPCNT mode and this per-BG mosaic-enable byte (the
+     * u8 at metadata offset 136 for that scanline; bit i set means
+     * BG layer i has mosaic on). The snap is per-layer now (Phase
+     * 2.6): a mosaic'd layer stops snapping, a mosaic-free layer on
+     * the same scanline keeps snapping. Mode matrix mirrors
+     * DedupEligibility (§4): mode 0 -> BG0-3, mode 1 -> BG0/BG1
+     * only, modes 2-5 -> none (affine/bitmap). The shader's gate
+     * must agree with this function exactly (see composite.frag).
      */
-    fun snapEligible(mode: Int, mosaic: Int, layer: Int): Boolean {
-        if (mosaic != 0) return false
+    fun snapEligible(mode: Int, mosaicEnable: Int, layer: Int): Boolean {
+        if ((mosaicEnable shr layer) and 1 != 0) return false
         return when (mode) {
             0 -> layer in 0..3
             1 -> layer in 0..1

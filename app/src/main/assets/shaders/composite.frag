@@ -46,6 +46,13 @@ uniform sampler2D uLayer1;
 uniform sampler2D uLayer2;
 uniform sampler2D uLayer3;
 uniform sampler2D uLayer4;
+// Phase 2.6: the 1x layer textures (the core's baked layers),
+// for the mosaic branch — bound on texture units 6-10.
+uniform sampler2D uSrc0;
+uniform sampler2D uSrc1;
+uniform sampler2D uSrc2;
+uniform sampler2D uSrc3;
+uniform sampler2D uSrc4;
 uniform sampler2D uMeta;
 uniform vec2 uLayerSize; // 2x layer size, e.g. 480x320
 uniform vec2 uTargetSize; // composite target size, e.g. 1620x1080
@@ -63,6 +70,7 @@ const uint FLAG_OBJWIN        = 0x01000000u;
 
 // Flag-byte bits (the captured per-pixel flags).
 const int FB_COVERED   = 0x80;
+const int FB_MOSAIC    = 0x40; // Phase 2.6: OBJ mosaic flag bit.
 const int FB_REBLEND   = 0x20;
 const int FB_SEMITRANS = 0x10;
 const int FB_TARGET_2  = 0x08;
@@ -326,11 +334,45 @@ void main() {
     // Sample the five layers: colour linear, flags nearest.
     // Phase 2.7: each text BG layer's colour sample is snapped to
     // the layer's tile-space phase (see ScrollPhase.kt). The snap is
-    // gated per fragment on the mode and this scanline's mosaic
-    // (plan §4: mode 0 -> BG0-3, mode 1 -> BG0/BG1, modes 2-5 ->
-    // none; any nonzero mosaic field at offset 10 -> no snap).
+    // gated per fragment on the mode and that layer's mosaic-enable
+    // bit (plan §4: mode 0 -> BG0-3, mode 1 -> BG0/BG1, modes 2-5 ->
+    // none; a mosaic'd layer does not snap, a mosaic-free layer on
+    // the same scanline keeps snapping — Phase 2.6).
     // OBJ keeps the unshifted sample. Flags stay unshifted
     // (texelFetch below) — they are per-texel rule bits.
+    // Phase 2.6: mosaic re-applied at output resolution. The
+    // MOSAIC register (metadata offset 10) gives the sizes: BG
+    // H/V from bits 0-3/4-7, OBJ H/V from bits 8-11/12-15, each
+    // +1; the per-BG enable byte is metadata offset 136 (bit i =
+    // BGCNT[i] bit 6). The core baked each mosaic block's origin
+    // texel into the 1x layer texture, so a mosaic'd BG layer
+    // samples the 1x texture at the block origin (nearest) instead
+    // of the 2x texture: every output pixel in a block gets the
+    // exact hardware colour and the block edge is a single
+    // output-pixel step. The 1x colours are sRGB-encoded (the
+    // core's baked RGB565), so the sample is decoded to linear
+    // light like the 2x path's. The snap gate is per-layer now
+    // (ScrollPhase.kt): a mosaic'd layer stops snapping, a
+    // mosaic-free layer on the same scanline keeps snapping — the
+    // snap only feeds the 2x path, so it is skipped exactly for
+    // the layers taking the mosaic branch. The 1x textures are
+    // uploaded every layer frame before the upscale passes and are
+    // never a render target in the same frame, so there is no
+    // feedback loop. OBJ uses the same 1x sample behind the
+    // equality guard (see below).
+    int mosaicReg = metaU16(10);
+    int enable = metaByte(136);
+    int bgMh = (mosaicReg & 15) + 1;
+    int bgMv = ((mosaicReg >> 4) & 15) + 1;
+    int objMh = ((mosaicReg >> 8) & 15) + 1;
+    int objMv = ((mosaicReg >> 12) & 15) + 1;
+    // Block origin for this fragment's game pixel (x, gY). With
+    // size 1 the quantisation is the identity, so engaging on the
+    // enable bit alone is safe.
+    int xq = (x / bgMh) * bgMh;
+    int yq = gY - (gY % bgMv);
+    int oxq = (x / objMh) * objMh;
+    int oyq = gY - (gY % objMv);
     ivec2 texel = ivec2(
         int(clamp(floor(vTexCoord.x * uLayerSize.x), 0.0, uLayerSize.x - 1.0)),
         int(clamp(floor(vTexCoord.y * uLayerSize.y), 0.0, uLayerSize.y - 1.0)));
@@ -339,24 +381,74 @@ void main() {
     vec2 uv1 = vTexCoord;
     vec2 uv2 = vTexCoord;
     vec2 uv3 = vTexCoord;
-    if (metaU16(10) == 0 && (mode == 0 || mode == 1)) {
-        uv0 = snappedLayerUV(vTexCoord, 0, sScale);
-        uv1 = snappedLayerUV(vTexCoord, 1, sScale);
+    if (mode == 0 || mode == 1) {
+        if ((enable & 1) == 0) uv0 = snappedLayerUV(vTexCoord, 0, sScale);
+        if ((enable & 2) == 0) uv1 = snappedLayerUV(vTexCoord, 1, sScale);
         if (mode == 0) {
-            uv2 = snappedLayerUV(vTexCoord, 2, sScale);
-            uv3 = snappedLayerUV(vTexCoord, 3, sScale);
+            if ((enable & 4) == 0) uv2 = snappedLayerUV(vTexCoord, 2, sScale);
+            if ((enable & 8) == 0) uv3 = snappedLayerUV(vTexCoord, 3, sScale);
         }
     }
-    vec3 col0 = texture(uLayer0, uv0).rgb;
-    vec3 col1 = texture(uLayer1, uv1).rgb;
-    vec3 col2 = texture(uLayer2, uv2).rgb;
-    vec3 col3 = texture(uLayer3, uv3).rgb;
-    vec3 col4 = texture(uLayer4, vTexCoord).rgb;
-    int fl0 = int(texelFetch(uLayer0, texel, 0).a * 255.0 + 0.5);
-    int fl1 = int(texelFetch(uLayer1, texel, 0).a * 255.0 + 0.5);
-    int fl2 = int(texelFetch(uLayer2, texel, 0).a * 255.0 + 0.5);
-    int fl3 = int(texelFetch(uLayer3, texel, 0).a * 255.0 + 0.5);
-    int fl4 = int(texelFetch(uLayer4, texel, 0).a * 255.0 + 0.5);
+    vec3 col0;
+    vec3 col1;
+    vec3 col2;
+    vec3 col3;
+    vec3 col4;
+    int fl0;
+    int fl1;
+    int fl2;
+    int fl3;
+    int fl4;
+    if ((enable & 1) != 0) {
+        vec4 s0 = texelFetch(uSrc0, ivec2(xq, yq), 0);
+        col0 = srgbDecode(s0.rgb);
+        fl0 = int(s0.a * 255.0 + 0.5);
+    } else {
+        col0 = texture(uLayer0, uv0).rgb;
+        fl0 = int(texelFetch(uLayer0, texel, 0).a * 255.0 + 0.5);
+    }
+    if ((enable & 2) != 0) {
+        vec4 s1 = texelFetch(uSrc1, ivec2(xq, yq), 0);
+        col1 = srgbDecode(s1.rgb);
+        fl1 = int(s1.a * 255.0 + 0.5);
+    } else {
+        col1 = texture(uLayer1, uv1).rgb;
+        fl1 = int(texelFetch(uLayer1, texel, 0).a * 255.0 + 0.5);
+    }
+    if ((enable & 4) != 0) {
+        vec4 s2 = texelFetch(uSrc2, ivec2(xq, yq), 0);
+        col2 = srgbDecode(s2.rgb);
+        fl2 = int(s2.a * 255.0 + 0.5);
+    } else {
+        col2 = texture(uLayer2, uv2).rgb;
+        fl2 = int(texelFetch(uLayer2, texel, 0).a * 255.0 + 0.5);
+    }
+    if ((enable & 8) != 0) {
+        vec4 s3 = texelFetch(uSrc3, ivec2(xq, yq), 0);
+        col3 = srgbDecode(s3.rgb);
+        fl3 = int(s3.a * 255.0 + 0.5);
+    } else {
+        col3 = texture(uLayer3, uv3).rgb;
+        fl3 = int(texelFetch(uLayer3, texel, 0).a * 255.0 + 0.5);
+    }
+    // OBJ: read the 1x texel at (x, gY) first. If its mosaic bit
+    // is set and the OBJ mosaic size is > 1, remap to the block
+    // origin and use the remapped texel ONLY if it equals the
+    // un-remapped texel on the full RGBA value (the equality guard
+    // — the OBJ layer is a composite of sprites, so a block origin
+    // can belong to a different sprite, or to no sprite at all).
+    // Otherwise the 2x path, as today.
+    vec4 objSrc = texelFetch(uSrc4, ivec2(x, gY), 0);
+    int fl4src = int(objSrc.a * 255.0 + 0.5);
+    col4 = texture(uLayer4, vTexCoord).rgb;
+    fl4 = int(texelFetch(uLayer4, texel, 0).a * 255.0 + 0.5);
+    if ((fl4src & FB_MOSAIC) != 0 && (objMh > 1 || objMv > 1)) {
+        vec4 objRemap = texelFetch(uSrc4, ivec2(oxq, oyq), 0);
+        if (objRemap == objSrc) {
+            col4 = srgbDecode(objRemap.rgb);
+            fl4 = int(objRemap.a * 255.0 + 0.5);
+        }
+    }
     vec3 cols[5] = vec3[5](col0, col1, col2, col3, col4);
     int fls[5] = int[5](fl0, fl1, fl2, fl3, fl4);
 

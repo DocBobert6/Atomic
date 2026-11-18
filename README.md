@@ -7,9 +7,10 @@ no texture packs, no AI, no CRT/LCD modes.
 - **Package:** `app.atomic` · **Licence:** GPL-3.0 (see `LICENSE`)
 - **Emulation core:** mGBA, MPL-2.0 — built from the fork
   [DocBobert6/mgba](https://github.com/DocBobert6/mgba), pinned commit
-  `815c904b86e3a30d448a5cf944e4571c76b0ee5a` (mGBA 0.11.0 plus the
-  Atomic Phase 2.1 per-layer framebuffer, Phase 2.2 tile-dedup and
-  Phase 2.5 affine-supersampling patches).
+  `5a0557135e965cfd8b553920a8180498ddd8fbeb` (mGBA 0.11.0 plus the
+  Atomic Phase 2.1 per-layer framebuffer, Phase 2.2 tile-dedup,
+  Phase 2.5 affine-supersampling and Phase 2.6 mosaic
+  re-application patches).
   See `CORE.md` for the pin, the build route, and the bridge options.
   Third-party notices live in `NOTICE` (also in-app, under Licences).
 - **Picture (Phase 1):** GBA colour correction in the core, before

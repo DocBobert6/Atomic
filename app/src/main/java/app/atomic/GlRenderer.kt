@@ -1213,6 +1213,16 @@ class AtomicGlRenderer(
         GLES30.glActiveTexture(GLES30.GL_TEXTURE5)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, metaTex)
         setSampler(program.id, "uMeta", 5)
+        // Phase 2.6: the 1x layer textures (the core's baked layers)
+        // for the composite's mosaic branch, on units 6-10. They
+        // are uploaded every layer frame before runLayerChain and
+        // are never a render target in the same frame, so there is
+        // no feedback loop.
+        for (i in layerTextures.indices) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE6 + i)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, layerTextures[i])
+            setSampler(program.id, "uSrc$i", 6 + i)
+        }
         setVec2(
             program.id, "uLayerSize",
             (GAME_WIDTH * 2).toFloat(), (GAME_HEIGHT * 2).toFloat(),
