@@ -128,7 +128,9 @@ smoother diagonals instead of stair-stepped ones.
   BG2CNT/BG3CNT geometry the affine shader reads, recorded at the
   per-scanline snapshot), and the Phase 2.6 patch (the per-BG
   mosaic-enable byte and the OBJ mosaic flag bit the composite
-  shader reads to re-apply mosaic at display resolution); the
+  shader reads to re-apply mosaic at display resolution), and the
+  Phase 3 5.10 patch (the per-scanline BG0CNT/BG1CNT export the
+  motion field reads); the
   composited frame path is untouched, so the Phase 1 picture is
   unchanged when layers are off.
 

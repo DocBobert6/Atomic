@@ -21,7 +21,8 @@ import java.nio.ByteOrder
 // 102 objwinMask[30] u8 (LSB-first: bit x&7 of byte x>>3),
 // 132 bgCnt[2] u16 (Phase 2.5: BG2CNT/BG3CNT map geometry),
 // 136 mosaicEnable u8 (Phase 2.6: per-BG mosaic enable, bit i =
-// BGCNT[i] bit 6), 137 reserved[7] u8.
+// BGCNT[i] bit 6), 137 reserved u8, 138 bgCntText[2] u16 (Phase 3,
+// 5.10: BG0CNT/BG1CNT map geometry), 142 reserved[2] u8.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /** One scanline's metadata, decoded from 144 bytes. */
@@ -66,6 +67,17 @@ data class ScanlineMeta(
      *  — the composite renders today's picture for that scanline.
      *  Defaults to 0, so test-constructed metas need not pass it. */
     val mosaicEnable: Int = 0,
+    /** BG0CNT/BG1CNT (Phase 3, 5.10: metadata offsets 138/140).
+     *  The text map geometry for that scanline — charBase,
+     *  screenBase, size, colour depth, decoded like [bgCnt] (see
+     *  [decodeBgCnt]). Zero is a LEGITIMATE register value here
+     *  (charBase 0, screenBase 0, 32x32, 4bpp), NOT an "unknown"
+     *  marker like bgCnt's 0: an old dump's 0 is indistinguishable
+     *  from a real 0, so consumers read 0 as geometry-0 and the
+     *  motion diff treats 0→0 as unchanged (correct-or-conservative
+     *  in every case — see PHASE-3-5-10-PLAN.md §1.2). Defaults to
+     *  0, so test-constructed metas need not pass it. */
+    val bgCntText: IntArray = IntArray(2),
 ) {
     /** DISPCNT bit 15: the OBJWIN slow path is in use. */
     val slow: Int get() = (dispcnt shr 15) and 1
@@ -135,10 +147,13 @@ data class ScanlineMeta(
             val objwinMask = ByteArray(30)
             b.get(objwinMask)
             // Phase 2.5: bgCnt[2] at offset 132. Phase 2.6:
-            // mosaicEnable at offset 136; the remaining 7 bytes
-            // (137..143) stay reserved.
+            // mosaicEnable at offset 136; byte 137 is reserved.
+            // Phase 3, 5.10: bgCntText[2] (BG0CNT/BG1CNT) at
+            // offsets 138/140; bytes 142-143 stay reserved.
             val bgCnt = IntArray(2) { b.short.toInt() and 0xFFFF }
             val mosaicEnable = b.get().toInt() and 0xFF
+            b.get() // reserved byte 137
+            val bgCntText = IntArray(2) { b.short.toInt() and 0xFFFF }
             return ScanlineMeta(
                 dispcnt, bldcnt, bldalpha, bldy, backdrop, mosaic,
                 bgRefX, bgRefY, bgSx, bgSy, bgHofs, bgVofs,
@@ -146,7 +161,7 @@ data class ScanlineMeta(
                 blendEffect, forceTarget1, forcedBlank, stereo, nWindows,
                 bgPriority, bgEnabled, winEndX, winControl,
                 winoutControl, objwinControl, objwinMask, bgCnt,
-                mosaicEnable,
+                mosaicEnable, bgCntText,
             )
         }
     }
@@ -182,7 +197,8 @@ data class ScanlineMeta(
             objwinControl == other.objwinControl &&
             objwinMask.contentEquals(other.objwinMask) &&
             bgCnt.contentEquals(other.bgCnt) &&
-            mosaicEnable == other.mosaicEnable
+            mosaicEnable == other.mosaicEnable &&
+            bgCntText.contentEquals(other.bgCntText)
     }
 
     override fun hashCode(): Int {
@@ -216,6 +232,7 @@ data class ScanlineMeta(
         result = 31 * result + objwinMask.contentHashCode()
         result = 31 * result + bgCnt.contentHashCode()
         result = 31 * result + mosaicEnable
+        result = 31 * result + bgCntText.contentHashCode()
         return result
     }
 }

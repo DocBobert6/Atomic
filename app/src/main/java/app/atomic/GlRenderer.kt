@@ -268,6 +268,18 @@ class AtomicGlRenderer(
      *  (§3.4: never serve entries filled under a different toggle
      *  state). */
     private var atlasFresh = false
+    /** Per-scanline motion field (Phase 3, 5.10): the tracker
+     *  retains the previous layer frame's metadata (+ palette
+     *  history, when an affine frame arrived) and diffs each new
+     *  frame against it. [lastMotionField] is the field for the most
+     *  recent layer frame, for the later temporal consumers (5.5 /
+     *  5.2 / 5.4) to read; no consumer reads it yet — the field IS
+     *  this phase's product. Computed once per layer frame on the GL
+     *  thread, from bytes already delivered; no draw-path code reads
+     *  it, so the picture is unchanged by construction. */
+    private val motionTracker = MotionFieldTracker()
+    var lastMotionField: MotionField? = null
+        private set
     /** Scratch vertex buffers for the fill (batched) and stamp
      *  draws, allocated once at max size and reused across frames
      *  so the hot path allocates nothing. */
@@ -466,27 +478,40 @@ class AtomicGlRenderer(
                 host.clearPendingTiles(it)
                 runCatching { TileFrameData.from(it, layers) }.getOrNull()
             }
+            // The meta bytes are copied once per layer frame (they
+            // are not in the tile data when dedup is off), and feed
+            // both the eligibility reads below and the per-scanline
+            // motion field (Phase 3, 5.10). The palette history is
+            // copied only when an affine frame arrived; a missing
+            // affine frame means the motion field treats the palette
+            // as changed (conservative — see MotionField.combine).
+            val metaBytes = ByteArray(LayerFrame.META_BYTES)
+            layers.meta.duplicate().get(metaBytes)
+            var paletteBytes: ByteArray? = null
             // Affine supersampling (Phase 2.5): upload the VRAM +
             // palette history when the versions say they changed,
             // and resolve per-layer eligibility from the metadata.
-            // The eligibility read needs the raw meta bytes (they
-            // are not in the tile data when dedup is off), so it
-            // happens here, next to the upload — runLayerChain just
-            // consumes the BooleanArray, like the dedup one.
+            // runLayerChain just consumes the BooleanArray, like the
+            // dedup one.
             var affineEligible = BooleanArray(4)
             var bitmapEligible = BooleanArray(4)
             if (affine != null) {
                 host.clearPendingAffine(affine)
                 uploadAffine(affine)
-                val metaBytes = ByteArray(LayerFrame.META_BYTES)
-                layers.meta.duplicate().get(metaBytes)
                 affineEligible = affineEligibleLayers(metaBytes)
                 // Bitmap supersampling (Phase 2.8): same metadata,
                 // same VRAM + palette upload — the bitmap pass
                 // reuses the affine frame's textures, so it is
                 // only eligible when an affine frame arrived.
                 bitmapEligible = bitmapEligibleLayers(metaBytes)
+                paletteBytes = ByteArray(AffineFrame.PALETTE_HISTORY_BYTES)
+                affine.paletteHistory.duplicate().get(paletteBytes)
             }
+            // Per-scanline motion field (Phase 3, 5.10): diff this
+            // frame against the previous one. No draw-path code
+            // reads the result yet — the later temporal consumers
+            // (5.5 / 5.2 / 5.4) read GlRenderer.lastMotionField.
+            lastMotionField = motionTracker.update(metaBytes, paletteBytes)
             // The composited Bitmap arrived too, but the layer chain
             // does not use it; clear it so it does not linger.
             if (bitmap != null) host.clearPendingFrame(bitmap)

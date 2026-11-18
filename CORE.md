@@ -7,7 +7,7 @@ with the **mGBA** core, version **0.11.0**.
 
 - Upstream project: https://github.com/mgba-emu/mgba
 - Fork used by Atomic: https://github.com/DocBobert6/mgba (public)
-- Pinned commit: `5a0557135e965cfd8b553920a8180498ddd8fbeb`
+- Pinned commit: `f705b5d69e88116326124ead0fa6bd2ecbd2aa41`
 - Licence: Mozilla Public License, version 2.0 (MPL-2.0).
   The core's `LICENSE` file is the full MPL-2.0 text.
 
@@ -18,7 +18,7 @@ checks out the pinned commit, and builds it:
 
 ```
 git clone --filter=blob:none https://github.com/DocBobert6/mgba.git core/mgba
-git -C core/mgba checkout 5a0557135e965cfd8b553920a8180498ddd8fbeb
+git -C core/mgba checkout f705b5d69e88116326124ead0fa6bd2ecbd2aa41
 cmake -S core/mgba -B build-core \
   -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
   -DANDROID_ABI=arm64-v8a \
@@ -169,6 +169,27 @@ re-applied only — it is never inverted to reveal art the game
 intended to hide. The snap gate is per-layer now: a mosaic'd layer
 stops snapping, a mosaic-free layer on the same scanline keeps
 snapping.
+
+## The Atomic patch (Phase 3, 5.10, alpha.18)
+
+On top of the 2.6 patch (parent commit
+`5a0557135e965cfd8b553920a8180498ddd8fbeb`, the previous pin), on the
+fork's `atomic/phase-3-5-10` branch, the pinned commit exports
+BG0CNT and BG1CNT per scanline:
+`AtomicSnapshotScanline` records a `bgCntText[2]` u16 (metadata
+offsets 138/140) — the struct stays 144 bytes; the old
+`reserved[8]` tail, already shortened to `reserved[7]` by 2.6,
+becomes `mosaicEnable` + reserved byte 137 + `bgCntText[2]` +
+`reserved[2]`. No new getter, no new symbol. The value is the raw
+register (`charBase`, `screenBase`, size, 256-colour depth all
+inside it); 0 is a legitimate value (geometry-0), not an "unknown"
+marker. The app reads it in `ScanlineMeta` and diffs it in
+`MotionField` — the per-scanline motion field, the correctness
+layer the later temporal Phase 3 items (5.5 / 5.2 / 5.4) consume.
+Host-verified against the old pin: the two cores produce
+bit-identical dumps outside meta bytes 138–141, and the scanline
+where `bgCntText` flips equals the scanline where `bgHofs` flips on
+every test frame (E7).
 
 ## Changing the core
 

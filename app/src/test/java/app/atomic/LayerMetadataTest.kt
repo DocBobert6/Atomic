@@ -35,6 +35,8 @@ class LayerMetadataTest {
         objwinMask: ByteArray = ByteArray(30),
         // Phase 2.6: per-BG mosaic enable (metadata offset 136).
         mosaicEnable: Int = 0,
+        // Phase 3, 5.10: BG0CNT/BG1CNT (metadata offsets 138/140).
+        bgCntText: IntArray = intArrayOf(0, 0),
     ): ByteArray {
         val b = ByteBuffer.allocate(ScanlineMeta.SIZE_BYTES)
             .order(ByteOrder.LITTLE_ENDIAN)
@@ -68,10 +70,14 @@ class LayerMetadataTest {
         b.put(objwinControl.toByte())
         b.put(objwinMask)
         // Phase 2.5: bgCnt[2] (4 zero bytes here). Phase 2.6:
-        // mosaicEnable at offset 136, then 7 reserved bytes.
+        // mosaicEnable at offset 136, then 1 reserved byte.
+        // Phase 3, 5.10: bgCntText[2] at offsets 138/140, then
+        // 2 reserved bytes.
         repeat(4) { b.put(0) }
         b.put(mosaicEnable.toByte())
-        repeat(7) { b.put(0) }
+        b.put(0) // reserved byte 137
+        bgCntText.forEach { b.putShort(it.toShort()) }
+        repeat(2) { b.put(0) }
         return b.array()
     }
 
@@ -191,6 +197,43 @@ class LayerMetadataTest {
         val a = ScanlineMeta.decode(metaBytes(mosaicEnable = 0b0001))
         val b = ScanlineMeta.decode(metaBytes(mosaicEnable = 0b0001))
         val c = ScanlineMeta.decode(metaBytes(mosaicEnable = 0b0010))
+        assertEquals(a, b)
+        assertFalse(a == c)
+    }
+
+    @Test
+    fun bgCntTextDecode() {
+        // Phase 3, 5.10: the u16s at offsets 138/140 are
+        // BG0CNT/BG1CNT — the E7 test ROM's values round-trip.
+        val m = ScanlineMeta.decode(
+            metaBytes(bgCntText = intArrayOf(0x1000, 0x0000)))
+        assertEquals(0x1000, m.bgCntText[0])
+        assertEquals(0x0000, m.bgCntText[1])
+        val swapped = ScanlineMeta.decode(
+            metaBytes(bgCntText = intArrayOf(0x5104, 0x5638)))
+        assertEquals(0x5104, swapped.bgCntText[0])
+        assertEquals(0x5638, swapped.bgCntText[1])
+    }
+
+    @Test
+    fun bgCntTextDefaultsToZeroOnOldDumps() {
+        // An old dump (all-zero tail) reads geometry-0 for both
+        // text BGs — which IS the hardware-correct reading of
+        // BGCNT=0 (charBase 0, screenBase 0, 32x32, 4bpp), not an
+        // "unknown" marker (plan §1.2).
+        val m = ScanlineMeta.decode(metaBytes())
+        assertEquals(0, m.bgCntText[0])
+        assertEquals(0, m.bgCntText[1])
+    }
+
+    @Test
+    fun bgCntTextParticipatesInEquality() {
+        val a = ScanlineMeta.decode(
+            metaBytes(bgCntText = intArrayOf(0x1000, 0)))
+        val b = ScanlineMeta.decode(
+            metaBytes(bgCntText = intArrayOf(0x1000, 0)))
+        val c = ScanlineMeta.decode(
+            metaBytes(bgCntText = intArrayOf(0x5104, 0)))
         assertEquals(a, b)
         assertFalse(a == c)
     }
