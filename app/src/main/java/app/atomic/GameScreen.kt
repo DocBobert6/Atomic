@@ -106,6 +106,51 @@ internal fun lifecyclePauseAction(event: Lifecycle.Event): LifecyclePauseAction 
     if (event == Lifecycle.Event.ON_PAUSE) LifecyclePauseAction.PAUSE else LifecyclePauseAction.NONE
 
 /**
+ * Pause-screen benchmark controls (alpha.29): the two buttons' state
+ * for a given harness state. Start is enabled only when no capture is
+ * running; Export is enabled only once a completed capture exists AND
+ * no capture is running — exporting while one runs would hand Robert
+ * the previous capture while the new one is still recording, and the
+ * brief wants the export to mean the capture just taken. The hint
+ * explains a disabled Export button instead of leaving it silent.
+ * Extracted so the state machine is host-testable; the button wiring
+ * itself is verified by inspection (see INSPECTION.md).
+ */
+internal data class PauseCaptureUiState(
+    val startEnabled: Boolean,
+    val startLabel: String,
+    val exportEnabled: Boolean,
+    val exportHint: String?,
+) {
+    // No body: a plain value holder for the pause-screen buttons.
+    // (The braces matter — the pure-test runner's brace-matching
+    // extractor would otherwise swallow the declaration that
+    // follows this one.)
+}
+
+internal fun pauseCaptureUiState(
+    isCapturing: Boolean,
+    captureProgress: Int,
+    captureTargetFrames: Int,
+    hasResult: Boolean,
+): PauseCaptureUiState {
+    if (isCapturing) {
+        return PauseCaptureUiState(
+            startEnabled = false,
+            startLabel = "Capturing… $captureProgress/$captureTargetFrames",
+            exportEnabled = false,
+            exportHint = "Capture running — export when it finishes",
+        )
+    }
+    return PauseCaptureUiState(
+        startEnabled = true,
+        startLabel = "Start capture",
+        exportEnabled = hasResult,
+        exportHint = if (hasResult) null else "No capture yet",
+    )
+}
+
+/**
  * The player view. The Phase 1 GLES chain (AtomicGlRenderer) draws the
  * frame when GL is available; the Compose Image path below is the
  * no-GL fallback, and stays working if the view cannot be created or
@@ -371,6 +416,18 @@ fun GameScreen(
         }
     }
 
+    // Alpha.29: the chain label for benchmark captures started from
+    // the pause screen — same shape as the Developer screen's, but
+    // from the resolved preset (a per-game override is reflected).
+    // Only a label fallback: the draw path at finish is snapshotted
+    // live (see Benchmark.finishCaptureLocked). Read at composition,
+    // so it is fresh whenever the player recomposes (pause included).
+    val benchmarkChain = "upscaler=${renderer.preset.upscaler}, " +
+        "colour=${(renderer.preset.colorCorrection * 100).toInt()}%, " +
+        "de-dither=${if (renderer.preset.deDither) "on" else "off"}, " +
+        "resolution=${renderer.preset.renderResolution}, " +
+        "target=${Benchmark.outputTargetHeightPx}p, draw=${Benchmark.drawPath}"
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -397,13 +454,22 @@ fun GameScreen(
                 )
             }
             if (sessionState is SessionState.Paused) {
-                Text(
-                    "Paused",
-                    color = AtomicColors.onBackground,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
+                Column(
                     modifier = Modifier.align(Alignment.Center),
-                )
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        "Paused",
+                        color = AtomicColors.onBackground,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    PauseBenchmarkPanel(
+                        chain = benchmarkChain,
+                        onNotice = { message = it },
+                    )
+                }
             }
             if (sessionState is SessionState.Error) {
                 PlayerError(
@@ -456,6 +522,71 @@ private fun BenchmarkLiveLine(modifier: Modifier = Modifier) {
         style = AtomicMono,
         modifier = modifier,
     )
+}
+
+/**
+ * Benchmark capture from the pause screen (alpha.29).
+ *
+ * Captures used to start only from the Developer screen, before
+ * booting a game — so the first frames ran on the plain-bitmap
+ * fallback before the layer path engaged, and the capture straddled
+ * two draw paths (chain plain-bitmap at Start, layer chain at
+ * finish, with a 106 ms presented stall where the path switched).
+ * Starting mid-game, with the layer path already up, gives a clean
+ * 600-frame capture on one picture. The capture records once play
+ * resumes (frames are only delivered while the game is running);
+ * it finishes by itself after 600 frames, and the result can be
+ * exported here without leaving the game. No auto-start, no
+ * auto-export, no change to the capture itself. The export notice
+ * goes through the player's message line, like save/load.
+ */
+@Composable
+private fun PauseBenchmarkPanel(
+    chain: String,
+    onNotice: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    var capturing by remember { mutableStateOf(false) }
+    var progress by remember { mutableIntStateOf(0) }
+    var hasResult by remember { mutableStateOf(false) }
+    // Poll twice a second, like the live benchmark line — the
+    // harness state lives outside composition.
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(500)
+            capturing = Benchmark.isCapturing
+            progress = Benchmark.captureProgress
+            hasResult = Benchmark.lastResult != null
+        }
+    }
+    val ui = pauseCaptureUiState(
+        isCapturing = capturing,
+        captureProgress = progress,
+        captureTargetFrames = Benchmark.captureTargetFrames,
+        hasResult = hasResult,
+    )
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = { Benchmark.startCapture(chain = chain) },
+                enabled = ui.startEnabled,
+                colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.indigo),
+            ) {
+                Text(ui.startLabel, color = Color.White)
+            }
+            Button(
+                onClick = { onNotice(exportBenchmark(context, chain).noticeText()) },
+                enabled = ui.exportEnabled,
+                colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.surfaceHigh),
+            ) {
+                Text("Export capture", color = Color.White)
+            }
+        }
+        ui.exportHint?.let { hint ->
+            Spacer(Modifier.height(8.dp))
+            Text(hint, color = AtomicColors.muted, fontSize = 13.sp, style = AtomicMono)
+        }
+    }
 }
 
 private fun formatFps(value: Double?): String =

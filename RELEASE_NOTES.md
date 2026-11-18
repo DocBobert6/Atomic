@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.28
+# Atomic 0.1.0-alpha.29
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -78,6 +78,11 @@ emulation and audio instead of letting them run in the background,
 the battery save is written after the game thread has finished its
 last frame instead of before, and closing a game no longer blocks
 the screen while the game threads stop. The picture is unchanged.
+Alpha.29 adds benchmark capture to the pause screen: Start capture
+and Export capture now sit under the Paused message, so a capture
+can start mid-game — with the layer path already up — instead of
+only before booting, when the first frames still run on the
+fallback picture. The picture is unchanged.
 
 ## New features
 
@@ -184,6 +189,17 @@ the screen while the game threads stop. The picture is unchanged.
 
 ## Improvements
 
+- Benchmark captures can now start from the pause screen: with a
+  game paused, "Start capture" arms a 600-frame capture that
+  records once play resumes — mid-game, with the layer path
+  already up — and "Export capture" saves the finished capture to
+  Downloads/benchmarks without leaving the game. A capture used
+  to start only from the Developer screen before booting, so its
+  first frames ran on the fallback picture before the layer path
+  engaged and the capture straddled two draw paths. The buttons
+  say what they will do: Start is disabled while a capture runs
+  and shows its progress, and Export is disabled until a capture
+  has finished, with the reason shown.
 - The benchmark gate now measures what is actually presented, not
   just what the emulator delivers: a capture used to pass on the
   emu loop's frame pacing alone, even if the frames never reached
