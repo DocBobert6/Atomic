@@ -639,6 +639,11 @@ class AtomicGlRenderer(
             clearCharcoal()
             return
         }
+        // Alpha.22 double-render fix: the pending slots have been
+        // read into locals; re-arm the frame gate now, before the
+        // chain runs, so a frame completing mid-render still gets
+        // its own request (exactly one render per frame).
+        host.frameGate.beginRender()
         if (layers != null) {
             uploadLayers(layers)
             host.clearPendingLayers(layers)

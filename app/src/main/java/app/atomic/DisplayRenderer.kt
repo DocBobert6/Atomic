@@ -255,6 +255,16 @@ class DisplayRenderer {
     var pendingAffine: AffineFrame? = null
         private set
 
+    /**
+     * Alpha.22 double-render fix: exactly one render request per
+     * emulated frame. The frame's deliveries arrive on two threads
+     * (layers/tiles/affine on the session thread, the Bitmap on the
+     * main thread via [setFrame]), so neither side alone knows the
+     * frame is complete — the gate is the meeting point. See
+     * [FrameRenderGate].
+     */
+    val frameGate = FrameRenderGate()
+
     /** True once the GL chain has failed; the player falls back to the
      *  Compose Image path. Set only on the GL thread. */
     @Volatile
@@ -272,7 +282,11 @@ class DisplayRenderer {
         latestFrame = copy
         pendingFrame = copy
         frameConsumed = false
-        glView?.requestRender()
+        // Alpha.22: the Bitmap alone does not complete the frame —
+        // the session may not have delivered its layers yet. The
+        // gate requests the render, exactly once, when both sides
+        // have reported (or now, if the session already finished).
+        if (frameGate.onFrameLanded()) glView?.requestRender()
     }
 
     /** Called by the GL thread once it has uploaded [bitmap]. Only
@@ -281,10 +295,12 @@ class DisplayRenderer {
         if (pendingFrame === bitmap) pendingFrame = null
     }
 
-    /** Hands a per-layer frame to the GL thread (Phase 2.1). */
+    /** Hands a per-layer frame to the GL thread (Phase 2.1). Slot
+     *  assignment only — no requestRender(): the frame is not
+     *  complete until the session has finished delivering it; the
+     *  gate requests the render once, via [commitFrame] (alpha.22). */
     fun setLayers(frame: LayerFrame) {
         pendingLayers = frame
-        glView?.requestRender()
     }
 
     /** Called by the GL thread once it has uploaded [frame]. Only
@@ -295,10 +311,11 @@ class DisplayRenderer {
 
     /** Hands a tile-dedup frame to the GL thread (Phase 2.2). The
      *  tile frame rides alongside its layer frame; the GL thread
-     *  reads both on the frame they arrive. */
+     *  reads both on the frame they arrive. Slot assignment only —
+     *  no requestRender() (alpha.22: the gate requests once per
+     *  frame, via [commitFrame]). */
     fun setTiles(frame: TileFrame) {
         pendingTiles = frame
-        glView?.requestRender()
     }
 
     /** Called by the GL thread once it has read [frame]. Only
@@ -309,10 +326,11 @@ class DisplayRenderer {
 
     /** Hands an affine frame to the GL thread (Phase 2.5). The
      *  affine frame rides alongside its layer frame; the GL thread
-     *  uploads it on the frame it arrives. */
+     *  uploads it on the frame it arrives. Slot assignment only —
+     *  no requestRender() (alpha.22: the gate requests once per
+     *  frame, via [commitFrame]). */
     fun setAffine(frame: AffineFrame) {
         pendingAffine = frame
-        glView?.requestRender()
     }
 
     /** Called by the GL thread once it has uploaded [frame]. Only
@@ -320,6 +338,17 @@ class DisplayRenderer {
      *  arrived. */
     fun clearPendingAffine(frame: AffineFrame) {
         if (pendingAffine === frame) pendingAffine = null
+    }
+
+    /**
+     * Session thread, called by PlayerSession after it has finished
+     * delivering a frame (after deliverAffine, the last delivery):
+     * the frame is complete. Requests a render iff the frame Bitmap
+     * has also landed (alpha.22: exactly one request per frame, by
+     * whichever side completes the frame second).
+     */
+    fun commitFrame() {
+        if (frameGate.onFrameComplete()) glView?.requestRender()
     }
 
     /** Called by the GL view's owner once the view exists. */
@@ -339,7 +368,13 @@ class DisplayRenderer {
     fun drawPath(): String {
         val gl = glView
         if (gl == null || glFailed) return "plain-bitmap"
-        return glRenderer?.chainName() ?: "plain-bitmap"
+        // Alpha.22: chainName() always builds the Phase 1 label; the
+        // renderer already tracks which chain actually drew in
+        // activeChain — report that, so the benchmark JSON tells the
+        // truth about the chain that drew the frames.
+        return glRenderer?.activeChain?.takeIf { it.isNotEmpty() }
+            ?: glRenderer?.chainName()
+            ?: "plain-bitmap"
     }
 
     /** The GL renderer bound to this host, if the player created one. */

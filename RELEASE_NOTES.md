@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.21
+# Atomic 0.1.0-alpha.22
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -38,7 +38,15 @@ checkerboarded. Phase 3 debanding adds gradient smoothing to the
 layer path: a true gradient on a background layer — a sky, a fade —
 is detected in palette space and smoothed with a linear-light ramp,
 so the visible steps from only 32 levels per channel disappear
-instead of stair-stepping across the sky.
+instead of stair-stepping across the sky. Alpha.22 fixes the
+double-render flicker in the layer path: each emulated frame used
+to draw twice — once per chain — because the frame's deliveries
+requested a render four times and the GL thread could wake between
+them, so the picture alternated between two renderings about sixty
+times a second; now exactly one render is requested per frame, so
+the sky, the clouds, and the HUD stop flashing. The benchmark also
+now reports the chain that actually drew the frames instead of
+always naming the Phase 1 chain.
 
 ## New features
 
@@ -184,6 +192,22 @@ instead of stair-stepping across the sky.
   unchanged when layers are off.
 
 ## Bug fixes
+
+- Fixed the flashing in the layer path: with per-layer framebuffers
+  on, each emulated frame was drawn twice — once from the composited
+  frame and once from the layers — because the frame's four
+  deliveries each requested a render and the GL thread could wake
+  between them, so the picture alternated between two renderings
+  about sixty times a second (the sky, the clouds, and the HUD
+  flashing). Now exactly one render is requested per completed
+  frame, so every frame is drawn once, from the layers, and the
+  flashing is gone. The picture itself is unchanged — the layer
+  chain already drew the frame correctly on its turns; it just
+  drew it twice.
+- The benchmark now reports the chain that actually drew the frames:
+  with per-layer framebuffers on, a capture's JSON used to say the
+  Phase 1 chain even though the layer chain drew every frame. It
+  now names the layer chain when the layer path drew.
 
 - Benchmark results now export to Downloads/benchmarks, where the file can actually be found: "Export result (JSON)" used to save to the app's private storage, which no file manager can see, while the button claimed "Saved to benchmarks/...". The export now goes to the shared Downloads folder on Android 10+, and the message names the true location.
 - Fixed a crash when closing a game while a benchmark capture was running: the audio track was stopped twice — once by the audio thread and once as the game closed — and the second stop crashed the app. The audio track now has exactly one owner, and closing a game also cancels any running capture.

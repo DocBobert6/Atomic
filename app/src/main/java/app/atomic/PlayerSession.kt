@@ -143,6 +143,10 @@ sealed interface SessionState {
  *  affine layers). There is no separate toggle: affine data rides
  *  with layers, and the renderer decides per layer from the
  *  metadata whether the affine pass applies.
+ * @param onFrameComplete called on the emulation thread after a
+ *  frame has been fully delivered (after deliverAffine, the last
+ *  delivery). The renderer uses it to request exactly one render
+ *  per frame (alpha.22 double-render fix). Defaults to no-op.
  */
 class PlayerSession(
     context: Context,
@@ -157,6 +161,7 @@ class PlayerSession(
     private val debandingEnabled: () -> Boolean = { false },
     private val onTiles: (TileFrame) -> Unit = {},
     private val onAffine: (AffineFrame) -> Unit = {},
+    private val onFrameComplete: () -> Unit = {},
 ) {
     private val store = AtomicStore(context.filesDir)
     private val systemDir = File(context.filesDir, "system").apply { mkdirs() }
@@ -455,6 +460,13 @@ class PlayerSession(
                         // — the renderer falls back to the MMPX pass
                         // for affine layers.
                         deliverAffine()
+                        // Alpha.22: the frame is fully delivered
+                        // now (layers/tiles/affine all landed, or
+                        // skipped when their toggles are off). Tell
+                        // the renderer — the gate requests exactly
+                        // one render for this frame, when the
+                        // Bitmap has also landed.
+                        onFrameComplete()
                     }
                 }
             }

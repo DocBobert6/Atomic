@@ -178,7 +178,8 @@ fun GameScreen(
             // the resolved preset each frame, so a preset resolved
             // after construction still applies. Layers are handed
             // straight to the renderer (no main-thread hop: setLayers
-            // only sets a volatile slot and requests a render).
+            // only sets a volatile slot; the render request comes
+            // from the frame gate, exactly once per frame — alpha.22).
             layersEnabled = { renderer.preset.layersEnabled },
             onLayers = { layers -> renderer.setLayers(layers) },
             // Tile dedup (Phase 2.2): the session reads the
@@ -202,6 +203,10 @@ fun GameScreen(
             // affine pass applies. The affine frame rides straight
             // to the renderer alongside the layers.
             onAffine = { affine -> renderer.setAffine(affine) },
+            // Alpha.22 double-render fix: the session reports when
+            // a frame is fully delivered; the renderer requests
+            // exactly one render per frame (see FrameRenderGate).
+            onFrameComplete = { renderer.commitFrame() },
         )
     }
 
