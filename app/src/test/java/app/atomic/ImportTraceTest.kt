@@ -124,15 +124,18 @@ class ImportTraceTest {
 
     @Test
     fun importStreamTracesValidImportEndToEnd() {
+        val rom = fakeRom()
         val result = repository.importStream("golden.gba") {
-            ByteArrayInputStream(fakeRom())
+            ByteArrayInputStream(rom)
         }
         assertTrue(result is ImportResult.Added)
         val text = ImportTrace.text()
         assertTrue(text.contains("importStream start: name='golden.gba'"))
         assertTrue(text.contains("stream: opened OK"))
         assertTrue(text.contains("header: VALID title='GOLDEN SUN'"))
-        assertTrue(text.contains("write: OK -> golden.gba"))
+        // The stored copy is named by the ROM's SHA-256 (alpha.31,
+        // audit S8/F14), not by the picked file's name.
+        assertTrue(text.contains("write: OK -> ${store.sha256(rom)}.gba"))
         assertTrue(text.contains("result: Added 'GOLDEN SUN'"))
     }
 
