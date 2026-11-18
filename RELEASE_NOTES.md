@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.31
+# Atomic 0.1.0-alpha.32
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -94,7 +94,7 @@ interrupted write can no longer leave a truncated file behind;
 imports refuse files over 64 MB instead of loading them whole, two
 different games sharing a title no longer overwrite each other, and
 a damaged library entry no longer takes down the whole list. The
-picture is unchanged.
+picture is unchanged. Alpha.32 keeps the player controls on screen at all times: the overlay no longer fades away a few seconds after the last touch, and the game area no longer responds to taps at all — so a missed button no longer paints a ripple over the picture or pops the controls back in. The picture is unchanged.
 
 ## New features
 
@@ -178,7 +178,7 @@ picture is unchanged.
   records which resolution a capture was measured at.
 - Cartridge-tray game library: import your own `.gba` files, with
   generated cartridge labels and per-game display presets.
-- Minimal player with a fading touch overlay, shoulder tabs, and a
+- Minimal player with an always-on touch overlay, shoulder tabs, and a
   short logo-sweep boot when a game launches.
 - Phase 1 display chain, tunable per game: GBA colour correction
   before upscaling, de-dither at 1x, ScaleFX 3x (+rAA) or MMPX 2x,

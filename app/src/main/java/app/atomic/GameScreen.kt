@@ -9,7 +9,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,7 +32,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -71,8 +69,7 @@ import kotlinx.coroutines.delay
  * about fifteen composables per frame while the overlay was up. The
  * state now lives here, and only [GameGlView] reads it, so only the
  * view subtree recomposes per frame; the rest of the player only
- * recomposes when its own state (pause, message, overlay visibility)
- * changes. Generic over the frame type so the holder's contract is
+ * recomposes when its own state (pause, message) changes. Generic over the frame type so the holder's contract is
  * unit-testable without an Android Bitmap (see FrameHostTest); the
  * player uses [FrameHost]<Bitmap>.
  *
@@ -151,6 +148,17 @@ internal fun pauseCaptureUiState(
 }
 
 /**
+ * Overlay visibility (alpha.32): the controls are always on screen.
+ * There is no auto-hide timer and no tap-to-show, so this decision
+ * has no inputs and no expiry. It exists so the removal is pinned
+ * by a test: any future re-introduction of a fade must go through
+ * this function and its test, not slip back into GameScreen
+ * unnoticed. The player composes the overlay unconditionally, and
+ * the game area has no tap handler at all.
+ */
+internal fun overlayAlwaysVisible(): Boolean = true
+
+/**
  * The player view. The Phase 1 GLES chain (AtomicGlRenderer) draws the
  * frame when GL is available; the Compose Image path below is the
  * no-GL fallback, and stays working if the view cannot be created or
@@ -160,7 +168,6 @@ internal fun pauseCaptureUiState(
 fun GameGlView(
     frameHost: FrameHost<Bitmap>,
     renderer: DisplayRenderer,
-    onTap: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var useGl by remember { mutableStateOf(true) }
@@ -211,8 +218,7 @@ fun GameGlView(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(AtomicColors.charcoal)
-            .clickable(onClick = onTap),
+            .background(AtomicColors.charcoal),
         contentAlignment = Alignment.Center,
     ) {
         if (useGl && !renderer.glFailed) {
@@ -272,8 +278,6 @@ fun GameScreen(
     val frameHost = remember { FrameHost<Bitmap>() }
     var sessionState by remember { mutableStateOf<SessionState>(SessionState.Idle) }
     var booted by remember { mutableStateOf(false) }
-    var overlayVisible by remember { mutableStateOf(true) }
-    var lastInteraction by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var message by remember { mutableStateOf<String?>(null) }
     var inputMask by remember { mutableIntStateOf(0) }
 
@@ -363,36 +367,27 @@ fun GameScreen(
         }
     }
 
-    // The overlay fades away a few seconds after the last touch.
-    LaunchedEffect(lastInteraction, overlayVisible) {
-        if (!overlayVisible) return@LaunchedEffect
-        delay(3000)
-        overlayVisible = false
-    }
-
-    fun touch() {
-        lastInteraction = System.currentTimeMillis()
-        overlayVisible = true
-    }
+    // Alpha.32: the controls are always on screen — the 3 s auto-hide
+    // (and the tap-to-show that went with it) is gone, so there is no
+    // fade timer and no touch() to reset it. A missed button paints
+    // no ripple and pops nothing in; the overlay just stays put.
 
     fun hold(bit: Int, held: Boolean) {
         val next = if (held) inputMask or bit else inputMask and bit.inv()
         inputMask = next
         session.setInput(next)
-        touch()
     }
 
     // Alpha.27 (P5): the overlay and D-pad take fresh lambdas every
     // recomposition, which defeats Compose skipping — so they re-ran
     // per frame along with GameScreen. These callbacks are remembered
     // once, so the overlay and pad skip when their inputs are
-    // unchanged. Safe to remember: hold/touch only read and write
-    // remembered state objects (inputMask, lastInteraction,
-    // overlayVisible, sessionState, message) at call time, and the
-    // session is remember(entry)-stable — no captured value can go
-    // stale. onExit is passed through: it is a parent parameter whose
-    // identity does not change across this screen's own
-    // recompositions.
+    // unchanged. Safe to remember: hold only reads and writes
+    // remembered state objects (inputMask, sessionState, message) at
+    // call time, and the session is remember(entry)-stable — no
+    // captured value can go stale. onExit is passed through: it is a
+    // parent parameter whose identity does not change across this
+    // screen's own recompositions.
     val onHold = remember { { bit: Int, held: Boolean -> hold(bit, held) } }
     val onHoldL = remember { { held: Boolean -> hold(GbaInput.L, held) } }
     val onHoldR = remember { { held: Boolean -> hold(GbaInput.R, held) } }
@@ -400,19 +395,16 @@ fun GameScreen(
         {
             if (sessionState is SessionState.Paused) session.resume()
             else session.pause()
-            touch()
         }
     }
     val onSaveState = remember {
         {
             message = if (session.saveState(0)) "State saved" else "No saved state yet"
-            touch()
         }
     }
     val onLoadState = remember {
         {
             message = if (session.loadState(0)) "State loaded" else "No saved state yet"
-            touch()
         }
     }
 
@@ -436,23 +428,24 @@ fun GameScreen(
         if (!booted) {
             LogoSweepBoot(onDone = { booted = true })
         } else {
-            GameGlView(frameHost = frameHost, renderer = renderer, onTap = { touch() })
-            if (overlayVisible) {
-                PlayerOverlay(
-                    title = entry.title,
-                    paused = sessionState is SessionState.Paused,
-                    onExit = onExit,
-                    onPauseToggle = onPauseToggle,
-                    onSaveState = onSaveState,
-                    onLoadState = onLoadState,
-                    onHoldL = onHoldL,
-                    onHoldR = onHoldR,
-                )
-                ControlPad(
-                    onHold = onHold,
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                )
-            }
+            GameGlView(frameHost = frameHost, renderer = renderer)
+            // Alpha.32: the overlay is always on screen — no auto-hide,
+            // no tap-to-show. The game area has no tap handler at all,
+            // so a missed button paints no ripple and pops nothing in.
+            PlayerOverlay(
+                title = entry.title,
+                paused = sessionState is SessionState.Paused,
+                onExit = onExit,
+                onPauseToggle = onPauseToggle,
+                onSaveState = onSaveState,
+                onLoadState = onLoadState,
+                onHoldL = onHoldL,
+                onHoldR = onHoldR,
+            )
+            ControlPad(
+                onHold = onHold,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
             if (sessionState is SessionState.Paused) {
                 Column(
                     modifier = Modifier.align(Alignment.Center),
@@ -638,7 +631,8 @@ private fun LogoSweepBoot(onDone: () -> Unit) {
 
 /**
  * Minimal overlay: back, pause, save/load, and the L/R shoulder
- * tabs at the top corners. Fades to nothing with the overlay.
+ * tabs at the top corners. Always on screen (alpha.32) — it never
+ * fades, and the game area has no tap handler.
  */
 @Composable
 private fun PlayerOverlay(
