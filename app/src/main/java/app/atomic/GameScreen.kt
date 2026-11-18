@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.opengl.GLSurfaceView
 import android.os.Handler
 import android.os.Looper
+import androidx.activity.ComponentActivity
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -48,6 +49,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.delay
 
 // Atomic — player screen.
@@ -87,6 +90,20 @@ class FrameHost<T> {
         frame = value
     }
 }
+
+/**
+ * Lifecycle pause decision (alpha.28, audit S3): what the player
+ * does for an activity lifecycle event. Pause on ON_PAUSE only —
+ * Home, lock, incoming call, recents. Never resume: the user
+ * resumes deliberately with the Resume button. Every other event
+ * (including ON_STOP, which always follows ON_PAUSE) does nothing.
+ * Extracted so the decision table is host-testable; the observer
+ * wiring itself is verified by inspection (see INSPECTION.md).
+ */
+internal enum class LifecyclePauseAction { PAUSE, NONE }
+
+internal fun lifecyclePauseAction(event: Lifecycle.Event): LifecyclePauseAction =
+    if (event == Lifecycle.Event.ON_PAUSE) LifecyclePauseAction.PAUSE else LifecyclePauseAction.NONE
 
 /**
  * The player view. The Phase 1 GLES chain (AtomicGlRenderer) draws the
@@ -197,6 +214,10 @@ fun GameScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current.applicationContext
+    // Alpha.28 (S3): the activity, for the backgrounding observer.
+    // LocalContext is the activity here (MainActivity sets the
+    // content); the safe cast keeps previews and tests working.
+    val activity = LocalContext.current as? ComponentActivity
     val repository = remember(store) { LibraryRepository(store) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
@@ -278,7 +299,23 @@ fun GameScreen(
     DisposableEffect(session) {
         Benchmark.setCurrentGame(entry.title)
         session.start()
-        onDispose { session.stop() }
+        // Alpha.28 (S3): pause when the activity backgrounds — Home,
+        // lock, incoming call, recents. No auto-resume: the user
+        // resumes deliberately with the Resume button. The observer
+        // is removed here so a disposed player never pauses a later
+        // session. pause() itself is safe to call any time: it
+        // no-ops when the session is not running, and its save write
+        // no-ops when the core never became ready.
+        val observer = LifecycleEventObserver { _, event ->
+            if (lifecyclePauseAction(event) == LifecyclePauseAction.PAUSE) {
+                session.pause()
+            }
+        }
+        activity?.lifecycle?.addObserver(observer)
+        onDispose {
+            activity?.lifecycle?.removeObserver(observer)
+            session.stop()
+        }
     }
 
     // The overlay fades away a few seconds after the last touch.

@@ -11,6 +11,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 // Atomic — emulation session.
 //
@@ -133,6 +134,106 @@ internal class SessionGeneration {
 internal fun shouldRefuseStart(emuThreadAlive: Boolean, audioThreadAlive: Boolean): Boolean =
     emuThreadAlive || audioThreadAlive
 
+/**
+ * Core ownership (alpha.28, audit S4). The core is a single global
+ * native object, but sessions are per-game objects — and stop() now
+ * tears down on a background thread, so an old session's unload can
+ * interleave with a new session's start if the user re-enters a game
+ * within milliseconds of leaving it. Each start() claims a fresh
+ * token; the teardown unloads only while its token is still the
+ * latest. A skipped unload is safe: the new session's nativeInit is
+ * a clean restart (it unloads and deinits any loaded game first).
+ * Without this, the old teardown could unload the core under the
+ * new session's just-loaded game — every native call is serialised
+ * by g_coreMutex, so that would be a frozen picture, not a crash,
+ * but it would still be a broken launch.
+ */
+internal object CoreOwnership {
+    private val latest = AtomicLong(0)
+
+    /** Claims the core for a new session; returns the claim token. */
+    fun claim(): Long = latest.incrementAndGet()
+
+    /** True while [token] is still the latest claim. */
+    fun isCurrent(token: Long): Boolean = latest.get() == token
+}
+
+/**
+ * Teardown steps for stop() (alpha.28, audit S4/S5), in execution
+ * order. The battery save is written only after both joins, so the
+ * final in-flight frame's save is never lost; the core unload is
+ * last, after the audio release.
+ */
+internal enum class TeardownStep {
+    JOIN_EMU,
+    JOIN_AUDIO,
+    WRITE_SAVE,
+    RELEASE_AUDIO,
+    UNLOAD_CORE,
+}
+
+/** The pinned teardown order. */
+internal fun teardownStepOrder(): List<TeardownStep> = listOf(
+    TeardownStep.JOIN_EMU,
+    TeardownStep.JOIN_AUDIO,
+    TeardownStep.WRITE_SAVE,
+    TeardownStep.RELEASE_AUDIO,
+    TeardownStep.UNLOAD_CORE,
+)
+
+/**
+ * Runs the teardown steps in the pinned order, calling [execute]
+ * once per step. Extracted so the ordering contract is
+ * host-testable; the session executes its real teardown through
+ * this function.
+ */
+internal fun runTeardownSteps(
+    steps: List<TeardownStep>,
+    execute: (TeardownStep) -> Unit,
+) {
+    for (step in steps) execute(step)
+}
+
+/**
+ * Battery-save write (alpha.28, audit S5): reads save RAM and RTC
+ * from the core and writes them to disk. Any failure — a read that
+ * returns false, or a write that throws — is logged, never swallowed
+ * silently (the pre-alpha.28 code swallowed both). Extracted so the
+ * failure-logging contract is host-testable; PlayerSession supplies
+ * the real Bridge/Store operations.
+ */
+internal fun writeBatterySaveData(
+    saveRamSize: Int,
+    readSaveRam: (ByteArray) -> Boolean,
+    writeSaveRam: (ByteArray) -> Unit,
+    rtcSize: Int,
+    readRtc: (ByteArray) -> Boolean,
+    writeRtc: (ByteArray) -> Unit,
+) {
+    if (saveRamSize > 0) {
+        val data = ByteArray(saveRamSize)
+        if (readSaveRam(data)) {
+            runCatching { writeSaveRam(data) }
+                .onFailure {
+                    Log.w("AtomicSession", "battery save (save RAM) write failed", it)
+                }
+        } else {
+            Log.w("AtomicSession", "battery save (save RAM) read failed")
+        }
+    }
+    if (rtcSize > 0) {
+        val data = ByteArray(rtcSize)
+        if (readRtc(data)) {
+            runCatching { writeRtc(data) }
+                .onFailure {
+                    Log.w("AtomicSession", "battery save (RTC) write failed", it)
+                }
+        } else {
+            Log.w("AtomicSession", "battery save (RTC) read failed")
+        }
+    }
+}
+
 sealed interface SessionState {
     data object Idle : SessionState
     data object Loading : SessionState
@@ -231,6 +332,16 @@ class PlayerSession(
      */
     @Volatile
     private var audioGate: AudioTrackReleaseGate = AudioTrackReleaseGate()
+
+    /**
+     * Core-ownership claim for this session (alpha.28, audit S4):
+     * claimed in start(), checked by the background teardown before
+     * unloading. Written on the UI thread, read on the teardown
+     * thread — @Volatile is enough. Zero means "never claimed";
+     * claims start at 1, so an unclaimed session never unloads.
+     */
+    @Volatile
+    private var coreToken: Long = 0
 
     private val pixels = IntArray(GAME_WIDTH * GAME_HEIGHT)
     private val dims = IntArray(2)
@@ -344,6 +455,10 @@ class PlayerSession(
             return
         }
         if (running.getAndSet(true)) return
+        // S4 (alpha.28): claim the core for this session, so the
+        // background teardown of a previous session can tell its
+        // unload is stale and skip it.
+        coreToken = CoreOwnership.claim()
         setState(SessionState.Loading)
         emuThread = Thread(::emulationLoop, "atomic-emu").apply { start() }
     }
@@ -374,45 +489,111 @@ class PlayerSession(
         // title) for the next launch. This is a lifecycle fix, not
         // the crash cause.
         Benchmark.cancelCapture()
-        writeBatterySave()
-        // Join first, unload second. The emulation thread may still
-        // be inside a native frame when stop() runs, and unloading
-        // the core underneath it is a native crash; the audio thread
-        // may still be inside track.write, so the AudioTrack is
-        // stopped only after it has exited too. The joins are
-        // bounded; if the emulation thread is still alive afterwards
-        // the core is left loaded rather than unloaded under it.
-        emuThread?.join(2000)
-        audioThread?.join(2000)
-        val emuAlive = emuThread?.isAlive == true
-        val audioAlive = audioThread?.isAlive == true
-        // S1 (alpha.24): keep references to still-alive threads so
-        // a later start() can see them and refuse. Nulling them
-        // would make the refusal check blind.
-        if (!emuAlive) emuThread = null
-        if (!audioAlive) audioThread = null
-        // Audio teardown (alpha.11 crash fix): the audio thread owns
-        // the track and releases it in its finally block. stop()
-        // releases only when the audio thread has exited AND the
-        // track has not already been released — and the release-once
-        // gate makes a second stop() structurally impossible. If
-        // the audio thread is still alive after the bounded join,
-        // do not touch the track: it will release it on exit,
-        // exactly as the core is left loaded when the emulation
-        // thread is still alive.
-        val track = audioTrack
-        audioTrack = null
-        if (shouldStopReleaseTrack(audioAlive, audioGate.isClaimed)) {
-            releaseAudioTrackOnce(track, audioGate)
-        }
+        // S4 (alpha.28): the teardown runs on a background thread so
+        // stop() — called from onDispose on the main thread — returns
+        // immediately instead of blocking up to ~4 s on the joins.
+        // Only the synchronous decisions stay here: running is
+        // already false, the generation is bumped, the capture is
+        // cancelled. Everything else (joins, save, audio release,
+        // unload, Idle) happens in teardown().
+        //
+        // The audit's S4 proposal kept the battery save on the main
+        // thread; that cannot stand with S5 in the same build — a
+        // save written here would again precede the joins and lose
+        // the final in-flight frame's save. The save therefore moves
+        // with the joins onto the teardown thread, after them.
+        Thread(::teardown, "atomic-teardown").apply { start() }
+    }
+
+    /**
+     * Background teardown for stop() (alpha.28, audit S4/S5). Runs
+     * the pinned step order: join both threads, write the battery
+     * save, release the audio track, unload the core. The steps are
+     * individually guarded, so a failure in one cannot skip the
+     * rest; the session reports Idle at the end either way.
+     */
+    private fun teardown() {
+        var emuAlive = false
+        var audioAlive = false
         runCatching {
-            if (shouldUnloadCore(coreReady.get(), emuAlive)) {
-                Bridge.nativeUnloadGame()
-                Bridge.nativeDeinit()
-            } else if (emuAlive) {
-                Log.w("AtomicSession", "emu thread still alive after join; core left loaded")
+            runTeardownSteps(teardownStepOrder()) { step ->
+                when (step) {
+                    TeardownStep.JOIN_EMU -> {
+                        runCatching { emuThread?.join(2000) }
+                            .onFailure {
+                                Log.w("AtomicSession", "emu join interrupted", it)
+                            }
+                        emuAlive = emuThread?.isAlive == true
+                        // S1 (alpha.24): keep references to
+                        // still-alive threads so a later start()
+                        // can see them and refuse. Nulling them
+                        // would make the refusal check blind.
+                        if (!emuAlive) emuThread = null
+                    }
+                    TeardownStep.JOIN_AUDIO -> {
+                        runCatching { audioThread?.join(2000) }
+                            .onFailure {
+                                Log.w("AtomicSession", "audio join interrupted", it)
+                            }
+                        audioAlive = audioThread?.isAlive == true
+                        if (!audioAlive) audioThread = null
+                    }
+                    // S5 (alpha.28): the save is written AFTER the
+                    // joins, so the final in-flight frame's save is
+                    // in the file. The emu thread has exited, so the
+                    // native save-RAM reads run after its last
+                    // frame; if it is still alive after the bounded
+                    // join, the reads serialise on g_coreMutex after
+                    // the in-flight frame.
+                    TeardownStep.WRITE_SAVE -> writeBatterySave()
+                    TeardownStep.RELEASE_AUDIO -> {
+                        // Audio teardown (alpha.11 crash fix): the
+                        // audio thread owns the track and releases
+                        // it in its finally block. stop() releases
+                        // only when the audio thread has exited AND
+                        // the track has not already been released —
+                        // and the release-once gate makes a second
+                        // stop() structurally impossible. If the
+                        // audio thread is still alive after the
+                        // bounded join, do not touch the track: it
+                        // will release it on exit, exactly as the
+                        // core is left loaded when the emulation
+                        // thread is still alive.
+                        val track = audioTrack
+                        audioTrack = null
+                        if (shouldStopReleaseTrack(audioAlive, audioGate.isClaimed)) {
+                            releaseAudioTrackOnce(track, audioGate)
+                        }
+                    }
+                    TeardownStep.UNLOAD_CORE -> {
+                        runCatching {
+                            if (shouldUnloadCore(coreReady.get(), emuAlive)) {
+                                // S4 (alpha.28): unload only while
+                                // this session still owns the core.
+                                // A newer session's start() claims a
+                                // fresh token; its nativeInit is a
+                                // clean restart, so skipping the
+                                // unload here is safe.
+                                if (CoreOwnership.isCurrent(coreToken)) {
+                                    Bridge.nativeUnloadGame()
+                                    Bridge.nativeDeinit()
+                                } else {
+                                    Log.w(
+                                        "AtomicSession",
+                                        "core reclaimed by a newer session; skipping unload",
+                                    )
+                                }
+                            } else if (emuAlive) {
+                                Log.w(
+                                    "AtomicSession",
+                                    "emu thread still alive after join; core left loaded",
+                                )
+                            }
+                        }
+                    }
+                }
             }
-        }
+        }.onFailure { Log.w("AtomicSession", "teardown failed partway", it) }
         setState(SessionState.Idle)
     }
 
@@ -493,7 +674,13 @@ class PlayerSession(
         val avInfo = runCatching { Bridge.nativeGetAvInfo() }.getOrDefault(IntArray(0))
         val frameNanos = frameIntervalNanos(avInfo)
         startAudio(avInfo, gen)
-        setState(SessionState.Running)
+        // S3 (alpha.28): the session may have been paused while it
+        // was still loading (backgrounded during the logo sweep) —
+        // report the true state instead of overwriting Paused with
+        // Running. The loop itself already honours `paused`, so the
+        // picture stays still either way; this keeps the overlay
+        // button truthful.
+        setState(if (paused.get()) SessionState.Paused else SessionState.Running)
         while (running.get() && sessionGeneration.isCurrent(gen)) {
             val frameStart = System.nanoTime()
             if (!paused.get()) {
@@ -741,24 +928,30 @@ class PlayerSession(
 
     private fun writeBatterySave() {
         if (!coreReady.get()) return
-        runCatching {
-            val size = Bridge.nativeSaveRamSize()
-            if (size > 0) {
-                val data = ByteArray(size)
-                if (Bridge.nativeReadSaveRam(data)) {
-                    store.savesDir.mkdirs()
-                    store.saveRamFile(sha).writeBytes(data)
-                }
+        val saveRamSize = runCatching { Bridge.nativeSaveRamSize() }
+            .onFailure {
+                Log.w("AtomicSession", "battery save (save RAM) size read failed", it)
             }
-            val rtcSize = Bridge.nativeRtcSize()
-            if (rtcSize > 0) {
-                val data = ByteArray(rtcSize)
-                if (Bridge.nativeReadRtc(data)) {
-                    store.savesDir.mkdirs()
-                    store.rtcFile(sha).writeBytes(data)
-                }
+            .getOrDefault(0)
+        val rtcSize = runCatching { Bridge.nativeRtcSize() }
+            .onFailure {
+                Log.w("AtomicSession", "battery save (RTC) size read failed", it)
             }
-        }
+            .getOrDefault(0)
+        writeBatterySaveData(
+            saveRamSize = saveRamSize,
+            readSaveRam = { Bridge.nativeReadSaveRam(it) },
+            writeSaveRam = {
+                store.savesDir.mkdirs()
+                store.saveRamFile(sha).writeBytes(it)
+            },
+            rtcSize = rtcSize,
+            readRtc = { Bridge.nativeReadRtc(it) },
+            writeRtc = {
+                store.savesDir.mkdirs()
+                store.rtcFile(sha).writeBytes(it)
+            },
+        )
     }
 
     private fun restoreBatterySave() {

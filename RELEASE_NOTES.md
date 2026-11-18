@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.27
+# Atomic 0.1.0-alpha.28
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -72,7 +72,12 @@ skipped (the graphics thread never reads it there), and the player
 screen no longer re-draws its overlay and controls sixty times a
 second — only the game view updates per frame. The picture is
 unchanged, and the fallback picture still draws exactly as before
-when layers are off.
+when layers are off. Alpha.28 is a stability release for the session
+lifecycle: leaving a game — Home, lock, or a call — now pauses
+emulation and audio instead of letting them run in the background,
+the battery save is written after the game thread has finished its
+last frame instead of before, and closing a game no longer blocks
+the screen while the game threads stop. The picture is unchanged.
 
 ## New features
 
