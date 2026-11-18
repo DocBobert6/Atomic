@@ -41,6 +41,17 @@ no texture packs, no AI, no CRT/LCD modes.
   changes nothing on real art, or breaks the brick-wall mortar
   grid; rides the per-layer framebuffers toggle, no new setting,
   no new pass). See `PHASE-2-3-PLAN.md` in gba-4k-plan.
+- **Picture (Phase 2.4, experimental):** linear-light blending in
+  the layer path — the 2x stage stores linear-light colours (the
+  MMPX-selected palette colour, decoded at output) and the
+  composite resamples and blends in linear light, encoding back to
+  sRGB at the output, so the invented colours of the fractional
+  resample are perceptually-correct blends of exact palette colours
+  (rides the per-layer framebuffers toggle, no new setting, no new
+  pass; the index-space upscale was investigated and rejected: an
+  index-equality scaler deletes the brick-wall mortar grid exactly
+  as the palette-aware prior did). See `PHASE-2-4-PLAN.md` in
+  gba-4k-plan.
 - **Device gate:** the in-app benchmark harness (Developer screen)
   measures frame delivery on the device; the Phase 1 gate is
   avg ≥ 59.5 fps, p95 ≤ 18.0 ms, dropped ≤ 1% over a 600-frame

@@ -18,6 +18,17 @@ precision highp int;
 // byte in A, normalised) and one metadata texture (RGBA8, 36 texels
 // wide x 160 rows = the 144-byte AtomicScanlineMeta per scanline).
 //
+// Phase 2.4: the layer colours arrive in LINEAR light (the 2x
+// shader decodes the selected palette colour at output), so the
+// hardware bilinear resample and every blend/fade in this shader
+// happen in linear light, and the output is encoded back to sRGB
+// at the end. The word tiebreaker (rgb565Of) encodes first, so
+// priority/word comparisons stay mGBA-compatible. The flags stay
+// nearest (texelFetch) and the 2.7 UV snap is untouched — the snap
+// is a UV offset, the linear change is a colour-space transform,
+// and the host proof (verify-alpha14/palette_proof.py E5) shows E
+// still collapses to 0.000000000 in linear light.
+//
 // Orientation: the layer textures are FBO outputs of the upscale
 // pass, so they are flipped vertically (v=0 is scanline 159). The
 // fragment at v samples scanline y = 159 - floor(v * 160), and the
@@ -89,17 +100,41 @@ vec3 rgb565ToFloat(int c) {
         float((b5 << 3) | (b5 >> 2))) / 255.0;
 }
 
-/** Quantise a normalised float colour back to RGB565, for the
- *  word comparison's low 16 bits (a tiebreaker when priority,
- *  index and flags are all equal). */
-uint rgb565Of(vec3 c) {
+/** sRGB decode (EOTF): encoded -> linear light. Exact piecewise
+ *  form; mirrors LinearLight.kt and layer-upscale-2x.frag. */
+vec3 srgbDecode(vec3 c) {
+    return vec3(
+        c.r <= 0.04045 ? c.r / 12.92 : pow((c.r + 0.055) / 1.055, 2.4),
+        c.g <= 0.04045 ? c.g / 12.92 : pow((c.g + 0.055) / 1.055, 2.4),
+        c.b <= 0.04045 ? c.b / 12.92 : pow((c.b + 0.055) / 1.055, 2.4));
+}
+
+/** sRGB encode (inverse EOTF): linear light -> encoded. Exact
+ *  piecewise form; mirrors LinearLight.kt. */
+vec3 srgbEncode(vec3 c) {
+    return vec3(
+        c.r <= 0.0031308 ? 12.92 * c.r : 1.055 * pow(c.r, 1.0 / 2.4) - 0.055,
+        c.g <= 0.0031308 ? 12.92 * c.g : 1.055 * pow(c.g, 1.0 / 2.4) - 0.055,
+        c.b <= 0.0031308 ? 12.92 * c.b : 1.055 * pow(c.b, 1.0 / 2.4) - 0.055);
+}
+
+/** Quantise a LINEAR-light colour back to RGB565, for the word
+ *  comparison's low 16 bits (a tiebreaker when priority, index and
+ *  flags are all equal). The colour is encoded to sRGB first, so
+ *  the word matches mGBA's integer comparison on the encoded
+ *  colour — the row words are the one place in this shader where
+ *  the colour must be the gamma-space value, not the linear one. */
+uint rgb565Of(vec3 linearColour) {
+    vec3 c = srgbEncode(linearColour);
     int r5 = int(clamp(c.r, 0.0, 1.0) * 31.0 + 0.5);
     int g6 = int(clamp(c.g, 0.0, 1.0) * 63.0 + 0.5);
     int b5 = int(clamp(c.b, 0.0, 1.0) * 31.0 + 0.5);
     return uint((r5 << 11) | (g6 << 5) | b5);
 }
 
-/** Float mix5: (a*wa + b*wb)/16 per channel. */
+/** Float mix5: (a*wa + b*wb)/16 per channel. Phase 2.4: the inputs
+ *  are linear-light colours, so the blend is a linear-light blend;
+ *  the weights are the hardware EVA/EVB values, unchanged. */
 vec3 mix5f(float wa, vec3 a, float wb, vec3 b) {
     return (a * wa + b * wb) / 16.0;
 }
@@ -276,7 +311,10 @@ void main() {
 
     // Backdrop word for this segment (faded when target1Bd and
     // the effect is brighten/darken and the window blends).
-    vec3 bd = rgb565ToFloat(backdrop565);
+    // Phase 2.4: the backdrop is decoded to linear light here, so
+    // its fade and its blends happen in linear light like the
+    // layers'; rgb565Of encodes it back for the word.
+    vec3 bd = srgbDecode(rgb565ToFloat(backdrop565));
     if (target1Bd != 0 && (blendEffect == BLEND_BRIGHTEN || blendEffect == BLEND_DARKEN) &&
         blendEnabled(metaByte(95 + seg))) {
         bd = fadeF(bd, blendEffect, evy);
@@ -415,7 +453,7 @@ void main() {
         if (((bldcnt >> i) & 1) != 0) anyBgTarget1 = true;
     }
     if ((forceTarget1 != 0 || anyBgTarget1) && target2Bd != 0) {
-        vec3 bdA = rgb565ToFloat(backdrop565);
+        vec3 bdA = srgbDecode(rgb565ToFloat(backdrop565));
         if (target1Bd != 0 && (blendEffect == BLEND_BRIGHTEN || blendEffect == BLEND_DARKEN) &&
             blendEnabled(winCtrl)) {
             bdA = fadeF(bdA, blendEffect, evy);
@@ -446,5 +484,9 @@ void main() {
         }
     }
 
-    FragColor = vec4(gRowColor, 1.0);
+    // Phase 2.4: gRowColor is linear light; encode it back to sRGB
+    // for the game target (which holds sRGB exactly as before, so
+    // RCAS is untouched). The forced-blank early return above still
+    // returns the encoded white directly.
+    FragColor = vec4(srgbEncode(gRowColor), 1.0);
 }

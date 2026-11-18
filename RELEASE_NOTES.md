@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.13
+# Atomic 0.1.0-alpha.14
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -11,7 +11,10 @@ unique 8x8 tile once and stamps it everywhere instead of upscaling
 whole layers — the same picture, faster. Phase 2.7 adds
 scroll-phase de-shimmer to the layer path: each text BG layer's
 composite sample is snapped to that layer's tile-space phase, so
-scrolling backgrounds stop shimmering.
+scrolling backgrounds stop shimmering. Phase 2.4 adds linear-light
+blending to the layer path: the composite resamples and blends in
+linear light, so translucent water, fog, and fade-in/out blends
+are perceptually correct instead of gamma-space mixes.
 
 ## New features
 
@@ -61,6 +64,14 @@ scrolling backgrounds stop shimmering.
 
 ## Improvements
 
+- Blends in the per-layer path are now done in linear light: the
+  2x upscale stores linear-light colours (the exact palette colour,
+  decoded at output) and the composite resamples and blends in
+  linear light, encoding back to sRGB at the end — so translucent
+  water and fog, alpha-blended sprites, and fade-in/out blends are
+  perceptually-correct mixes of exact palette colours instead of
+  gamma-space mixes. Flat areas are bit-identical to before; only
+  blend and edge pixels move. The Phase 1 chain is unchanged.
 - Scrolling backgrounds in the per-layer path no longer shimmer:
   each text BG layer's composite sample is now snapped to that
   layer's tile-space phase, so a tile (and a dither cell) always

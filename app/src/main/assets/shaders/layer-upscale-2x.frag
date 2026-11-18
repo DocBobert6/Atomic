@@ -17,6 +17,17 @@ precision highp int;
 // The source texture uses NEAREST filtering (the MMPX == comparisons
 // need exact texel values). Output is 2x (480x320 from a GBA layer);
 // the composite pass takes it from there to the display size.
+//
+// Phase 2.4: the 2x output is stored in LINEAR light. The MMPX
+// comparisons above run on the encoded texel values (exact equality,
+// never float-compared — decoding before comparing would break ==
+// on float error); only the SELECTED colour is decoded, at output.
+// The composite then resamples and blends in linear light and
+// encodes back to sRGB, so the invented colours of the fractional
+// resample are linear-light blends of exact palette colours. The
+// atlas fill runs this same shader, so the atlas stores linear
+// values too, and the stamp copies them 1:1 (stamp.frag does no
+// colour math). The flag byte is untouched by all of this.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 in vec2 vTexCoord;
@@ -25,6 +36,18 @@ uniform sampler2D uTexture;
 uniform vec2 uTexel; // 1 / source size
 
 out vec4 FragColor;
+
+/** sRGB decode (EOTF): encoded -> linear light. Exact piecewise
+ *  form; mirrors LinearLight.kt. The display pipeline presents the
+ *  game target as sRGB, so the sRGB EOTF is the decode for what the
+ *  eye sees (the CC LUT targets gamma 2.2; the host proof's E4
+ *  measured that difference at most 2.17 LSB). */
+vec3 srgbDecode(vec3 c) {
+    return vec3(
+        c.r <= 0.04045 ? c.r / 12.92 : pow((c.r + 0.055) / 1.055, 2.4),
+        c.g <= 0.04045 ? c.g / 12.92 : pow((c.g + 0.055) / 1.055, 2.4),
+        c.b <= 0.04045 ? c.b / 12.92 : pow((c.b + 0.055) / 1.055, 2.4));
+}
 
 void main() {
     // Which of the four 2x2 sub-pixels this fragment is.
@@ -69,6 +92,9 @@ void main() {
     }
     // Flags: the centre texel's alpha, unfiltered. Never the
     // interpolated alpha — a blended flag byte is meaningless.
+    // Phase 2.4: the colour is decoded to linear light here; the
+    // comparisons above stayed on the encoded texel values, so the
+    // selected colour is still exactly a source palette colour.
     float flagA = texture(uTexture, vTexCoord).a;
-    FragColor = vec4(col, flagA);
+    FragColor = vec4(srgbDecode(col), flagA);
 }
