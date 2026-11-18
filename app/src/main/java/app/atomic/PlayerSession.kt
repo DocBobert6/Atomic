@@ -198,9 +198,11 @@ internal fun runTeardownSteps(
  * Battery-save write (alpha.28, audit S5): reads save RAM and RTC
  * from the core and writes them to disk. Any failure — a read that
  * returns false, or a write that throws — is logged, never swallowed
- * silently (the pre-alpha.28 code swallowed both). Extracted so the
- * failure-logging contract is host-testable; PlayerSession supplies
- * the real Bridge/Store operations.
+ * silently (the pre-alpha.28 code swallowed both). The logging is a
+ * parameter, defaulting to the real Log, so the failure-logging
+ * contract is host-testable without touching android.util.Log: the
+ * test passes a recording lambda. PlayerSession supplies the real
+ * Bridge/Store operations.
  */
 internal fun writeBatterySaveData(
     saveRamSize: Int,
@@ -209,27 +211,30 @@ internal fun writeBatterySaveData(
     rtcSize: Int,
     readRtc: (ByteArray) -> Boolean,
     writeRtc: (ByteArray) -> Unit,
+    logWarning: (String, Throwable?) -> Unit = { msg, tr ->
+        if (tr == null) {
+            Log.w("AtomicSession", msg)
+        } else {
+            Log.w("AtomicSession", msg, tr)
+        }
+    },
 ) {
     if (saveRamSize > 0) {
         val data = ByteArray(saveRamSize)
         if (readSaveRam(data)) {
             runCatching { writeSaveRam(data) }
-                .onFailure {
-                    Log.w("AtomicSession", "battery save (save RAM) write failed", it)
-                }
+                .onFailure { logWarning("battery save (save RAM) write failed", it) }
         } else {
-            Log.w("AtomicSession", "battery save (save RAM) read failed")
+            logWarning("battery save (save RAM) read failed", null)
         }
     }
     if (rtcSize > 0) {
         val data = ByteArray(rtcSize)
         if (readRtc(data)) {
             runCatching { writeRtc(data) }
-                .onFailure {
-                    Log.w("AtomicSession", "battery save (RTC) write failed", it)
-                }
+                .onFailure { logWarning("battery save (RTC) write failed", it) }
         } else {
-            Log.w("AtomicSession", "battery save (RTC) read failed")
+            logWarning("battery save (RTC) read failed", null)
         }
     }
 }
