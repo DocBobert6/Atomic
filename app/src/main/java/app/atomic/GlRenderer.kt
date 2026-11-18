@@ -107,6 +107,44 @@ private class GlTarget(val width: Int, val height: Int) {
     var floatFormat = false
 }
 
+/**
+ * Alpha.30 (audit S6 + S7): the GL failure latch. The renderer owns
+ * one of these; it is the only state that decides whether the GL
+ * path is live.
+ *
+ * S6 — any throw in onDrawFrame latches the failure ([markFailed]):
+ * the next frame early-returns to charcoal and the host is told
+ * (onGlFailed) so the player falls back to the Compose image, with
+ * audio and a picture instead of audio and a black screen.
+ *
+ * S7 — a successful surface rebuild clears the latch
+ * ([clearOnSurfaceRebuilt]): the programs, targets, and textures
+ * are all fresh on the new context, so a latch from the old context
+ * is stale. If the failure repeats on the new context the next
+ * frame re-latches (see failGl in the renderer), so a genuinely
+ * broken chain stays on the fallback instead of flapping.
+ *
+ * Pure so the latch contract is unit-testable without GL (see
+ * GlFailureLatchTest). The renderer calls markFailed from its
+ * failure path and clearOnSurfaceRebuilt at the end of
+ * onSurfaceCreated; the wiring itself is verified by inspection.
+ */
+internal class GlFailureLatch {
+    @Volatile
+    var failed: Boolean = false
+        private set
+
+    /** S6: latch a failure. Idempotent — already failed stays failed. */
+    fun markFailed() {
+        failed = true
+    }
+
+    /** S7: a successful surface rebuild unlatches. Idempotent. */
+    fun clearOnSurfaceRebuilt() {
+        failed = false
+    }
+}
+
 private class GlProgram(val vertAsset: String, val fragAsset: String) {
     var id = 0
     var compiled = false
@@ -421,9 +459,26 @@ class AtomicGlRenderer(
     var activeChain: String = ""
         private set
 
-    @Volatile
-    var failed = false
-        private set
+    /**
+     * Alpha.30 (S6 + S7): the GL failure latch. [GlFailureLatch]
+     * holds the state; this renderer owns one instance. The latch
+     * is set by [failGl] on any throw in [onDrawFrame] and cleared
+     * at the end of [onSurfaceCreated] once the rebuild has
+     * succeeded — so a rebuilt context gets a fresh chance, and a
+     * failure that repeats on the new context re-latches on the
+     * next frame. Honest limit: clearing this latch does NOT
+     * re-engage the player-level fallback — DisplayRenderer.glFailed
+     * and the player's useGl stay latched for the session, and the
+     * GLSurfaceView is unmounted once the fallback engages, so a
+     * same-session recovery would need a UI-level re-mount (a
+     * separate feature, not this fix). The latch matters where the
+     * view survives a failure (the failure path before the
+     * player's onGlUnavailable callback is registered, or a
+     * context loss on a still-mounted view): there the next
+     * surface rebuild retries the chain instead of a permanent
+     * black screen.
+     */
+    private val failureLatch = GlFailureLatch()
 
     /** The chain for the current preset, e.g. "gl:dedither>scalefx3x+raa>jinc2>rcas". */
     fun chainName(): String {
@@ -567,6 +622,13 @@ class AtomicGlRenderer(
         lastTemporalEnabled = null
         quadBuffer = makeQuad()
         flippedQuadBuffer = makeQuad(flipped = true)
+        // Alpha.30 (S7): the rebuild above succeeded — every
+        // program, target, and texture is fresh on the new context —
+        // so clear the failure latch. A latch from the old context
+        // is stale; the next frame retries the chain, and a failure
+        // that repeats re-latches there (see failGl). Placed last
+        // deliberately: if anything above throws, the latch stays.
+        failureLatch.clearOnSurfaceRebuilt()
     }
 
     /**
@@ -641,10 +703,45 @@ class AtomicGlRenderer(
     }
 
     override fun onDrawFrame(gl: GL10?) {
-        if (failed) {
+        if (failureLatch.failed) {
             clearCharcoal()
             return
         }
+        // Alpha.30 (S6): the whole frame body runs under one catch.
+        // Before this build only the chain calls were wrapped, so a
+        // throw from an upload (uploadLayers / uploadAffine /
+        // uploadSource) escaped onDrawFrame on the GL thread: the
+        // session kept running with audio and no picture, and the
+        // fallback never engaged. Now any throw routes to failGl —
+        // latch + onGlFailed + charcoal — exactly like a chain
+        // failure. The chain calls keep their own inner catches
+        // (same failGl), which consume their exceptions before
+        // this outer catch can see them.
+        runCatching { drawFrame() }.onFailure { e -> failGl(e, "frame") }
+    }
+
+    /**
+     * Alpha.30 (S6): the single failure path for the GL thread.
+     * Latches the failure, tells the host (which flips the player
+     * to the Compose fallback and records gl_failed for the
+     * benchmark harness), and clears the surface to charcoal so
+     * no half-drawn frame stays on screen.
+     */
+    private fun failGl(e: Throwable, where: String) {
+        Log.w(TAG, "$where failed, falling back to plain bitmap", e)
+        failureLatch.markFailed()
+        host.onGlFailed()
+        clearCharcoal()
+    }
+
+    /**
+     * Alpha.30 (S6): the frame body, extracted from onDrawFrame so
+     * the whole of it — uploads included — runs under the outer
+     * runCatching there. Nothing else changed: the early returns,
+     * the frame-gate re-arm, the pending-slot reads, and the two
+     * inner chain catches behave exactly as before.
+     */
+    private fun drawFrame() {
         // Per-layer path (Phase 2.1): when the preset wants layers
         // and the session delivered a layer frame, the layer chain
         // draws from it. Otherwise the Phase 1 chain draws from the
@@ -759,10 +856,7 @@ class AtomicGlRenderer(
             if (bitmap != null) host.clearPendingFrame(bitmap)
             frameCount++
             runCatching { runLayerChain(tileData, affineEligible, bitmapEligible, layers) }.onFailure { e ->
-                Log.w(TAG, "layer chain failed, falling back to plain bitmap", e)
-                failed = true
-                host.onGlFailed()
-                clearCharcoal()
+                failGl(e, "layer chain")
             }
             return
         }
@@ -772,10 +866,7 @@ class AtomicGlRenderer(
             frameCount++
         }
         runCatching { runChain() }.onFailure { e ->
-            Log.w(TAG, "chain failed, falling back to plain bitmap", e)
-            failed = true
-            host.onGlFailed()
-            clearCharcoal()
+            failGl(e, "chain")
         }
     }
 
