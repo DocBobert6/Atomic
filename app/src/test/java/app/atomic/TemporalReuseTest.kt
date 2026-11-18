@@ -352,6 +352,52 @@ class TemporalReuseTest {
     }
 
     @Test
+    fun ditherProducerChangeBlocksReuse() {
+        // Phase 3, 5.2: inversion state is part of the producer
+        // identity — a toggle flip (MMPX -> MMPX_DITHER) with an
+        // unchanged plane must NOT reuse that frame.
+        val tracker = TemporalReuseTracker()
+        val hashes = hashesOf(zeroPlane())
+        tracker.update(allStaticField(), hashes, mmpxProducers(), 7, 3, true)
+        val dither = IntArray(MOTION_LAYERS) { PRODUCER_MMPX }
+        dither[1] = PRODUCER_MMPX_DITHER
+        val out = tracker.update(allStaticField(), hashes, dither, 7, 3, true)
+        assertTrue(out[0])
+        assertFalse(out[1])
+    }
+
+    @Test
+    fun ditherProducerStableReuses() {
+        // ...and once the dither producer is the stored one, reuse
+        // resumes the next frame.
+        val tracker = TemporalReuseTracker()
+        val hashes = hashesOf(zeroPlane())
+        val dither = IntArray(MOTION_LAYERS) { PRODUCER_MMPX_DITHER }
+        val out = secondDecision(tracker, allStaticField(), hashes, dither)
+        assertTrue(out.all { it })
+    }
+
+    @Test
+    fun ditherActualProducerCorrection() {
+        // A predicted MMPX_DITHER that fell back to MMPX (e.g. the
+        // dither target allocation failed) must be recorded as MMPX:
+        // the next frame predicting DITHER must NOT reuse, while
+        // predicting MMPX must reuse — the 5.5 R2 pin, for 5.2.
+        val tracker = TemporalReuseTracker()
+        val hashes = hashesOf(zeroPlane())
+        val dither = IntArray(MOTION_LAYERS) { PRODUCER_MMPX }
+        dither[1] = PRODUCER_MMPX_DITHER
+        tracker.update(allStaticField(), hashes, dither, 7, 3, true)
+        tracker.noteActualProducer(1, PRODUCER_MMPX)
+        val againDither = tracker.update(allStaticField(), hashes, dither, 7, 3, true)
+        assertFalse(againDither[1])
+        assertTrue(againDither[0])
+        tracker.noteActualProducer(1, PRODUCER_MMPX)
+        val asMmpx = tracker.update(allStaticField(), hashes, mmpxProducers(), 7, 3, true)
+        assertTrue(asMmpx[1])
+    }
+
+    @Test
     fun timingPrint() {
         // Reported, not asserted (CI must never flake on timing).
         val plane = zeroPlane()

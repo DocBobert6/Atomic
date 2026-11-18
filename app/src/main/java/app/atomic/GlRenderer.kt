@@ -246,6 +246,19 @@ class AtomicGlRenderer(
     private var paletteTextureAllocated = false
     private var paletteGens: IntArray? = null
     private var affineEpoch: Int? = null
+    /** Dither inversion (Phase 3, 5.2): one R8UI 240x160 palette
+     *  plane per BG layer (the 2.3 SS2.1 derivation, computed on the
+     *  GL thread from the tile frame's grid + flags + per-scanline
+     *  HOFS). Created in onSurfaceCreated like the layer textures;
+     *  storage is allocated on the first upload per layer, then
+     *  updated with texSubImage2D. NEAREST + CLAMP_TO_EDGE (the
+     *  shader fetches exact palette ids with texelFetch). The
+     *  upload buffer is reused across frames (one direct buffer,
+     *  not one allocation per layer per frame). */
+    private val ditherPalTextures = IntArray(TileKey.LAYERS)
+    private val ditherPalTexturesAllocated = BooleanArray(TileKey.LAYERS)
+    private val ditherPalBuffer: ByteBuffer =
+        ByteBuffer.allocateDirect(160 * 240).order(ByteOrder.nativeOrder())
     /** Tile-dedup atlas (Phase 2.2): one shared 1024x1024 RGBA8
      *  texture + FBO, 16x16 slots -> 4,096 slots. Created in
      *  onSurfaceCreated like the layer textures; storage is
@@ -361,8 +374,13 @@ class AtomicGlRenderer(
     /** The per-layer chain (Phase 2.1): per-layer 2x upscale, one
      *  composite at the internal game area, RCAS last. JINC2 drops
      *  out of the layer path — the composite already resamples to
-     *  the game area. */
-    fun layerChainName(): String = "gl:layers>layerupscale2x>composite>rcas"
+     *  the game area. The dither marker appears when dither
+     *  inversion is on (Phase 3, 5.2): eligible layers take the
+     *  dither pass at 1x before their MMPX pass. */
+    fun layerChainName(): String {
+        val dither = if (host.preset.ditherInversionEnabled) "dither>" else ""
+        return "gl:layers>$dither" + "layerupscale2x>composite>rcas"
+    }
 
     // ---- Pass lists -------------------------------------------------
 
@@ -424,6 +442,12 @@ class AtomicGlRenderer(
         paletteTextureAllocated = false
         paletteGens = null
         affineEpoch = null
+        // Dither inversion (Phase 3, 5.2): a fresh context means
+        // empty palette-plane textures, so the per-layer allocation
+        // state resets with them — the next dither upload re-fills
+        // each layer.
+        for (i in ditherPalTextures.indices) ditherPalTextures[i] = createSourceTexture()
+        ditherPalTexturesAllocated.fill(false)
         // Tile-dedup atlas (Phase 2.2): a fresh context means every
         // texture ID is dead, so the atlas texture + FBO are rebuilt
         // here and the slot table is dropped with them (§3.4:
@@ -552,14 +576,19 @@ class AtomicGlRenderer(
         // missing layer frame degrades to the alpha.7 picture).
         // Tile dedup (Phase 2.2): the tile frame rides alongside
         // the layer frame, and only when the preset wants dedup.
-        // A missing tile frame is not an error — the layer chain
-        // just runs without dedup for the frame.
+        // Dither inversion (Phase 3, 5.2) needs the same tile
+        // frame (grid + flags + HOFS for the palette plane), so
+        // the fetch widens to dedup OR dither. A missing tile
+        // frame is not an error — the layer chain just runs
+        // without dedup / inversion for the frame.
         // Affine supersampling (Phase 2.5): the affine frame rides
         // alongside the layer frame too. A missing affine frame is
         // not an error — affine layers just take the MMPX pass for
         // the frame.
         val layers = if (host.preset.layersEnabled) host.pendingLayers else null
-        val tiles = if (host.preset.layersEnabled && host.preset.tileDedupEnabled) {
+        val tiles = if (host.preset.layersEnabled &&
+            (host.preset.tileDedupEnabled || host.preset.ditherInversionEnabled)
+        ) {
             host.pendingTiles
         } else {
             null
@@ -879,6 +908,19 @@ class AtomicGlRenderer(
         // the flip frame renders fresh targets. A reused layer is
         // ANDed with reuseValid: a persistent target only counts
         // once it has actually been rendered into.
+        // Dither inversion (Phase 3, 5.2): the dither scope IS
+        // the dedup scope (mode 0/1 text layers, mosaic-free,
+        // enabled, constant mode) — the same eligibility function,
+        // read from this frame's metadata. It is computed
+        // independently of dedup: dedup may be off while dither is
+        // on. A missing tile frame means no inversion this frame
+        // (the palette plane needs the grid) — those layers just
+        // take the plain MMPX pass.
+        val ditherEligible = if (tileData != null && preset.ditherInversionEnabled) {
+            DitherInversion.ditherEligibleLayers(tileData.metaBytes)
+        } else {
+            BooleanArray(TileKey.LAYERS)
+        }
         if (preset.temporalStabilisationEnabled != lastTemporalEnabled) {
             reuseValid.fill(false)
             lastTemporalEnabled = preset.temporalStabilisationEnabled
@@ -888,6 +930,13 @@ class AtomicGlRenderer(
                 i < TileKey.LAYERS && eligible[i] && dedupData != null -> PRODUCER_STAMP
                 i < TileKey.LAYERS && affineEligible[i] -> PRODUCER_AFFINE
                 i < TileKey.LAYERS && bitmapEligible[i] -> PRODUCER_BITMAP
+                // Dither inversion (Phase 3, 5.2): an eligible text
+                // BG layer is inverted at 1x before its MMPX pass.
+                // Inversion state is part of the producer identity,
+                // so a toggle flip or eligibility flip changes the
+                // producer and 5.5 can never serve a texture
+                // rendered under the other inversion state.
+                i < TileKey.LAYERS && ditherEligible[i] && tileData != null -> PRODUCER_MMPX_DITHER
                 else -> PRODUCER_MMPX
             }
         }
@@ -948,6 +997,23 @@ class AtomicGlRenderer(
                 } else if (i < TileKey.LAYERS && bitmapEligible[i]) {
                     drawBitmapPass(i, target)
                     actualProducer = PRODUCER_BITMAP
+                } else if (i < TileKey.LAYERS && ditherEligible[i] && tileData != null) {
+                    // Dither inversion (Phase 3, 5.2): invert the
+                    // layer at 1x, then MMPX-upscale from the
+                    // inverted texture instead of the layer texture.
+                    // Stamped layers never reach this branch (they
+                    // took the stamp path above) — inversion is
+                    // skipped for them in v1. Affine / bitmap layers
+                    // never reach it either (mutually exclusive by
+                    // mode). The dither pass renders into a pool 1x
+                    // target; the FrameTargetPool guarantees it is
+                    // not handed out twice in one frame.
+                    val ditherTex = drawDitherPass(i, tileData)
+                    drawPass(
+                        PassSpec("layerupscale2x", "common.vert", "layer-upscale-2x.frag", 2f, 2f),
+                        ditherTex, GAME_WIDTH, GAME_HEIGHT, target,
+                    )
+                    actualProducer = PRODUCER_MMPX_DITHER
                 } else {
                     drawPass(
                         PassSpec("layerupscale2x", "common.vert", "layer-upscale-2x.frag", 2f, 2f),
@@ -1225,6 +1291,81 @@ class AtomicGlRenderer(
         if (posLoc >= 0) GLES30.glDisableVertexAttribArray(posLoc)
         if (texLoc >= 0) GLES30.glDisableVertexAttribArray(texLoc)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+    }
+
+    // ---- Dither inversion (Phase 3, 5.2) ---------------------------
+
+    /**
+     * Inverts one eligible BG layer's checkerboard dither at 1x and
+     * returns the pool target's texture holding the inverted layer
+     * (240x160, NEAREST — the MMPX equality tests downstream still
+     * see exact texels). Own binder following [drawAffinePass]:
+     * bindAndDraw only binds the PassPrev* names on unit 1, and
+     * this pass needs its own second sampler (the R8UI palette
+     * plane). The palette plane is computed from [tileData] (grid +
+     * flags + per-scanline HOFS) and uploaded per frame per layer
+     * that actually inverts — reused layers never reach this pass,
+     * so no upload is wasted on them. No flipV (§4 of the 5.2 plan:
+     * the pass draws the same unflipped quad as the layer chain, so
+     * MMPX receives the inverted image in the native orientation).
+     * The pool target is excluded from being the layer texture
+     * itself; the FrameTargetPool guarantees it is not handed out
+     * twice in one frame.
+     */
+    private fun drawDitherPass(layer: Int, tileData: TileFrameData): Int {
+        val plane = DitherInversion.palettePlane(
+            tileData.grid, tileData.flags[layer], tileData.bgHofs[layer], layer,
+        )
+        ditherPalBuffer.clear()
+        ditherPalBuffer.put(plane)
+        ditherPalBuffer.position(0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, ditherPalTextures[layer])
+        if (!ditherPalTexturesAllocated[layer]) {
+            GLES30.glTexImage2D(
+                GLES30.GL_TEXTURE_2D, 0, GLES30.GL_R8UI,
+                GAME_WIDTH, GAME_HEIGHT, 0,
+                GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_BYTE, ditherPalBuffer,
+            )
+            ditherPalTexturesAllocated[layer] = true
+        } else {
+            GLES30.glTexSubImage2D(
+                GLES30.GL_TEXTURE_2D, 0, 0, 0,
+                GAME_WIDTH, GAME_HEIGHT,
+                GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_BYTE, ditherPalBuffer,
+            )
+        }
+        val target = getTarget(
+            GAME_WIDTH, GAME_HEIGHT, layerTextures[layer], linearFilter = false,
+        )
+        val program = getProgram("common.vert", "dither-invert.frag")
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, target.fbo)
+        GLES30.glViewport(0, 0, target.width, target.height)
+        GLES30.glUseProgram(program.id)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, layerTextures[layer])
+        setSampler(program.id, "uTexture", 0)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, ditherPalTextures[layer])
+        setSampler(program.id, "uPalette", 1)
+        setMat4Identity(program.id, "MVPMatrix")
+        val posLoc = GLES30.glGetAttribLocation(program.id, "VertexCoord")
+        val texLoc = GLES30.glGetAttribLocation(program.id, "TexCoord")
+        val quad = quadBuffer ?: return target.texture
+        if (posLoc >= 0) {
+            quad.position(0)
+            GLES30.glEnableVertexAttribArray(posLoc)
+            GLES30.glVertexAttribPointer(posLoc, 4, GLES30.GL_FLOAT, false, 6 * 4, quad)
+        }
+        if (texLoc >= 0) {
+            quad.position(4)
+            GLES30.glEnableVertexAttribArray(texLoc)
+            GLES30.glVertexAttribPointer(texLoc, 2, GLES30.GL_FLOAT, false, 6 * 4, quad)
+        }
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+        if (posLoc >= 0) GLES30.glDisableVertexAttribArray(posLoc)
+        if (texLoc >= 0) GLES30.glDisableVertexAttribArray(texLoc)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        return target.texture
     }
 
     // ---- Tile dedup (Phase 2.2) ------------------------------------

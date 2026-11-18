@@ -44,6 +44,11 @@ const val PRODUCER_MMPX = 0
 const val PRODUCER_STAMP = 1
 const val PRODUCER_AFFINE = 2
 const val PRODUCER_BITMAP = 3
+/** Phase 3, 5.2: the layer was dither-inverted before its MMPX pass.
+ *  Inversion state is part of the producer identity — a toggle flip
+ *  or eligibility flip changes the producer, so 5.5 can never serve
+ *  a texture rendered under the other inversion state. */
+const val PRODUCER_MMPX_DITHER = 4
 
 /**
  * FNV-1a-64 over a layer plane's bytes, in memory order. Read as

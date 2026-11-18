@@ -42,6 +42,14 @@ data class GamePreset(
      * pixel-identical either way.
      */
     val temporalStabilisationEnabled: Boolean? = null,
+    /**
+     * Dither inversion (Phase 3, 5.2): replace checkerboard dither
+     * on background layers with the exact intended colour (the
+     * linear-light average of the two dither colours), instead of
+     * upscaling the checker. Null = use the global default (on).
+     * Inert when layers are off.
+     */
+    val ditherInversionEnabled: Boolean? = null,
 )
 
 /** Global display defaults, as stored by Settings. */
@@ -63,6 +71,11 @@ data class GlobalDisplayDefaults(
      *  ON changes no pixel, only GPU work). Inert when layers are
      *  off. */
     val temporalStabilisationEnabled: Boolean = true,
+    /** Dither inversion (Phase 3, 5.2). Default ON (decided
+     *  2026-11-18: the host proof passed every row — gradients
+     *  invert, chessboard/brick/text do not, and no real-dump layer
+     *  inverts over 5%). Inert when layers are off. */
+    val ditherInversionEnabled: Boolean = true,
 )
 
 object PresetStore {
@@ -101,6 +114,8 @@ object PresetStore {
             tileDedupEnabled = preset.tileDedupEnabled ?: defaults.tileDedupEnabled,
             temporalStabilisationEnabled = preset.temporalStabilisationEnabled
                 ?: defaults.temporalStabilisationEnabled,
+            ditherInversionEnabled = preset.ditherInversionEnabled
+                ?: defaults.ditherInversionEnabled,
         )
 
     data class ResolvedPreset(
@@ -111,6 +126,7 @@ object PresetStore {
         val layersEnabled: Boolean = false,
         val tileDedupEnabled: Boolean = false,
         val temporalStabilisationEnabled: Boolean = true,
+        val ditherInversionEnabled: Boolean = true,
     )
 
     /** Minimal JSON writer for the known keys. */
@@ -122,6 +138,7 @@ object PresetStore {
         preset.layersEnabled?.let { parts += "\"layersEnabled\":$it" }
         preset.tileDedupEnabled?.let { parts += "\"tileDedupEnabled\":$it" }
         preset.temporalStabilisationEnabled?.let { parts += "\"temporalStabilisationEnabled\":$it" }
+        preset.ditherInversionEnabled?.let { parts += "\"ditherInversionEnabled\":$it" }
         return "{${parts.joinToString(",")}}"
     }
 
@@ -134,9 +151,11 @@ object PresetStore {
         val layersEnabled = booleanValue(json, "layersEnabled")
         val tileDedupEnabled = booleanValue(json, "tileDedupEnabled")
         val temporalStabilisationEnabled = booleanValue(json, "temporalStabilisationEnabled")
+        val ditherInversionEnabled = booleanValue(json, "ditherInversionEnabled")
         return GamePreset(
             upscaler, colorCorrection, deDither, layersEnabled,
             tileDedupEnabled, temporalStabilisationEnabled,
+            ditherInversionEnabled,
         )
     }
 

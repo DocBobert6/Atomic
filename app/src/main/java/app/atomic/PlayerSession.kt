@@ -123,6 +123,10 @@ sealed interface SessionState {
  * @param tileDedupEnabled whether tile dedup is wanted (Phase 2.2);
  *  read once per frame, like [layersEnabled]. Only read when layers
  *  are on — dedup is inert when layers are off. Defaults to false.
+ * @param ditherInversionEnabled whether dither inversion is wanted
+ *  (Phase 3, 5.2); read once per frame, like [tileDedupEnabled].
+ *  The tile frame serves dedup AND dither inversion — either one
+ *  wanting it is enough to fetch it. Defaults to false.
  * @param onTiles called on the emulation thread with each delivered
  *  tile frame, when dedup is on and the core supports it. Any fetch
  *  failure skips tiles for that frame (the renderer falls back to
@@ -144,6 +148,7 @@ class PlayerSession(
     private val layersEnabled: () -> Boolean = { false },
     private val onLayers: (LayerFrame) -> Unit = {},
     private val tileDedupEnabled: () -> Boolean = { false },
+    private val ditherInversionEnabled: () -> Boolean = { false },
     private val onTiles: (TileFrame) -> Unit = {},
     private val onAffine: (AffineFrame) -> Unit = {},
 ) {
@@ -490,7 +495,9 @@ class PlayerSession(
     /**
      * Tile-dedup delivery for one frame (Phase 2.2). Runs after
      * [deliverLayers], only when layers are on and the preset wants
-     * dedup. When on and the core reports tiles available, fills the
+     * dedup — or dither inversion (Phase 3, 5.2), which needs the
+     * same tile frame (grid + flags + HOFS for the palette plane).
+     * When on and the core reports tiles available, fills the
      * current tile buffer set and hands it to [onTiles]. Never throws
      * and never blocks the frame: any failure just skips tiles for
      * this frame (the layer path is untouched — the renderer falls
@@ -498,8 +505,9 @@ class PlayerSession(
      */
     private fun deliverTiles() {
         if (!layersActive) return
-        val want = runCatching { tileDedupEnabled() }.getOrDefault(false)
-        if (!want) return
+        val wantDedup = runCatching { tileDedupEnabled() }.getOrDefault(false)
+        val wantDither = runCatching { ditherInversionEnabled() }.getOrDefault(false)
+        if (!wantDedup && !wantDither) return
         if (!runCatching { Bridge.nativeTilesAvailable() }.getOrDefault(false)) return
         val (grid, versions) = tileBuffers()
         val ok = runCatching {

@@ -214,6 +214,32 @@ makes OBJ reuse safe. Host proof: 68/68 checks on a 190-frame
 dump (verify-alpha19/temporal_proof.py), zero misfires, so the
 toggle defaults ON.
 
+## Exact dither inversion (Phase 3, 5.2, alpha.20)
+
+**No fork change. CORE_PIN is unchanged**
+(`f705b5d69e88116326124ead0fa6bd2ecbd2aa41`): 5.2 consumes
+only data the fork already exports — the per-layer tile-key
+grid from 2.2 plus the flag planes and per-scanline HOFS — and
+derives the per-texel palette plane app-side (the 2.3 §2.1
+derivation: texel→tile lattice column + palette per tile key).
+A 2x2 checkerboard block on a text BG layer inverts iff all
+four conjuncts hold: exact RGB checker, all four texels in one
+palette, ≥3 same-pair checker neighbours, and a baseline-density
+gate (8 samples at ±16/±64 texels whose voted A-fractions take
+≥3 distinct values spanning ≥0.5). Inverted blocks become the
+linear-light average of the two dither colours (the 2.4 rule).
+The inversion runs as a 1x pass (`dither-invert.frag`) before
+the layer's MMPX pass; inversion state is part of the 2x
+producer identity (`PRODUCER_MMPX_DITHER`), so temporal reuse
+can never serve a texture rendered under the other inversion
+state. Host proof: 156/156 checks
+(verify-alpha20/dither_proof.py) — gradients invert fully,
+uniform chessboard / brick / text / isolated checker / noise
+invert 0, the brick test holds (mortar rows and px unchanged),
+and no real-dump layer inverts over 5% — so the toggle
+defaults ON. Dedup-stamped layers skip inversion in v1; OBJ,
+affine, bitmap, and mosaic layers are out of scope.
+
 ## Changing the core
 
 Core changes happen in the fork, never in this repository. Atomic

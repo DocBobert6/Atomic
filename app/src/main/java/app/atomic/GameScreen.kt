@@ -187,6 +187,10 @@ fun GameScreen(
             // tiles then), and the tiles ride straight to the
             // renderer alongside the layers.
             tileDedupEnabled = { renderer.preset.tileDedupEnabled },
+            // Dither inversion (Phase 3, 5.2): same tile frame,
+            // same ride — either toggle wanting tiles is enough
+            // to fetch them (see PlayerSession.deliverTiles).
+            ditherInversionEnabled = { renderer.preset.ditherInversionEnabled },
             onTiles = { tiles -> renderer.setTiles(tiles) },
             // Affine supersampling (Phase 2.5): no separate toggle
             // — affine data rides with layers, and the renderer

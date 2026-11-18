@@ -120,6 +120,17 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_TEMPORAL_STABILISATION_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_TEMPORAL_STABILISATION_ENABLED, value).apply()
 
+    /**
+     * Dither inversion (Phase 3, 5.2): replace checkerboard dither
+     * on background layers with the exact intended colour — smoother
+     * gradients on dithered games. Default ON. Inert when layers are
+     * off. Applies on the next game launch, like the other display
+     * settings. A per-game preset may override it.
+     */
+    var ditherInversionEnabled: Boolean
+        get() = prefs.getBoolean(KEY_DITHER_INVERSION_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_DITHER_INVERSION_ENABLED, value).apply()
+
     /** Audio volume, 0..100 percent. Placeholder wiring: the player
      *  reads this when it builds its AudioTrack in a later build. */
     var volumePercent: Int
@@ -134,6 +145,7 @@ class SettingsStore(context: Context) {
         layersEnabled = layersEnabled,
         tileDedupEnabled = tileDedupEnabled,
         temporalStabilisationEnabled = temporalStabilisationEnabled,
+        ditherInversionEnabled = ditherInversionEnabled,
     )
 
     companion object {
@@ -144,6 +156,7 @@ class SettingsStore(context: Context) {
         const val KEY_LAYERS_ENABLED = "layers_enabled"
         const val KEY_TILE_DEDUP_ENABLED = "tile_dedup_enabled"
         const val KEY_TEMPORAL_STABILISATION_ENABLED = "temporal_stabilisation_enabled"
+        const val KEY_DITHER_INVERSION_ENABLED = "dither_inversion_enabled"
         const val KEY_VOLUME = "volume"
     }
 }
@@ -166,6 +179,7 @@ fun SettingsScreen(
     var layersEnabled by remember { mutableStateOf(settings.layersEnabled) }
     var tileDedupEnabled by remember { mutableStateOf(settings.tileDedupEnabled) }
     var temporalStabilisationEnabled by remember { mutableStateOf(settings.temporalStabilisationEnabled) }
+    var ditherInversionEnabled by remember { mutableStateOf(settings.ditherInversionEnabled) }
     var volume by remember { mutableFloatStateOf(settings.volumePercent.toFloat()) }
     var notice by remember { mutableStateOf<String?>(null) }
 
@@ -268,6 +282,23 @@ fun SettingsScreen(
             "Reuses the previous frame's upscaled layer when nothing " +
                 "on it changed — same picture, less GPU work. Needs " +
                 "per-layer framebuffers on. Applies on the next launch.",
+            color = AtomicColors.muted,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        ToggleRow(
+            label = "Dither inversion",
+            checked = ditherInversionEnabled,
+            onChange = {
+                ditherInversionEnabled = it
+                settings.ditherInversionEnabled = it
+            },
+        )
+        Text(
+            "Replaces checkerboard dither on background layers with " +
+                "the exact intended colour — smoother gradients on " +
+                "dithered games. Needs per-layer framebuffers on. " +
+                "Applies on the next launch.",
             color = AtomicColors.muted,
             fontSize = 13.sp,
             modifier = Modifier.padding(top = 8.dp),

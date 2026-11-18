@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.19
+# Atomic 0.1.0-alpha.20
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -29,10 +29,26 @@ smoother diagonals instead of stair-stepped ones. Phase 3 item
 has not changed — pixels, palette, and producer — reuses the
 previous frame's upscaled output instead of being re-upscaled
 every frame, so static HUDs and text stop flickering and the GPU
-does less work; the picture is pixel-identical either way.
+does less work; the picture is pixel-identical either way. Phase 3
+item 5.2 adds exact dither inversion to the layer path: a
+checkerboard dither on a background layer — the technique GBA games
+use to fake extra gradient colours — is replaced with the exact
+intended colour, so dithered gradients come out smooth instead of
+checkerboarded.
 
 ## New features
 
+- Exact dither inversion for background layers (behind a new
+  "Dither inversion" toggle in Settings, on by default): when
+  per-layer framebuffers are on, a checkerboard dither on a text
+  background layer is replaced with the exact intended colour —
+  the average of the two dither colours, in linear light — so
+  dithered gradients (skies, water, fades) come out smooth
+  instead of checkerboarded. Only real dithers invert: uniform
+  checkerboard textures, brick walls, text, and isolated speckles
+  are left exactly as they are, and a per-game preset can turn it
+  off for any game that uses dither as a texture. Inert when
+  per-layer framebuffers are off.
 - Temporal stabilisation for static layers (behind a new
   "Temporal stabilisation" toggle in Settings, on by default):
   when per-layer framebuffers are on, a layer that has not
