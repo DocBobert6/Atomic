@@ -9,18 +9,20 @@ import org.junit.Test
 
 // Alpha.52 — wire the mGBA low-pass audio filter (Robert
 // 2026-11-19: "yes to lowpass", ON at mGBA's 60% default, with a
-// toggle to switch it off).
+// toggle to switch it off). Correction 2026-11-19 11:49: the
+// filter is a plain on/off switch at the fixed 60% strength —
+// "Whatever sound thing we make will be just a switch for on
+// and off." No range slider, no range plumbing, no Sound section.
 //
 // The model tests pin the pure mapping (LowPassFilter.kt): the
-// option values nativeSetOption wants, the 5..95 range coercion,
-// and the defaults. The wiring — the stored setting reaches the
-// core once per game launch, after init and before the first
-// frame, and the Settings screen shows the toggle + slider — is
-// pinned at the source, in the style of SaveStatesTest: the pure
-// runner copies Settings.kt / PlayerSession.kt next to the
-// compiled tests as .txt. The Compose behaviour itself is
-// CI-gated; the device gate is Robert's ear, filter on vs off on
-// a harsh track he knows well.
+// option value nativeSetOption wants and the default. The wiring
+// — the stored setting reaches the core once per game launch,
+// after init and before the first frame, and the Settings screen
+// shows the toggle only — is pinned at the source, in the style
+// of SaveStatesTest: the pure runner copies Settings.kt /
+// PlayerSession.kt next to the compiled tests as .txt. The
+// Compose behaviour itself is CI-gated; the device gate is
+// Robert's ear, filter on vs off on a harsh track he knows well.
 // SPDX-License-Identifier: GPL-3.0-or-later
 class LowPassFilterTest {
 
@@ -37,48 +39,13 @@ class LowPassFilterTest {
     }
 
     @Test
-    fun `default range maps to sixty`() {
-        assertEquals("60", lowPassRangeOptionValue(DEFAULT_LOW_PASS_RANGE))
-    }
-
-    @Test
-    fun `range bottom maps to five`() {
-        assertEquals("5", lowPassRangeOptionValue(LOW_PASS_RANGE_MIN))
-    }
-
-    @Test
-    fun `range top maps to ninety five`() {
-        assertEquals("95", lowPassRangeOptionValue(LOW_PASS_RANGE_MAX))
-    }
-
-    @Test
-    fun `range below the window clamps to five`() {
-        assertEquals("5", lowPassRangeOptionValue(0))
-        assertEquals("5", lowPassRangeOptionValue(-20))
-    }
-
-    @Test
-    fun `range above the window clamps to ninety five`() {
-        assertEquals("95", lowPassRangeOptionValue(100))
-        assertEquals("95", lowPassRangeOptionValue(150))
-    }
-
-    @Test
-    fun `defaults are on at sixty`() {
+    fun `default is on`() {
         assertTrue(DEFAULT_LOW_PASS_ENABLED)
-        assertEquals(60, DEFAULT_LOW_PASS_RANGE)
     }
 
     @Test
-    fun `range window is five to ninety five`() {
-        assertEquals(5, LOW_PASS_RANGE_MIN)
-        assertEquals(95, LOW_PASS_RANGE_MAX)
-    }
-
-    @Test
-    fun `option keys are the mgba keys`() {
+    fun `option key is the mgba key`() {
         assertEquals("mgba_audio_low_pass_filter", LOW_PASS_FILTER_OPTION_KEY)
-        assertEquals("mgba_audio_low_pass_range", LOW_PASS_RANGE_OPTION_KEY)
     }
 
     // ---- The wiring (source) ----
@@ -110,23 +77,20 @@ class LowPassFilterTest {
         assertTrue(text.contains("const val KEY_LOW_PASS_ENABLED = \"low_pass_filter\""))
         assertTrue(text.contains("var lowPassEnabled: Boolean"))
         assertTrue(text.contains("prefs.getBoolean(KEY_LOW_PASS_ENABLED, DEFAULT_LOW_PASS_ENABLED)"))
+        assertFalse(
+            "a range setting is plumbed — the filter is a plain switch",
+            text.contains("KEY_LOW_PASS_RANGE") || text.contains("lowPassRange"),
+        )
     }
 
     @Test
-    fun `store exposes the range defaulting to sixty inside five to ninety five`() {
-        val text = settingsSource()
-        assertTrue(text.contains("const val KEY_LOW_PASS_RANGE = \"low_pass_range\""))
-        assertTrue(text.contains("var lowPassRange: Int"))
-        assertTrue(text.contains("prefs.getInt(KEY_LOW_PASS_RANGE, DEFAULT_LOW_PASS_RANGE)"))
-        assertTrue(text.contains("coerceIn(LOW_PASS_RANGE_MIN, LOW_PASS_RANGE_MAX)"))
-    }
-
-    @Test
-    fun `settings screen shows the filter toggle and strength slider`() {
+    fun `settings screen shows the filter toggle and no strength slider`() {
         val text = settingsSource()
         assertTrue(text.contains("label = \"Low-pass filter\""))
-        assertTrue(text.contains("label = \"Filter strength\""))
-        assertTrue(text.contains("valueRange = LOW_PASS_RANGE_MIN.toFloat()..LOW_PASS_RANGE_MAX.toFloat()"))
+        assertFalse(
+            "a range slider is shown — the filter is a plain switch",
+            text.contains("Filter strength") || text.contains("lowPassRange"),
+        )
     }
 
     @Test
@@ -145,15 +109,17 @@ class LowPassFilterTest {
     }
 
     @Test
-    fun `session passes the stored setting to the core option`() {
+    fun `session passes the stored setting to the core option and nothing else`() {
         val text = playerSession()
         assertTrue(text.contains("LOW_PASS_FILTER_OPTION_KEY"))
         assertTrue(text.contains("lowPassFilterOptionValue(settings.lowPassEnabled)"))
-        assertTrue(text.contains("LOW_PASS_RANGE_OPTION_KEY"))
-        assertTrue(text.contains("lowPassRangeOptionValue(settings.lowPassRange)"))
         assertFalse(
             "filter write bypasses the option mapping",
             text.contains("nativeSetOption(\"mgba_audio_low_pass_filter\""),
+        )
+        assertFalse(
+            "a range option is wired — the filter runs at the fixed seeded 60%",
+            text.contains("mgba_audio_low_pass_range") || text.contains("LOW_PASS_RANGE"),
         )
     }
 }

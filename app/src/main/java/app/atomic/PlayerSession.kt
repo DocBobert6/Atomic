@@ -1335,21 +1335,18 @@ class PlayerSession(
 
     // Alpha.52 — the low-pass filter (bridge.cpp seeds it
     // "disabled", and nativeSetOption had zero callers): read the
-    // stored setting and write both core options. runCatching,
+    // stored setting and write the core option. runCatching,
     // like the other Bridge calls — a failed option write must
     // never stop a game from starting. Off writes "disabled",
-    // exactly today's sound; on writes "enabled" plus the stored
-    // strength (5..95, default 60).
+    // exactly today's sound; on writes "enabled" and the filter
+    // runs at the core's seeded 60% — a plain switch, no range
+    // plumbing (Robert 2026-11-19 11:49).
     private fun applyLowPassFilter() {
         val settings = SettingsStore(appContext)
         runCatching {
             Bridge.nativeSetOption(
                 LOW_PASS_FILTER_OPTION_KEY,
                 lowPassFilterOptionValue(settings.lowPassEnabled),
-            )
-            Bridge.nativeSetOption(
-                LOW_PASS_RANGE_OPTION_KEY,
-                lowPassRangeOptionValue(settings.lowPassRange),
             )
         }
     }

@@ -214,25 +214,16 @@ class SettingsStore(context: Context) {
     /** Low-pass audio filter (alpha.52): the core's own filter for
      *  the "harsh" top end its authors identified. Default ON —
      *  the recommendation Robert approved — with a toggle to switch
-     *  it off. The session applies it once per game launch, after
+     *  it off. A plain on/off switch at the fixed 60% strength
+     *  (Robert 2026-11-19 11:49): no slider, no range setting —
+     *  the core's seeded 60% is the strength whenever the filter
+     *  is on. The session applies it once per game launch, after
      *  the core is initialised and before the first frame runs.
      *  Off is exactly today's sound: the core seeds the filter
      *  disabled, so nothing changes for anyone who turns it off. */
     var lowPassEnabled: Boolean
         get() = prefs.getBoolean(KEY_LOW_PASS_ENABLED, DEFAULT_LOW_PASS_ENABLED)
         set(value) = prefs.edit().putBoolean(KEY_LOW_PASS_ENABLED, value).apply()
-
-    /** Low-pass filter strength, 5..95 percent. Default 60 —
-     *  mGBA's default. Coerced to the core's window, so a stored
-     *  value outside it can never reach the core. Applies on the
-     *  next game launch, like the other audio settings. */
-    var lowPassRange: Int
-        get() = prefs.getInt(KEY_LOW_PASS_RANGE, DEFAULT_LOW_PASS_RANGE)
-            .coerceIn(LOW_PASS_RANGE_MIN, LOW_PASS_RANGE_MAX)
-        set(value) = prefs.edit().putInt(
-            KEY_LOW_PASS_RANGE,
-            value.coerceIn(LOW_PASS_RANGE_MIN, LOW_PASS_RANGE_MAX),
-        ).apply()
 
     // ---- Overlay controls (alpha.39) ----
     //
@@ -364,7 +355,6 @@ class SettingsStore(context: Context) {
         const val KEY_DEBANDING_ENABLED = "debanding_enabled"
         const val KEY_VOLUME = "volume"
         const val KEY_LOW_PASS_ENABLED = "low_pass_filter"
-        const val KEY_LOW_PASS_RANGE = "low_pass_range"
     }
 }
 
@@ -397,7 +387,6 @@ fun SettingsScreen(
     var debandingEnabled by remember { mutableStateOf(settings.debandingEnabled) }
     var volume by remember { mutableFloatStateOf(settings.volumePercent.toFloat()) }
     var lowPassEnabled by remember { mutableStateOf(settings.lowPassEnabled) }
-    var lowPassRange by remember { mutableFloatStateOf(settings.lowPassRange.toFloat()) }
     var notice by remember { mutableStateOf<String?>(null) }
     // Overlay controls (alpha.39): snapshot at screen open, like
     // the display settings above. A change writes through to the
@@ -578,19 +567,6 @@ fun SettingsScreen(
                 lowPassEnabled = it
                 settings.lowPassEnabled = it
             },
-        )
-        SliderRow(
-            label = "Filter strength",
-            value = lowPassRange,
-            valueText = "${lowPassRange.toInt()}%",
-            onChange = { lowPassRange = it },
-            onDone = {
-                val stepped = lowPassRange.toInt()
-                    .coerceIn(LOW_PASS_RANGE_MIN, LOW_PASS_RANGE_MAX)
-                lowPassRange = stepped.toFloat()
-                settings.lowPassRange = stepped
-            },
-            valueRange = LOW_PASS_RANGE_MIN.toFloat()..LOW_PASS_RANGE_MAX.toFloat(),
         )
         Text(
             "Softens the harsh top end the sound core's own authors " +
