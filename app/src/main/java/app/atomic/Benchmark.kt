@@ -109,6 +109,49 @@ enum class CaptureStopOutcome {
     NOT_RUNNING,
 }
 
+/**
+ * Alpha.49: the upscaler stage that actually drew the picture,
+ * proven by the draw path. The layer chain always runs ScaleFX 2x
+ * per layer regardless of the preset's upscaler field (the layer
+ * passes are ScaleFX shaders unconditionally), so a layer draw
+ * path proves "scalefx2x" even when the preset said mmpx. The
+ * Phase 1 chain proves its own stage ("mmpx2x" or
+ * "scalefx3x+raa" — xBRZ falls back to ScaleFX in the pipeline,
+ * so its draw path also proves "scalefx3x+raa"). Null when the
+ * draw path proves nothing ("gl:pending" before the first frame,
+ * "gl:failed" after a chain failure): the caller then keeps the
+ * label it already has instead of guessing.
+ */
+internal fun upscalerFromDrawPath(drawPath: String): String? {
+    return when {
+        "mmpx2x" in drawPath -> "mmpx2x"
+        "scalefx3x+raa" in drawPath -> "scalefx3x+raa"
+        "scalefx2x" in drawPath -> "scalefx2x"
+        else -> null
+    }
+}
+
+/**
+ * Alpha.49: a benchmark chain label corrected to name the
+ * upscaler stage that actually ran. The label's upscaler segment
+ * is replaced with the stage proven by [drawPath]; every other
+ * segment (colour, de-dither, resolution, target, draw) is kept
+ * verbatim. Idempotent: a label already naming the proven stage
+ * is returned unchanged. When the draw path proves nothing, or
+ * the label has no upscaler segment, the label is returned
+ * unchanged.
+ */
+internal fun chainLabelForExport(chain: String, drawPath: String): String {
+    val upscaler = upscalerFromDrawPath(drawPath) ?: return chain
+    val key = "upscaler="
+    val start = chain.indexOf(key)
+    if (start < 0) return chain
+    val valueStart = start + key.length
+    val end = chain.indexOf(',', valueStart)
+    val tail = if (end < 0) "" else chain.substring(end)
+    return chain.substring(0, valueStart) + upscaler + tail
+}
+
 object Benchmark {
     /** A capture is 600 delivered frames: ~10 s at 59.73 fps. */
     const val CAPTURE_FRAMES = 600
@@ -408,13 +451,17 @@ object Benchmark {
         for (interval in intervals) durationNanos += interval
         // Labels are snapshotted at finish, not at start or export:
         // the game title is re-read here (arming before launch
-        // records the previous game's title), and the chain / draw
-        // path / target height are the values live at finish, so a
-        // preset change between capture and export cannot mislabel
-        // the capture. gl_failed is true when the GL chain failed
-        // during this capture — or when the draw path at finish is
-        // gl:failed, which also catches a failure from before the
-        // capture started.
+        // records the previous game's title), and the draw path is
+        // the value live at finish. The chain label is the one
+        // snapshotted at capture start, corrected here against the
+        // finish draw path (alpha.49: the start label names the
+        // preset's upscaler, which the layer chain ignores — the
+        // draw path proves what actually ran), so a preset change
+        // between capture and export cannot mislabel the capture.
+        // gl_failed is true when the GL chain failed during this
+        // capture — or when the draw path at finish is gl:failed,
+        // which also catches a failure from before the capture
+        // started.
         val pathAtFinish = drawPath
         lastResultField = CaptureResult(
             frames = summary.count,
@@ -437,7 +484,7 @@ object Benchmark {
             deliveredIntervalsMs = intervals.map { it / 1_000_000.0 },
             presentedIntervalsMs = presentedIntervals.map { it / 1_000_000.0 },
             game = currentGame,
-            chain = captureChain,
+            chain = captureChain?.let { chainLabelForExport(it, pathAtFinish) },
             drawPath = pathAtFinish,
             outputTargetHeightPx = outputTargetHeightPx,
             glFailed = glFailedFlag || pathAtFinish == "gl:failed",
@@ -525,9 +572,11 @@ object Benchmark {
         field("device", str("${Build.MANUFACTURER} ${Build.MODEL}"))
         // Labels are the ones snapshotted when the capture finished;
         // the passed chain is only a fallback for results captured
-        // without one (older callers, tests).
+        // without one (older callers, tests). Either way the
+        // upscaler segment is the stage proven by the result's draw
+        // path (alpha.49), never the preset value alone.
         field("game", str(result.game))
-        field("chain", str(result.chain ?: chain))
+        field("chain", str(chainLabelForExport(result.chain ?: chain, result.drawPath)))
         field("draw_path", str(result.drawPath))
         field("output_target_height_px", result.outputTargetHeightPx.toString())
         field("capture_frames", result.frames.toString())

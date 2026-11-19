@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.48
+# Atomic 0.1.0-alpha.49
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -159,6 +159,13 @@ the vibration permission, so every press failed silently. The
 permission is declared now, button presses vibrate, and the
 error can no longer hide — a refused vibration is logged with
 its cause. No picture change.
+Alpha.49 fixes the benchmark export naming the wrong upscaler:
+a capture's label used to say the upscaler from the game's
+launch settings, even when the layer path drew every frame with
+ScaleFX — so a capture could say mmpx while every pixel was
+ScaleFX. The export now names the upscaler that actually drew
+the picture, proven by the draw path, so a capture's label can
+never disagree with its pixels again. No picture change.
 
 ## New features
 
