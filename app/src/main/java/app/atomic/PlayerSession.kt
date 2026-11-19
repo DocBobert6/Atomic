@@ -1052,6 +1052,13 @@ class PlayerSession(
         setState(if (paused.get()) SessionState.Paused else SessionState.Running)
         while (running.get() && sessionGeneration.isCurrent(gen)) {
             val frameStart = System.nanoTime()
+            // Alpha.43: per-phase timing — set inside the block
+            // below when a frame is actually delivered, read after
+            // the pacing sleep. Clock reads only; no allocation.
+            var deliveredThisFrame = false
+            var emuWorkNanos = 0L
+            var sleepRequestedNanos = 0L
+            var sleepOvershootNanos = 0L
             if (!paused.get()) {
                 runCatching {
                     // Alpha.39 (audit bug 1): the emu loop is the
@@ -1073,6 +1080,7 @@ class PlayerSession(
                         // in any one renderer — the stub and the real
                         // GLES renderer share this path.
                         Benchmark.recordDelivered(System.nanoTime())
+                        deliveredThisFrame = true
                         // Per-layer framebuffers (Phase 2.1): when
                         // the preset wants layers and the core
                         // supports them, fetch the layer planes for
@@ -1097,6 +1105,11 @@ class PlayerSession(
                         // — the renderer falls back to the MMPX pass
                         // for affine layers.
                         deliverAffine()
+                        // Alpha.43: emu work ends here — nativeRunFrame
+                        // + the composited fetch + all three layer
+                        // fetches. The render request below and the
+                        // rewind snapshot are not emu work.
+                        emuWorkNanos = System.nanoTime() - frameStart
                         // Alpha.22: the frame is fully delivered
                         // now (layers/tiles/affine all landed, or
                         // skipped when their toggles are off). Tell
@@ -1127,12 +1140,28 @@ class PlayerSession(
             // effect on the next frame, not the next game.
             val remaining = PlaySpeed.speedAdjustedIntervalNs(frameNanos, playSpeed) - spent
             if (remaining > 0) {
+                // Alpha.43: the sleep the loop asked for, and how
+                // much longer it actually slept. Two clock reads;
+                // the overshoot is clamped at zero (an early wake
+                // is not negative overshoot).
+                sleepRequestedNanos = remaining
+                val sleepStart = System.nanoTime()
                 try {
                     Thread.sleep(remaining / 1_000_000, (remaining % 1_000_000).toInt())
                 } catch (e: InterruptedException) {
                     Thread.currentThread().interrupt()
                     break
                 }
+                sleepOvershootNanos =
+                    (System.nanoTime() - sleepStart - remaining).coerceAtLeast(0L)
+            }
+            // Alpha.43: one phase record per delivered frame, after
+            // its sleep — by now the GL draw for this frame has
+            // normally completed (it runs during the sleep), so the
+            // attached draw is normally this frame's. Paused frames
+            // and frames the core did not deliver record nothing.
+            if (deliveredThisFrame) {
+                Benchmark.recordPhase(emuWorkNanos, sleepRequestedNanos, sleepOvershootNanos)
             }
         }
     }

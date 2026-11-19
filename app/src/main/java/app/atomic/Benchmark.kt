@@ -37,7 +37,10 @@ import java.util.Locale
 // not move — the session's onFrame is the one point both paths
 // share. A true present-time clock would feed [recordPresented]
 // from the GL draw callback (onDrawFrame); that is a later
-// refinement, not this build.
+// refinement, not this build. Alpha.43 takes the first step
+// toward it: onDrawFrame now feeds [Benchmark.recordGlDraw],
+// and the emu loop feeds [Benchmark.recordPhase] — the per-frame
+// emu work / sleep / GL draw record (see PhaseTiming.kt).
 //
 // Hot path: [recordDelivered] / [recordPresented] write one Long
 // into a ring buffer under a lock. No allocation, no logging, no
@@ -82,6 +85,14 @@ data class CaptureResult(
     val outputTargetHeightPx: Int,
     /** True when the GL chain failed during (or before) this capture. */
     val glFailed: Boolean,
+    /** Per-frame phase records (alpha.43), in delivery order — emu
+     *  work, sleep requested / overshoot, GL draw. One entry per
+     *  delivered frame except the closing one: the final frame's
+     *  sleep completes after the capture closes, so on a primed
+     *  completed capture this holds frames - 1 entries. Empty for
+     *  captures taken before alpha.43 (and for captures whose
+     *  frames recorded no phases). */
+    val phaseFrames: List<PhaseFrame> = emptyList(),
 ) {
     val dropPercent: Double? get() = if (frames > 0) dropped * 100.0 / frames else null
     val presentedDropPercent: Double? get() =
@@ -154,6 +165,16 @@ object Benchmark {
     private var capturePresented: FrameStats? = null
     private var captureTarget = CAPTURE_FRAMES
     private var captureChain: String? = null
+    /** Per-phase records for the running capture (alpha.43). */
+    private var capturePhase: PhaseTimingRing? = null
+    /**
+     * The most recent GL draw duration, in nanoseconds (-1 = no
+     * draw has completed yet). Written by [recordGlDraw] on the GL
+     * thread on every draw; read by [recordPhase] on the emu
+     * thread. One volatile write per draw, no lock, no allocation.
+     */
+    @Volatile
+    private var latestGlDrawNanos: Long = -1L
 
     /** True once the GL chain has failed (see noteGlFailed). Reset
      *  when a capture starts, so a capture's gl_failed reflects
@@ -201,6 +222,42 @@ object Benchmark {
         }
     }
 
+    /**
+     * Called by the GL thread at the end of every onDrawFrame, with
+     * the draw's duration in nanoseconds (alpha.43). Only the
+     * latest value is kept — the next phase record attaches it (see
+     * the pairing rule in PhaseTiming.kt). A no-op for the gate
+     * clocks: this write never touches them.
+     */
+    fun recordGlDraw(drawNanos: Long) {
+        if (drawNanos >= 0) latestGlDrawNanos = drawNanos
+    }
+
+    /**
+     * Called by the emu thread once per delivered frame, after the
+     * frame's pacing sleep (alpha.43). Records the frame's three
+     * phases into the running capture's ring; a no-op when no
+     * capture is running. The GL draw attached is the most recent
+     * completed draw (normally this frame's — it runs during the
+     * sleep). One ring write, no allocation.
+     */
+    fun recordPhase(
+        emuWorkNanos: Long,
+        sleepRequestedNanos: Long,
+        sleepOvershootNanos: Long,
+    ) {
+        synchronized(lock) {
+            val capture = capturePhase ?: return
+            val drawNanos = latestGlDrawNanos
+            capture.add(
+                emuWorkMs = emuWorkNanos / 1_000_000.0,
+                sleepRequestedMs = sleepRequestedNanos / 1_000_000.0,
+                sleepOvershootMs = sleepOvershootNanos / 1_000_000.0,
+                glDrawMs = if (drawNanos < 0) null else drawNanos / 1_000_000.0,
+            )
+        }
+    }
+
     /** Live rolling summary over the last ~2 s of delivered frames. */
     fun liveSummary(): FrameSummary = synchronized(lock) {
         delivered.snapshot(ROLLING_WINDOW_FRAMES)
@@ -238,6 +295,7 @@ object Benchmark {
             capturePresented = FrameStats(capacity = captureTarget).also {
                 primeFrom(presented, it, nowNanos)
             }
+            capturePhase = PhaseTimingRing(capacity = captureTarget)
             captureChain = chain
             glFailedFlag = false
             return true
@@ -270,6 +328,7 @@ object Benchmark {
             }
             captureDelivered = null
             capturePresented = null
+            capturePhase = null
             lastResultField = null
             return CaptureStopOutcome.DISCARDED
         }
@@ -280,6 +339,7 @@ object Benchmark {
         synchronized(lock) {
             captureDelivered = null
             capturePresented = null
+            capturePhase = null
         }
     }
 
@@ -381,9 +441,14 @@ object Benchmark {
             drawPath = pathAtFinish,
             outputTargetHeightPx = outputTargetHeightPx,
             glFailed = glFailedFlag || pathAtFinish == "gl:failed",
+            // Alpha.43: the phase records snapshotted here hold every
+            // delivered frame except the closing one — its sleep
+            // completes after this call (see PhaseTiming.kt).
+            phaseFrames = capturePhase?.framesInOrder() ?: emptyList(),
         )
         captureDelivered = null
         capturePresented = null
+        capturePhase = null
         captureChain = null
     }
 
@@ -492,11 +557,44 @@ object Benchmark {
             "gate",
             str("delivered AND presented: avg>=59.5fps, p95<=18.0ms, drops<=1%"),
         )
+        // Alpha.43: per-phase timing. The scalar summary is computed
+        // from the phase records at export time; the four series
+        // below carry the raw per-frame values in delivery order.
+        // phase_frames is one fewer than capture_frames on a primed
+        // completed capture (the closing frame's sleep completes
+        // after the capture closes) — see CaptureResult.phaseFrames.
+        val phaseSummary = summarizePhases(result.phaseFrames)
+        field("phase_frames", phaseSummary.frames.toString())
+        field("phase_emu_work_mean_ms", num(phaseSummary.emuWorkMeanMs))
+        field("phase_emu_work_p95_ms", num(phaseSummary.emuWorkP95Ms))
+        field("phase_sleep_requested_mean_ms", num(phaseSummary.sleepRequestedMeanMs))
+        field("phase_sleep_overshoot_mean_ms", num(phaseSummary.sleepOvershootMeanMs))
+        field("phase_sleep_overshoot_p95_ms", num(phaseSummary.sleepOvershootP95Ms))
+        field("phase_gl_draw_mean_ms", num(phaseSummary.glDrawMeanMs))
+        field("phase_gl_draw_p95_ms", num(phaseSummary.glDrawP95Ms))
+        field("phase_tail_frames", phaseSummary.tailFrames.toString())
+        field("phase_tail_sleep_bound_frames", phaseSummary.tailSleepBoundFrames.toString())
+        field("phase_tail_work_bound_frames", phaseSummary.tailWorkBoundFrames.toString())
+        field("phase_tail_neither_frames", phaseSummary.tailNeitherFrames.toString())
         out.append("  \"delivered_intervals_ms\": [")
         out.append(result.deliveredIntervalsMs.joinToString(",") { "%.3f".format(Locale.US, it) })
         out.append("],\n")
         out.append("  \"presented_intervals_ms\": [")
         out.append(result.presentedIntervalsMs.joinToString(",") { "%.3f".format(Locale.US, it) })
+        out.append("],\n")
+        out.append("  \"emu_work_ms\": [")
+        out.append(result.phaseFrames.joinToString(",") { "%.3f".format(Locale.US, it.emuWorkMs) })
+        out.append("],\n")
+        out.append("  \"sleep_requested_ms\": [")
+        out.append(result.phaseFrames.joinToString(",") { "%.3f".format(Locale.US, it.sleepRequestedMs) })
+        out.append("],\n")
+        out.append("  \"sleep_overshoot_ms\": [")
+        out.append(result.phaseFrames.joinToString(",") { "%.3f".format(Locale.US, it.sleepOvershootMs) })
+        out.append("],\n")
+        out.append("  \"gl_draw_ms\": [")
+        out.append(result.phaseFrames.joinToString(",") {
+            it.glDrawMs?.let { draw -> "%.3f".format(Locale.US, draw) } ?: "null"
+        })
         out.append("]\n")
         out.append("}\n")
         return out.toString()

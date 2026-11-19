@@ -703,8 +703,17 @@ class AtomicGlRenderer(
     }
 
     override fun onDrawFrame(gl: GL10?) {
+        // Alpha.43: per-phase timing — the GL draw duration, from
+        // entry to exit of this callback (the 35-pass chain in
+        // drawFrame, or the charcoal clear on the failure path).
+        // Clock reads only; the value goes to
+        // Benchmark.recordGlDraw, which keeps the latest draw for
+        // the next phase record — no allocation, no behaviour
+        // change, no picture change.
+        val drawStartNanos = System.nanoTime()
         if (failureLatch.failed) {
             clearCharcoal()
+            Benchmark.recordGlDraw(System.nanoTime() - drawStartNanos)
             return
         }
         // Alpha.30 (S6): the whole frame body runs under one catch.
@@ -718,6 +727,7 @@ class AtomicGlRenderer(
         // (same failGl), which consume their exceptions before
         // this outer catch can see them.
         runCatching { drawFrame() }.onFailure { e -> failGl(e, "frame") }
+        Benchmark.recordGlDraw(System.nanoTime() - drawStartNanos)
     }
 
     /**

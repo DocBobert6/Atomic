@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.42
+# Atomic 0.1.0-alpha.43
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -120,7 +120,13 @@ the status bar (clock, battery) and the navigation bar disappear
 when a game opens — including while paused and while the layout
 editor is open — and come back when you leave for the library; a
 swipe from the screen edge brings them back briefly and they hide
-again on their own. The picture is unchanged.
+again on their own. The picture is unchanged. Alpha.43 adds
+per-phase timing to the benchmark export: each captured frame now
+also records how long the emulator worked, how long the frame
+pacing sleep was asked for and how much it overshot, and how long
+the graphics draw took, so the next capture can show whether the
+slow frames are waiting on the schedule or on the work. The
+picture is unchanged, and the gate numbers read the same.
 
 ## New features
 
@@ -249,6 +255,13 @@ again on their own. The picture is unchanged.
 
 ## Improvements
 
+- The benchmark export now carries per-phase timing for every
+  captured frame: emulator work, sleep requested and overshoot,
+  and GL draw time, alongside the delivered and presented interval
+  lists, with a per-phase mean and p95 summary and a count of slow
+  frames that were sleep-bound vs work-bound — so the next capture
+  can show whether the frame-time tail is scheduling or work. The
+  capture, the gate, and the picture are unchanged.
 - In a game the status bar and the navigation bar are now hidden
   completely, so the game fills the whole screen: they hide when
   a game opens and stay hidden while paused and while the layout
