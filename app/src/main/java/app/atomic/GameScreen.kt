@@ -1008,6 +1008,11 @@ fun GameScreen(
                     .align(Alignment.TopCenter)
                     .padding(top = 16.dp),
             )
+            FpsCounterLine(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 16.dp),
+            )
         }
     }
 }
@@ -1032,6 +1037,39 @@ private fun BenchmarkLiveLine(modifier: Modifier = Modifier) {
         "BENCH ${Benchmark.captureProgress}/${Benchmark.captureTargetFrames} · " +
             "${formatFps(live.avgFps)} fps · p95 ${formatMs(live.p95Ms)} · " +
             "${live.dropped} drops",
+        color = AtomicColors.onBackground,
+        fontSize = 13.sp,
+        style = AtomicMono,
+        modifier = modifier,
+    )
+}
+
+/**
+ * Live fps counter (alpha.54): a small delivered-fps readout at
+ * the top of the screen while playing, when the Settings toggle is
+ * on. Polls twice a second, like the benchmark live line, and
+ * re-reads the setting each tick, so it applies live. Hidden while
+ * a benchmark capture is running — the benchmark live line shows
+ * instead, so the two never show together.
+ */
+@Composable
+private fun FpsCounterLine(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val settings = remember { SettingsStore(context.applicationContext) }
+    var text by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(500)
+            text = fpsCounterText(
+                enabled = settings.fpsCounterEnabled,
+                capturing = Benchmark.isCapturing,
+                avgFps = Benchmark.liveSummary().avgFps,
+            )
+        }
+    }
+    val shown = text ?: return
+    Text(
+        shown,
         color = AtomicColors.onBackground,
         fontSize = 13.sp,
         style = AtomicMono,

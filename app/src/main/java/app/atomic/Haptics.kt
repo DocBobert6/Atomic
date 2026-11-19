@@ -26,11 +26,13 @@ import kotlin.math.roundToInt
 // Start/Select click lighter; a D-pad direction change while held
 // is a lighter tick (holding one direction steady fires nothing,
 // only a change ticks); GBA L/R are click + low thud, the longer
-// travel; every release is a lighter tick. Each primitive is
+// travel; every release is a soft envelope settle — the dome
+// springing back, not another tick (alpha.54; a tick where the
+// device has no envelopes). Each primitive is
 // probed at runtime and falls back to the plain click when
 // unsupported — never to a longer one-shot or a square waveform
 // (50ms+ ringing reads as a notification buzz), and a release
-// tick is never at press strength.
+// is never at press strength.
 //
 // The envelope click (API 36, BasicEnvelopeBuilder): instant
 // attack, ~15ms total, sharpness placed at the actuator's
@@ -237,10 +239,49 @@ class Haptics(
         return buildTickEffect(DIRECTION_TICK_SCALE, strength, Build.VERSION.SDK_INT, tickSupported(v))
     }
 
-    /** A release: the dome springing back. Lighter than the press, always. */
+    /**
+     * A release: the dome springing back. A soft envelope settle
+     * (alpha.54), not another tick — a roll and a release felt
+     * alike when both were the same 8ms tick at 0.6 vs 0.5, so
+     * the release now takes the envelope at half sharpness with
+     * a gentle decay, at the same amplitude the old tick landed
+     * at. Lighter than the press, always. Where the device has
+     * no envelopes, or an envelope it claims to support will
+     * not build, the fallback is the tick at 0.5x — the same
+     * amplitude the envelope lands at, so the choice is only
+     * about character, never about how hard the release lands.
+     * Built lazily, inside [play]'s guard, like every effect.
+     * The probe fires this directly, so the new shape is
+     * feelable there with no probe change.
+     */
     fun releaseTick(): HapticsFireOutcome {
         val v = vibrator ?: return HapticsFireOutcome.REJECTED
-        return play(v) { buildTickEffect(RELEASE_TICK_SCALE, strength, Build.VERSION.SDK_INT, tickSupported(v)) }
+        return play(v) { releaseEffect(v) }
+    }
+
+    /**
+     * The release envelope: the envelope where the device
+     * supports envelope effects (API 36+), at the release
+     * strength and half sharpness with a gentle decay — a
+     * settle, the dome springing back. Where the device has no
+     * envelopes, or an envelope it claims to support will not
+     * build, the fallback is the tick at 0.5x.
+     */
+    private fun releaseEffect(v: Vibrator): VibrationEffect {
+        if (useEnvelopeClick(Build.VERSION.SDK_INT, envelopeSupported(v))) {
+            return try {
+                val (attackMs, decayMs) =
+                    releaseEnvelopeDurations(minControlPointDurationMs(v))
+                buildEnvelopeClickEffect(
+                    releaseEnvelopeStrength(strength),
+                    releaseEnvelopeSharpness(envelopeSharpness(v)),
+                    attackMs, decayMs,
+                )
+            } catch (_: Exception) {
+                buildTickEffect(RELEASE_TICK_SCALE, strength, Build.VERSION.SDK_INT, tickSupported(v))
+            }
+        }
+        return buildTickEffect(RELEASE_TICK_SCALE, strength, Build.VERSION.SDK_INT, tickSupported(v))
     }
 
     /**
@@ -507,7 +548,7 @@ class Haptics(
         const val MIN_STRENGTH = 0
         const val MAX_STRENGTH = 100
 
-        /** Release tick scale: 0.5 — still clearly below the 0.6 roll tick and the full press. */
+        /** Release tick scale: 0.5 — still clearly below the 0.6 roll tick and the full press. The release envelope lands at this scale too, and the no-envelope fallback is the tick at this scale. */
         const val RELEASE_TICK_SCALE = 0.5f
 
         /** Direction-change tick scale: 0.6. A roll is an actuation, so it ticks harder than a release. */
@@ -527,6 +568,17 @@ class Haptics(
 
         /** The envelope click's total length, attack + decay: ~15ms, inside the 10–20ms a crisp click wants. */
         const val ENVELOPE_CLICK_TOTAL_MS = 15L
+
+        /**
+         * The release envelope's total length, attack + decay:
+         * ~25ms (alpha.54) — longer than the 15ms click, so it
+         * reads as a settle rather than another click, still well
+         * inside the 50ms a notification buzz wants.
+         */
+        const val RELEASE_ENVELOPE_TOTAL_MS = 25L
+
+        /** The release envelope's sharpness scale: half the resonant sharpness (0.5x) — softer than the direction envelope's 0.75x, so the release feels like a settle, not a roll. */
+        const val RELEASE_ENVELOPE_SHARPNESS_SCALE = 0.5f
 
         /** Envelope sharpness with no frequency profile: the full sharpness, the snappiest value. */
         const val DEFAULT_ENVELOPE_SHARPNESS = 1.0f
@@ -709,6 +761,34 @@ class Haptics(
         /** The direction envelope's sharpness: the resonant sharpness pulled down a quarter (0.75x). */
         fun directionEnvelopeSharpness(resonantSharpness: Float): Float =
             (resonantSharpness * DIRECTION_ENVELOPE_SHARPNESS_SCALE).coerceIn(0f, 1f)
+
+        /**
+         * The release envelope's strength: the user's strength
+         * times the 0.5x release scale — the envelope lands at
+         * exactly the old tick's amplitude, so the
+         * envelope-or-tick choice changes only the character of
+         * the release, never how hard it lands.
+         */
+        fun releaseEnvelopeStrength(strength: Int): Int =
+            (strength * RELEASE_TICK_SCALE).roundToInt()
+
+        /** The release envelope's sharpness: the resonant sharpness pulled down by half (0.5x). */
+        fun releaseEnvelopeSharpness(resonantSharpness: Float): Float =
+            (resonantSharpness * RELEASE_ENVELOPE_SHARPNESS_SCALE).coerceIn(0f, 1f)
+
+        /**
+         * The release envelope's two steps from the device's
+         * fastest envelope step: the attack is that step, the
+         * decay takes the rest of the ~25ms total — never shorter
+         * than the attack, since a step shorter than the device's
+         * minimum would be rejected. The decay dominates, so the
+         * release reads as a gentle settle.
+         */
+        fun releaseEnvelopeDurations(minStepMs: Long): Pair<Long, Long> {
+            val attackMs = minStepMs.coerceAtLeast(1L)
+            val decayMs = (RELEASE_ENVELOPE_TOTAL_MS - attackMs).coerceAtLeast(attackMs)
+            return attackMs to decayMs
+        }
 
         /**
          * L/R: a click, plus a low thud 20ms later where the

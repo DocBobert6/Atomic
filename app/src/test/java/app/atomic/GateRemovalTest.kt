@@ -1,30 +1,29 @@
 package app.atomic
 
+import java.io.File
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 
-// Atomic — regression tests for the alpha.25 presented-clock gate
-// (audit P1) and harness batch (audit P6/P7).
-//
-// The gate used to measure emu-loop cadence only: a capture could
-// PASS while the frames never reached the player on pace, the export
-// carried no presented intervals, a stale prime could inject a
-// ~1,016 ms first interval, exports could name the wrong game/chain,
-// short captures were discarded silently, and a capture on a failed
-// GL chain could PASS. These tests pin the new behaviour:
-// PASS needs BOTH clocks, labels are snapshotted at finish, a
-// discard is reported and clears the stale result, and gl_failed
-// blocks a pass. Benchmark is a global object, so each test starts
+// Alpha.54 — the fps gate is gone (Robert 2026-11-19: "Remove
+// gate."). This file replaces BenchmarkPresentedGateTest: the
+// harness behaviour it pinned (both clocks recorded, labels
+// snapshotted at finish, discards reported, gl_failed recorded)
+// stays and is still pinned here, but nothing judges a capture
+// anymore — no passesGate, no gate fields in the export, no gate
+// verdict on the Developer screen. A capture that failed the old
+// gate exports the same numbers as before, with no verdict
+// attached. Benchmark is a global object, so each test starts
 // from a cancelled state with no result and a GL draw path.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-class BenchmarkPresentedGateTest {
+class GateRemovalTest {
 
     @Before
     fun resetHarness() {
@@ -69,13 +68,17 @@ class BenchmarkPresentedGateTest {
         return result!!
     }
 
+    /** No gate field may appear in any export, whatever the numbers. */
+    private fun assertNoGateVerdict(json: String) {
+        for (field in listOf("gate_pass", "gate_delivered_pass", "gate_presented_pass")) {
+            assertFalse("gate verdict field $field still exported", json.contains("\"$field\":"))
+        }
+        assertFalse("gate string still exported", json.contains("\"gate\":"))
+    }
+
     @Test
-    fun presentedGatePassesWhenBothClocksClean() {
+    fun cleanCaptureRecordsBothClocks() {
         val result = driveCapture()
-        assertTrue(Benchmark.passesGate(result))
-        assertTrue(Benchmark.deliveredPassesGate(result))
-        assertTrue(Benchmark.presentedPassesGate(result))
-        assertNull(Benchmark.gateFailReason(result))
         // The delivered clock closes the capture, so the last
         // presented frame lands after it: a 60-frame capture
         // records 59 presented intervals.
@@ -86,30 +89,23 @@ class BenchmarkPresentedGateTest {
     }
 
     @Test
-    fun presentedGateFailsWhenPresentedClockTooSlow() {
+    fun slowPresentedClockStillRecordsNumbers() {
         // Delivered is clean; presented runs at 30 ms intervals.
         val result = driveCapture(presentedStepNs = 30_000_000L)
-        assertTrue(Benchmark.deliveredPassesGate(result))
-        assertFalse(Benchmark.presentedPassesGate(result))
-        assertFalse(Benchmark.passesGate(result))
-        assertEquals("Presented frames below the gate", Benchmark.gateFailReason(result))
         assertEquals(30.0, result.presentedP95Ms!!, 0.001)
         assertEquals(59, result.presentedDropped)
     }
 
     @Test
-    fun presentedGateFailsWhenNoPresentedFrames() {
+    fun noPresentedFramesRecordsEmptyPresented() {
         val result = driveCapture(presentedStepNs = null)
-        assertTrue(Benchmark.deliveredPassesGate(result))
-        assertFalse(Benchmark.presentedPassesGate(result))
-        assertFalse(Benchmark.passesGate(result))
         assertEquals(0, result.presentedFrames)
         assertNull(result.presentedAvgFps)
         assertTrue(result.presentedIntervalsMs.isEmpty())
     }
 
     @Test
-    fun presentedGateFailsWhenPresentedCountTooLow() {
+    fun lowPresentedCountRecords30Frames() {
         // Delivered runs 60 intervals; presented only 30.
         val base = 10_000_000_000L
         assertTrue(Benchmark.startCapture(frames = 60, nowNanos = base))
@@ -120,12 +116,10 @@ class BenchmarkPresentedGateTest {
         val result = Benchmark.lastResult
         assertNotNull(result)
         assertEquals(30, result!!.presentedFrames)
-        assertFalse(Benchmark.presentedPassesGate(result))
-        assertFalse(Benchmark.passesGate(result))
     }
 
     @Test
-    fun glFailedCaptureCannotPass() {
+    fun glFailedCaptureRecordsGlFailed() {
         val base = 10_000_000_000L
         assertTrue(Benchmark.startCapture(frames = 60, nowNanos = base))
         for (i in 0..60) {
@@ -136,18 +130,14 @@ class BenchmarkPresentedGateTest {
         val result = Benchmark.lastResult
         assertNotNull(result)
         assertTrue(result!!.glFailed)
-        assertFalse(Benchmark.passesGate(result))
-        assertEquals("GL chain failed", Benchmark.gateFailReason(result))
         assertTrue(Benchmark.exportJson("test-chain")!!.contains("\"gl_failed\": true"))
     }
 
     @Test
-    fun glFailedDrawPathCannotPass() {
+    fun glFailedDrawPathRecordsGlFailed() {
         Benchmark.drawPath = "gl:failed"
         val result = driveCapture()
         assertTrue(result.glFailed)
-        assertFalse(Benchmark.passesGate(result))
-        assertEquals("GL chain failed", Benchmark.gateFailReason(result))
     }
 
     @Test
@@ -246,32 +236,83 @@ class BenchmarkPresentedGateTest {
         val result = Benchmark.lastResult
         assertNotNull(result)
         assertFalse(result!!.completed)
-        assertFalse(Benchmark.passesGate(result))
-        assertEquals("Capture incomplete", Benchmark.gateFailReason(result))
     }
 
     @Test
-    fun exportCarriesPresentedIntervalsAndLegs() {
+    fun exportCarriesPresentedIntervalsAndNoGateVerdict() {
         val result = driveCapture()
-        assertTrue(Benchmark.passesGate(result))
         val json = Benchmark.exportJson("test-chain")
         assertNotNull(json)
         for (field in listOf(
             "presented_p95_ms", "presented_p99_ms", "presented_worst_ms",
             "presented_one_percent_low_fps", "presented_dropped_frames",
             "presented_drop_percent", "presented_frames", "presented_intervals_ms",
-            "gl_failed", "gate_delivered_pass", "gate_presented_pass",
+            "gl_failed",
         )) {
             assertTrue("missing field $field", json!!.contains("\"$field\":"))
         }
         assertTrue(json!!.contains("\"gl_failed\": false"))
-        assertTrue(json.contains("\"gate_delivered_pass\": true"))
-        assertTrue(json.contains("\"gate_presented_pass\": true"))
-        assertTrue(
-            json.contains(
-                "\"gate\": \"delivered AND presented: avg>=59.5fps, p95<=18.0ms, drops<=1%\"",
-            ),
-        )
+        assertNoGateVerdict(json)
         assertEquals(59, result.presentedIntervalsMs.size)
+    }
+
+    @Test
+    fun failingOldGateCaptureExportsWithoutVerdict() {
+        // Presented at 30 ms intervals: p95 30 ms and ~98% drops —
+        // a capture that FAILED the old gate (p95 <= 18.0 ms,
+        // drops <= 1%). It still exports the same numbers, with
+        // no verdict attached.
+        val result = driveCapture(presentedStepNs = 30_000_000L)
+        assertEquals(30.0, result.presentedP95Ms!!, 0.001)
+        val json = Benchmark.exportJson("test-chain")
+        assertNotNull(json)
+        assertTrue(json!!.contains("\"presented_p95_ms\": 30.000"))
+        assertTrue(json.contains("\"presented_drop_percent\":"))
+        assertNoGateVerdict(json)
+    }
+
+    // ---- The removal (source) ----
+
+    private fun sourceFile(vararg candidates: String): File {
+        for (candidate in candidates) {
+            val file = File(candidate)
+            if (file.isFile) return file
+        }
+        assumeTrue("source file not found under any known path", false)
+        error("unreachable")
+    }
+
+    private fun benchmarkSource(): String = sourceFile(
+        "Benchmark.kt.txt",
+        "src/main/java/app/atomic/Benchmark.kt",
+        "app/src/main/java/app/atomic/Benchmark.kt",
+    ).readText()
+
+    private fun settingsSource(): String = sourceFile(
+        "Settings.kt.txt",
+        "src/main/java/app/atomic/Settings.kt",
+        "app/src/main/java/app/atomic/Settings.kt",
+    ).readText()
+
+    @Test
+    fun benchmarkSourceHasNoGateVerdict() {
+        val text = benchmarkSource()
+        for (symbol in listOf(
+            "passesGate", "deliveredPassesGate", "presentedPassesGate",
+            "gateFailReason", "GATE_MIN_AVG_FPS", "GATE_MAX_P95_MS",
+            "GATE_MAX_DROP_PERCENT", "gate_pass", "gate_delivered_pass",
+            "gate_presented_pass",
+        )) {
+            assertFalse("gate symbol $symbol still in Benchmark.kt", text.contains(symbol))
+        }
+        assertFalse("gate string still in Benchmark.kt", text.contains("\"gate\""))
+    }
+
+    @Test
+    fun settingsSourceHasNoGateVerdict() {
+        val text = settingsSource()
+        assertFalse("gate verdict still on the Developer screen", text.contains("gateFailReason"))
+        assertFalse("gate FAIL line still on the Developer screen", text.contains("Gate: FAIL"))
+        assertFalse("gate PASS line still on the Developer screen", text.contains("Gate: PASS"))
     }
 }

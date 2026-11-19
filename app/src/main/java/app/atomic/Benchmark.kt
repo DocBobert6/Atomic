@@ -162,12 +162,6 @@ object Benchmark {
     /** A manual stop keeps the result only with at least ~1 s of frames. */
     const val MIN_CAPTURE_FRAMES = 60
 
-    /** The Phase 1 gate: avg fps, p95 frame time, max dropped share.
-     *  Both clocks must meet it (see passesGate). */
-    const val GATE_MIN_AVG_FPS = 59.5
-    const val GATE_MAX_P95_MS = 18.0
-    const val GATE_MAX_DROP_PERCENT = 1.0
-
     /** A capture is primed from the live clock only when the last
      *  frame is this fresh — about two GBA frame intervals. The old
      *  1 s window could inject a stale ~1,016 ms first interval
@@ -390,56 +384,6 @@ object Benchmark {
         lastResultField = null
     }
 
-    /** The Phase 1 gate, on a finished capture. See AB-PROTOCOL.md.
-     *  A single verdict: PASS needs BOTH clocks to meet the
-     *  thresholds, and the GL chain must not have failed during
-     *  the capture. The two legs are reported separately in the export
-     *  (gate_delivered_pass / gate_presented_pass) so a failure says
-     *  which clock missed — but the verdict itself is one value. */
-    fun passesGate(result: CaptureResult): Boolean {
-        if (!result.completed) return false
-        if (result.glFailed) return false
-        return deliveredPassesGate(result) && presentedPassesGate(result)
-    }
-
-    /** Delivered leg: avg / p95 / drops on the emu-loop clock. */
-    fun deliveredPassesGate(result: CaptureResult): Boolean {
-        val avg = result.avgFps ?: return false
-        val p95 = result.p95Ms ?: return false
-        val dropPercent = result.dropPercent ?: return false
-        return avg >= GATE_MIN_AVG_FPS &&
-            p95 <= GATE_MAX_P95_MS &&
-            dropPercent <= GATE_MAX_DROP_PERCENT
-    }
-
-    /** Presented leg: the same thresholds on the main-thread clock.
-     *  The presented clock trails the delivered clock by the
-     *  Handler-post latency — the last frame or two have not reached
-     *  the main thread when the capture closes — so the count check
-     *  is proportional, not absolute: at least 90% of the delivered
-     *  frames must have been presented. A healthy run trails by
-     *  1–2 frames; a main thread with a real backlog trails by far
-     *  more, and its summary would be untrustworthy. */
-    fun presentedPassesGate(result: CaptureResult): Boolean {
-        if (result.presentedFrames * 10 < result.frames * 9) return false
-        val avg = result.presentedAvgFps ?: return false
-        val p95 = result.presentedP95Ms ?: return false
-        val dropPercent = result.presentedDropPercent ?: return false
-        return avg >= GATE_MIN_AVG_FPS &&
-            p95 <= GATE_MAX_P95_MS &&
-            dropPercent <= GATE_MAX_DROP_PERCENT
-    }
-
-    /** Why the gate failed, or null when it passed. One line, for
-     *  the Developer screen — the verdict stays a single value. */
-    fun gateFailReason(result: CaptureResult): String? {
-        if (!result.completed) return "Capture incomplete"
-        if (result.glFailed) return "GL chain failed"
-        if (!deliveredPassesGate(result)) return "Emu cadence below the gate"
-        if (!presentedPassesGate(result)) return "Presented frames below the gate"
-        return null
-    }
-
     private fun finishCaptureLocked() {
         val capture = captureDelivered ?: return
         val capturePresentedStats = capturePresented
@@ -599,13 +543,6 @@ object Benchmark {
         field("presented_drop_percent", num(result.presentedDropPercent))
         field("presented_frames", result.presentedFrames.toString())
         field("gl_failed", result.glFailed.toString())
-        field("gate_pass", passesGate(result).toString())
-        field("gate_delivered_pass", deliveredPassesGate(result).toString())
-        field("gate_presented_pass", presentedPassesGate(result).toString())
-        field(
-            "gate",
-            str("delivered AND presented: avg>=59.5fps, p95<=18.0ms, drops<=1%"),
-        )
         // Alpha.43: per-phase timing. The scalar summary is computed
         // from the phase records at export time; the four series
         // below carry the raw per-frame values in delivery order.

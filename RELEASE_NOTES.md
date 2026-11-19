@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.53
+# Atomic 0.1.0-alpha.54
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -184,9 +184,24 @@ because they had no back handler of their own. Back now always
 takes you to the previous screen — the only place it closes the
 app is the library, on a second press, as before. No picture
 change.
+Alpha.54 removes the frame-rate gate, adds a live frame-rate
+counter, and refines the release tick. Benchmark captures still
+record the same numbers — average, p95, drops, and the phase
+breakdown — but nothing judges a capture as passing or failing
+anymore. New option in Settings → Display: show a live
+frame-rate counter on screen while you play. Off by default.
+And the release tick on the D-pad and stick now fires only when
+your finger actually leaves the screen, and it feels like a soft
+settle instead of another tick — so a roll and a release no
+longer feel alike. Buttons are unchanged. No picture change.
 
 ## New features
 
+- A live frame-rate counter, off by default: turn it on in
+  Settings → Display and a small delivered-fps readout shows at
+  the top of the screen while you play, updating twice a second.
+  During a benchmark capture the benchmark line shows instead.
+  The picture is unchanged.
 - Rebuilt touch overlay, restyled indigo on charcoal: the D-pad,
   A/B, L/R, Start/Select, and a virtual stick (Settings → Controls
   switches the left side between D-pad and stick, per game if you
@@ -312,6 +327,17 @@ change.
 
 ## Improvements
 
+- The release tick on the D-pad and stick now fires only when
+  your finger actually leaves the screen, and it feels like a
+  soft settle instead of another tick — so a roll and a release
+  no longer feel alike. Sliding back to neutral while still
+  touching stops the direction with no tick. Buttons are
+  unchanged. The picture is unchanged.
+- Benchmark captures no longer carry a pass/fail verdict: the
+  frame-rate gate is gone, so the Developer screen and the
+  exported file show the numbers — average, p95, drops, and the
+  phase breakdown — with nothing judging them. The picture is
+  unchanged.
 - The buttons vibrate now: the app never declared the vibration
   permission, so every vibrate call was refused and every press
   failed silently — the "Test haptics" probe in Settings showed

@@ -370,9 +370,11 @@ fun DpadControl(
     // from a roll, and a cardinal from a diagonal, and route the
     // envelope or the plain tick accordingly.
     onDirectionChange: ((previousMask: Int, newMask: Int) -> Unit)? = null,
-    // The release hook: fires once when the direction set
-    // empties — the last finger lifts. A pause restart drops
-    // the loop with a fresh lastDirs, so it never fires on pause.
+    // The release hook (alpha.54): fires once when the last
+    // finger lifts after a direction was held — never when the
+    // thumb slides back to neutral while still touching, and
+    // never on a pause restart (the loop drops with a fresh
+    // lastDirs, so it never fires on pause).
     onDirectionsEmpty: (() -> Unit)? = null,
     inputEnabled: Boolean = true,
     sizeDp: Dp = 144.dp,
@@ -400,6 +402,11 @@ fun DpadControl(
                 awaitEachGesture {
                     val active = mutableMapOf<PointerId, Offset>()
                     var lastDirs = 0
+                    // Alpha.54 — lift-off gate: the release haptic
+                    // fires once, when the last finger leaves after
+                    // a direction was held — never when the thumb
+                    // slides back to neutral while still touching.
+                    val releaseGate = ReleaseHapticGate()
                     try {
                         while (true) {
                             val event = awaitPointerEvent()
@@ -416,8 +423,6 @@ fun DpadControl(
                             if (newDirs != lastDirs) {
                                 if (newDirs != 0) {
                                     onDirectionChange?.invoke(lastDirs, newDirs)
-                                } else {
-                                    onDirectionsEmpty?.invoke()
                                 }
                                 // Audit bug 13: the mask and the
                                 // callback only move when the
@@ -428,6 +433,10 @@ fun DpadControl(
                                 dirs = newDirs
                                 held.setDirections(newDirs)
                                 onInputChanged()
+                            }
+                            releaseGate.noteDirections(newDirs)
+                            if (active.isEmpty() && releaseGate.releaseIfHeld()) {
+                                onDirectionsEmpty?.invoke()
                             }
                             if (active.isEmpty()) break
                         }
@@ -536,7 +545,9 @@ fun DpadControl(
  * ActuationDetector — it fires only when the stick crosses an
  * actuation threshold (neutral -> a direction, or one direction
  * -> another). A release back to neutral fires
- * [onDirectionsEmpty] instead (the spring-back tick).
+ * [onDirectionsEmpty] instead (the spring-back settle) — only
+ * when the finger leaves; sliding into the dead zone while still
+ * touching fires nothing.
  */
 @Composable
 fun StickControl(
@@ -546,11 +557,13 @@ fun StickControl(
     // Haptics, the ActuationDetector rule: fires only on neutral
     // -> direction or direction -> direction, never on release.
     onDirectionChange: (() -> Unit)? = null,
-    // The release hook: fires once when the stick returns to
-    // neutral (the nub snaps back). Mutually exclusive with the
-    // actuation click. The finally block also fires it on a pause
-    // restart (the nub snaps back); a single light tick as the
-    // game pauses is the spring-back, not a bug.
+    // The release hook (alpha.54): fires once when the finger
+    // leaves after a direction was held — the nub snaps back.
+    // Never when the stick slides into the dead zone while still
+    // touching. Mutually exclusive with the actuation click. The
+    // finally block also fires it on a pause restart (the nub
+    // snaps back); a single light tick as the game pauses is the
+    // spring-back, not a bug.
     onDirectionsEmpty: (() -> Unit)? = null,
     inputEnabled: Boolean = true,
     sizeDp: Dp = 144.dp,
@@ -611,15 +624,20 @@ fun StickControl(
                     val down = awaitFirstDown()
                     val id = down.id
                     var lastMask = 0
+                    // Alpha.54 — lift-off gate: the release haptic
+                    // fires once, in the finally below, when the
+                    // finger leaves after a direction was held —
+                    // never when the stick slides into the dead
+                    // zone while still touching.
+                    val releaseGate = ReleaseHapticGate()
                     fun setDirection(mask: Int) {
                         if (mask != lastMask) {
                             val previous = lastMask
                             lastMask = mask
                             held.setDirections(mask)
                             onInputChanged()
-                            if (previous != 0 && mask == 0) {
-                                onDirectionsEmpty?.invoke()
-                            } else if (ActuationDetector.isActuation(previous, mask)) {
+                            releaseGate.noteDirections(mask)
+                            if (ActuationDetector.isActuation(previous, mask)) {
                                 onDirectionChange?.invoke()
                             }
                         }
@@ -681,6 +699,13 @@ fun StickControl(
                         // silent).
                         knobDir = Offset.Zero
                         setDirection(0)
+                        // Alpha.54 — the release haptic fires here,
+                        // once, when the finger leaves after a
+                        // direction was held. The finally also fires
+                        // it on a pause restart (the nub snaps
+                        // back); a single light tick as the game
+                        // pauses is the spring-back, not a bug.
+                        if (releaseGate.releaseIfHeld()) onDirectionsEmpty?.invoke()
                         // Proportional steering: the stick is
                         // centred again, so the session drops the
                         // held state too. Without this a released

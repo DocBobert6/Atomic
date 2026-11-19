@@ -225,6 +225,16 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_LOW_PASS_ENABLED, DEFAULT_LOW_PASS_ENABLED)
         set(value) = prefs.edit().putBoolean(KEY_LOW_PASS_ENABLED, value).apply()
 
+    /** Live fps counter in the player overlay (alpha.54): a small
+     *  delivered-fps readout at the top of the screen while playing.
+     *  Default OFF — normal play stays clean. The benchmark live
+     *  line takes precedence during a capture. The counter polls
+     *  twice a second and re-reads this setting, so it applies
+     *  live, not only on the next launch. */
+    var fpsCounterEnabled: Boolean
+        get() = prefs.getBoolean(KEY_FPS_COUNTER, FPS_COUNTER_DEFAULT_ENABLED)
+        set(value) = prefs.edit().putBoolean(KEY_FPS_COUNTER, value).apply()
+
     // ---- Overlay controls (alpha.39) ----
     //
     // The touch overlay's global settings. Per-game overrides live
@@ -355,6 +365,7 @@ class SettingsStore(context: Context) {
         const val KEY_DEBANDING_ENABLED = "debanding_enabled"
         const val KEY_VOLUME = "volume"
         const val KEY_LOW_PASS_ENABLED = "low_pass_filter"
+        const val KEY_FPS_COUNTER = "fps_counter"
     }
 }
 
@@ -387,6 +398,7 @@ fun SettingsScreen(
     var debandingEnabled by remember { mutableStateOf(settings.debandingEnabled) }
     var volume by remember { mutableFloatStateOf(settings.volumePercent.toFloat()) }
     var lowPassEnabled by remember { mutableStateOf(settings.lowPassEnabled) }
+    var fpsCounterEnabled by remember { mutableStateOf(settings.fpsCounterEnabled) }
     var notice by remember { mutableStateOf<String?>(null) }
     // Overlay controls (alpha.39): snapshot at screen open, like
     // the display settings above. A change writes through to the
@@ -547,6 +559,22 @@ fun SettingsScreen(
                 "— only where the picture is a true gradient, never " +
                 "on flat art. Needs per-layer framebuffers on. " +
                 "Applies on the next launch.",
+            color = AtomicColors.muted,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        ToggleRow(
+            label = "FPS counter",
+            checked = fpsCounterEnabled,
+            onChange = {
+                fpsCounterEnabled = it
+                settings.fpsCounterEnabled = it
+            },
+        )
+        Text(
+            "Shows a live frame-rate counter on screen while you " +
+                "play. Off by default. The benchmark line shows " +
+                "instead during a capture.",
             color = AtomicColors.muted,
             fontSize = 13.sp,
             modifier = Modifier.padding(top = 8.dp),
@@ -1072,14 +1100,6 @@ fun DevScreen(onBack: () -> Unit, onOpenTrace: () -> Unit, modifier: Modifier = 
             Spacer(Modifier.height(16.dp))
             Text("Last capture", color = AtomicColors.indigo, fontSize = 13.sp, fontWeight = FontWeight.Bold)
             BenchmarkResultLines(capture)
-            Spacer(Modifier.height(8.dp))
-            Text(
-                Benchmark.gateFailReason(capture)?.let { "Gate: FAIL — $it" }
-                    ?: "Gate: PASS — holds 60 fps on this device",
-                color = AtomicColors.onBackground,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-            )
             Spacer(Modifier.height(8.dp))
             Button(
                 onClick = {

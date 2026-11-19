@@ -4,10 +4,11 @@ import kotlin.math.ceil
 
 // Atomic — per-phase frame timing (alpha.43, measurement only).
 //
-// The fps gate still fails on the tail (avg 59.04–59.17 vs 59.5;
-// p95 22.5–23.9 ms vs 18.0), and the perf-rework report
-// (~/workspace/atomic/audit-perf-rework/REPORT.md §1) shows
-// neither gate clock measures the GL draw, vsync, or the panel —
+// The fps gate (removed in alpha.54) failed on the tail (avg
+// 59.04–59.17 vs 59.5; p95 22.5–23.9 ms vs 18.0), and the
+// perf-rework report (~/workspace/atomic/audit-perf-rework/
+// REPORT.md §1) shows neither gate clock measures the GL draw,
+// vsync, or the panel —
 // the tail lives upstream, inside the emu loop, but whether it is
 // sleep/scheduling-bound or work-bound is UNPROVEN. This file is
 // the harness that decides it: one record per delivered frame
@@ -37,7 +38,7 @@ import kotlin.math.ceil
 // The ring writes into preallocated arrays — no allocation in the
 // hot path. PhaseFrame objects are created only when a capture
 // finishes (snapshot time). Nothing about pacing, rendering, or
-// the picture changes: the gate numbers must read the same as
+// the picture changes: the numbers must read the same as
 // alpha.42 within run-to-run noise.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

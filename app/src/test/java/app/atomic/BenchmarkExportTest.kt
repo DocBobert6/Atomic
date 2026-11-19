@@ -64,7 +64,7 @@ class BenchmarkExportTest {
             "output_target_height_px", "capture_frames", "capture_target_frames",
             "capture_completed", "duration_ms", "avg_fps", "p95_ms", "p99_ms",
             "worst_ms", "one_percent_low_fps", "dropped_frames", "drop_percent",
-            "presented_avg_fps", "gate_pass", "gate", "delivered_intervals_ms",
+            "presented_avg_fps", "delivered_intervals_ms",
         )) {
             assertTrue("missing field $field", json!!.contains("\"$field\":"))
         }
