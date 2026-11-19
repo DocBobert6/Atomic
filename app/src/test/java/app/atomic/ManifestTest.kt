@@ -1,8 +1,11 @@
 package app.atomic
 
+import android.content.ComponentName
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import androidx.test.core.app.ApplicationProvider
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -41,6 +44,25 @@ class ManifestTest {
             "Expected no permissions beyond the platform-added " +
                 "dynamic-receiver one, found: ${unexpected.joinToString()}",
             unexpected.isEmpty(),
+        )
+    }
+
+    @Test
+    fun `activity is locked to sensor landscape`() {
+        // Alpha.34: the whole app — library, player, settings — is
+        // locked into landscape, either way round. The merged
+        // manifest must say so on the activity; a missing or
+        // changed value lets the app rotate freely again (the
+        // 11-18 bug report shows it flipping portrait<->landscape
+        // five times in one session).
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val info = context.packageManager.getActivityInfo(
+            ComponentName(context, MainActivity::class.java),
+            0,
+        )
+        assertEquals(
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
+            info.screenOrientation,
         )
     }
 }
