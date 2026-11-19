@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.opengl.GLSurfaceView
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.os.Vibrator
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -324,7 +325,23 @@ fun GameScreen(
     val frameHost = remember { FrameHost<Bitmap>() }
     var sessionState by remember { mutableStateOf<SessionState>(SessionState.Idle) }
     var booted by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf<String?>(null) }
+    // Alpha.40: transient messages (save/load, benchmark notice)
+    // auto-hide after 3 s. The slot holds the message plus the moment
+    // it was set, so the hide is a pure time decision (see
+    // TransientMessage.kt). The effect is keyed on the slot: a newer
+    // message cancels the old effect and starts a fresh 3 s delay, so
+    // it gets its own full window; the identity check after the delay
+    // means a stale hide can never clear a newer message. The error
+    // screen (SessionState.Error / PlayerError) is a different path
+    // with its own message and lifetime and is untouched by this.
+    var transientMessage by remember { mutableStateOf<TransientMessage?>(null) }
+    LaunchedEffect(transientMessage) {
+        val shown = transientMessage ?: return@LaunchedEffect
+        delay(TRANSIENT_MESSAGE_HIDE_MS)
+        if (shouldHideTransientMessage(transientMessage, shown, SystemClock.uptimeMillis())) {
+            transientMessage = null
+        }
+    }
 
     // Alpha.39 — the overlay's settings, resolved once per game
     // and keyed on the entry (audit bug 23: a keyless remember
@@ -644,7 +661,9 @@ fun GameScreen(
         {
             // S10 (alpha.33): save runs on the session's state-op
             // thread; the message is set from the callback's Boolean.
-            session.saveStateAsync(0) { ok -> message = saveStateMessage(ok) }
+            session.saveStateAsync(0) { ok ->
+                transientMessage = TransientMessage(saveStateMessage(ok), SystemClock.uptimeMillis())
+            }
         }
     }
     val onLoadState = remember {
@@ -654,7 +673,10 @@ fun GameScreen(
             // hasState(0), checked on the main thread in the
             // callback (the session's Boolean alone cannot tell).
             session.loadStateAsync(0) { ok ->
-                message = loadStateMessage(ok, session.hasState(0))
+                transientMessage = TransientMessage(
+                    loadStateMessage(ok, session.hasState(0)),
+                    SystemClock.uptimeMillis(),
+                )
             }
         }
     }
@@ -749,7 +771,7 @@ fun GameScreen(
                     Spacer(Modifier.height(16.dp))
                     PauseBenchmarkPanel(
                         chain = benchmarkChain,
-                        onNotice = { message = it },
+                        onNotice = { transientMessage = TransientMessage(it, SystemClock.uptimeMillis()) },
                     )
                 }
             }
@@ -791,9 +813,9 @@ fun GameScreen(
                     onExit = onExit,
                 )
             }
-            message?.let { text ->
+            transientMessage?.let { shown ->
                 Text(
-                    text,
+                    shown.text,
                     color = AtomicColors.onBackground,
                     fontSize = 14.sp,
                     style = AtomicMono,

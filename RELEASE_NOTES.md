@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.39
+# Atomic 0.1.0-alpha.40
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -102,6 +102,11 @@ L/R, Start/Select, haptics with a strength slider, a layout
 editor that lets you move and resize every control, and optional
 fast-forward, slow-motion, and rewind buttons (hidden by default)
 plus a per-game Racing mode — all without touching the picture.
+Alpha.40 fixes the player's short messages staying on screen:
+"State saved", "State loaded", "No saved state yet", and the
+benchmark export notice now disappear after three seconds instead
+of lingering until another message replaces them. The picture is
+unchanged.
 
 ## New features
 
@@ -230,6 +235,12 @@ plus a per-game Racing mode — all without touching the picture.
 
 ## Improvements
 
+- The player's short messages now disappear on their own after three
+  seconds: "State saved", "State loaded", "No saved state yet", and
+  the benchmark export notice used to stay on screen until another
+  message replaced them; a new message still gets its own full three
+  seconds, and the error screen is unchanged. The picture is
+  unchanged.
 - If the graphics layer cannot start, or fails while a game is
   running, the player now says so instead of quietly showing the
   old picture: an error screen names the problem, with a Back
