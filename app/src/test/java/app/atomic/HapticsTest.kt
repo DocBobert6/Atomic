@@ -29,6 +29,19 @@ class HapticsTest {
     }
 
     @Test
+    fun `primitive scale floors at the perceptibility floor above zero`() {
+        // Alpha.48: at strength 1 the tick primitive was 0.006 and
+        // the thud 0.003 — nonzero floats that may sit below the
+        // actuator's perceptible threshold. Strength 0 still means
+        // off; anything above it lands at least at the floor.
+        assertEquals(0.05f, Haptics.primitiveScale(1), 0.001f)
+        assertEquals(0.05f, Haptics.primitiveScale(4), 0.001f)
+        assertEquals(0.05f, Haptics.primitiveScale(5), 0.001f)
+        assertEquals(0.06f, Haptics.primitiveScale(6), 0.001f)
+        assertEquals(0.0f, Haptics.primitiveScale(0), 0.001f)
+    }
+
+    @Test
     fun `envelope click needs API 36 and device support`() {
         assertTrue(Haptics.useEnvelopeClick(36, true))
         assertTrue(!Haptics.useEnvelopeClick(35, true))

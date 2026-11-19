@@ -1,13 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   Atomic — Android manifest.
-  v1 declares NO permissions: the app is local-only (no INTERNET),
-  ROM import uses the system document picker (no storage permission),
-  and there is no in-app updater (no install-packages permission).
-  A permission is added later only deliberately, never by default.
+  v1 declares NO permissions except one, added deliberately:
+  android.permission.VIBRATE (alpha.48) — the haptics need it;
+  without it every vibrator.vibrate() throws SecurityException
+  and every button press fails silently (the alpha.39 failure:
+  all six probe effects Threw, nothing felt, Poing declares it).
+  VIBRATE is a normal permission: auto-granted at install, no
+  runtime request. The app is otherwise local-only (no INTERNET),
+  ROM import uses the system document picker (no storage
+  permission), and there is no in-app updater (no
+  install-packages permission). A permission is added later
+  only deliberately, never by default — ManifestTest pins this.
   SPDX-License-Identifier: GPL-3.0-or-later
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Alpha.48: required for haptics — see the header above. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <application
         android:allowBackup="true"

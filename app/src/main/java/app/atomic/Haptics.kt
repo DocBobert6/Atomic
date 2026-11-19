@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.util.Log
 import kotlin.math.roundToInt
 
 // Atomic — haptics (alpha.39, ported from Poing! as-is, refined).
@@ -43,13 +44,17 @@ import kotlin.math.roundToInt
 // alpha.27 split). Where envelopes are unsupported the roll
 // falls back to the tick, whose scale is 0.6 — clearly present,
 // still obviously below A/B's full click. The stick NEVER takes
-// the envelope path — plain tick only. A button always clicks;
-// nothing here claims the envelope feels better — that is a
-// device verdict, not something tests can settle. The envelope
-// path is unproven on the Pixel 10a and untestable under
-// Robolectric's SDK-35 harness (BasicEnvelopeBuilder does not
-// exist there); the fallback-first structure means an unproven
-// envelope can never silence a button.
+// the envelope path — plain tick only. A button clicks unless
+// its effect fails: the fallback-first structure means an
+// unproven envelope falls back to the plain click, but if that
+// fallback also fails, the button stays silent and play()
+// reports THREW (alpha.48 — the old "can never silence a
+// button" claim was wrong: it held only while the fallback
+// itself built). Nothing here claims the envelope feels better
+// — that is a device verdict, not something tests can settle.
+// The envelope path is unproven on the Pixel 10a and
+// untestable under Robolectric's SDK-35 harness
+// (BasicEnvelopeBuilder does not exist there).
 //
 // Audit bug 12 (fixed here): Poing!'s shoulder thud was
 // fire-and-forget — rapid L/R mashing queued stacked thuds, and
@@ -57,6 +62,11 @@ import kotlin.math.roundToInt
 // 20 ms. Here the thud is one pending token: each press cancels
 // the previous pending thud before posting the new one, and
 // [cancelPendingThud] drops it when the session ends.
+// Alpha.48: [cancelPendingThud] also cancels any vibration
+// already in flight, so the COMPOSITION route's embedded thud
+// cannot outlive the session either; and a new press cancels
+// the previous token before building its own thud, so a compose
+// failure cannot leave the old one scheduled.
 //
 // Alpha.41 probe: play() now returns what happened (played /
 // rejected / threw) instead of a Boolean, and the public effect
@@ -64,7 +74,10 @@ import kotlin.math.roundToInt
 // silent and crash-proof, exactly as before. Only the probe
 // screen in Settings reports the outcome, next to the button that
 // fired the effect, alongside the phone's live support facts
-// ([probeFacts]).
+// ([probeFacts]). Alpha.48: a refusal is also logged with its
+// exception, so a future Threw names its cause in logcat —
+// before this, the missing VIBRATE permission threw here for a
+// month with nothing in the log.
 //
 // [enabled] is the Settings toggle (on by default). [strength]
 // is the Settings slider, 0–100 (100 by default); 0 means off,
@@ -73,6 +86,9 @@ import kotlin.math.roundToInt
 // rejects an effect never crashes the player either: haptics is
 // cosmetic, gameplay is not.
 // SPDX-License-Identifier: GPL-3.0-or-later
+
+/** Log tag for the haptics failure log (alpha.48): a refused vibrate() names its cause in logcat. */
+private const val TAG = "AtomicHaptics"
 
 class Haptics(
     private val vibrator: Vibrator?,
@@ -269,8 +285,11 @@ class Haptics(
      * composition with a single thud primitive at the same 0.3x
      * scale — the 20ms gap is the post delay, not a composition
      * offset, so the thud's timing and scale are exactly as
-     * before. The guard is re-checked at fire time: if haptics
-     * was turned off in those 20ms, the thud stays silent.
+     * before. The token is the guard: [cancelPendingThud] drops
+     * it when the session ends, so no thud fires after the game
+     * is paused or quit — and it also cancels any vibration
+     * already in flight, so the COMPOSITION route's embedded
+     * thud cannot outlive the session either (alpha.48).
      *
      * Audit bug 12: one pending token only. A new press cancels
      * the previous pending thud before posting its own, so rapid
@@ -280,7 +299,28 @@ class Haptics(
      */
     private var pendingThud: Runnable? = null
 
+    /**
+     * Drop the pending shoulder thud token without touching the
+     * vibrator: the envelope click is still playing when a new
+     * press posts its thud, so cancelling the vibrator here
+     * would cut the click off. Only [cancelPendingThud] — the
+     * session-end path — cancels the vibration itself.
+     */
+    private fun dropPendingThud() {
+        try {
+            pendingThud?.let { Handler(Looper.getMainLooper()).removeCallbacks(it) }
+        } catch (_: Exception) {
+            // No looper: nothing was posted.
+        }
+        pendingThud = null
+    }
+
     private fun postShoulderThud(v: Vibrator) {
+        // Cancel the previous pending thud FIRST (alpha.48): if
+        // building the new one throws below, the old one must not
+        // survive — the old code built first and returned on a
+        // compose failure before ever cancelling it.
+        dropPendingThud()
         val thud = try {
             VibrationEffect.startComposition()
                 .addPrimitive(
@@ -293,10 +333,8 @@ class Haptics(
         }
         try {
             val handler = Handler(Looper.getMainLooper())
-            pendingThud?.let { handler.removeCallbacks(it) }
             val runnable = Runnable {
                 pendingThud = null
-                if (!enabled || strength <= 0) return@Runnable
                 try {
                     v.vibrate(thud)
                 } catch (_: Exception) {
@@ -310,14 +348,20 @@ class Haptics(
         }
     }
 
-    /** Drop a pending shoulder thud (session end / pause): no thud fires after the game stops. */
+    /**
+     * Drop a pending shoulder thud (session end / pause): no thud
+     * fires after the game stops. Also cancels any vibration
+     * already in flight — the COMPOSITION route embeds its thud
+     * in the single effect, so dropping the token alone could
+     * not stop it (alpha.48).
+     */
     fun cancelPendingThud() {
+        dropPendingThud()
         try {
-            pendingThud?.let { Handler(Looper.getMainLooper()).removeCallbacks(it) }
+            vibrator?.cancel()
         } catch (_: Exception) {
-            // No looper: nothing was posted.
+            // A vibrator that cannot cancel: nothing to stop.
         }
-        pendingThud = null
     }
 
     /**
@@ -326,9 +370,10 @@ class Haptics(
      * envelope click where the device supports envelope effects
      * (API 36+), else the current click. An envelope the device
      * claims to support but will not build still falls back to
-     * the plain click — a button always clicks, never goes
-     * silent. Built lazily, inside [play]'s guard, like every
-     * effect.
+     * the plain click — unless the fallback itself fails, in
+     * which case play() reports THREW and the button stays
+     * silent (alpha.48). Built lazily, inside [play]'s guard,
+     * like every effect.
      */
     private fun pressClickEffect(v: Vibrator, clickStrength: Int): VibrationEffect {
         if (useEnvelopeClick(Build.VERSION.SDK_INT, envelopeSupported(v))) {
@@ -406,16 +451,24 @@ class Haptics(
      * effect, REJECTED when the guard stopped the fire before it
      * reached the vibrator, THREW when the vibrator was asked and
      * refused. The game ignores the return and stays silent; only
-     * the alpha.41 probe screen reports it.
+     * the alpha.41 probe screen reports it. A refusal is also
+     * logged with its exception (alpha.48): the missing VIBRATE
+     * permission threw here for a month with nothing in the log,
+     * and the next failure must name itself. The hasVibrator()
+     * check sits inside the try for the same reason — a throw
+     * there becomes THREW instead of escaping play().
      */
     private fun play(v: Vibrator, effect: () -> VibrationEffect): HapticsFireOutcome {
         if (!enabled || strength <= 0) return HapticsFireOutcome.REJECTED
-        if (!v.hasVibrator()) return HapticsFireOutcome.REJECTED
         return try {
+            if (!v.hasVibrator()) return HapticsFireOutcome.REJECTED
             v.vibrate(effect())
             HapticsFireOutcome.PLAYED
-        } catch (_: Exception) {
-            // A vibrator that rejects the effect: silent, never a crash.
+        } catch (e: Exception) {
+            // A vibrator that rejects the effect: silent, never a
+            // crash — but logged, so the next failure is
+            // diagnosable instead of destroyed.
+            Log.w(TAG, "vibrate() refused the effect", e)
             HapticsFireOutcome.THREW
         }
     }
@@ -478,6 +531,18 @@ class Haptics(
         /** Envelope sharpness with no frequency profile: the full sharpness, the snappiest value. */
         const val DEFAULT_ENVELOPE_SHARPNESS = 1.0f
 
+        /**
+         * Amplitude floor for the primitive/envelope paths
+         * (alpha.48): at strength 1 the tick primitive was
+         * 0.01 × 0.6 = 0.006 and the thud 0.01 × 0.3 = 0.003 —
+         * nonzero floats that may sit below the actuator's
+         * perceptible threshold. Strength 0 still means off;
+         * anything above it lands at least at this floor, so
+         * the weakest setting is still felt. At strength 5
+         * and above the floor never binds (5/100 = 0.05).
+         */
+        const val MIN_PRIMITIVE_SCALE = 0.05f
+
         // SDK levels as plain ints, so the pure routing functions
         // below stay JVM-testable without android.jar stubs.
         const val SDK_Q = 29
@@ -494,9 +559,18 @@ class Haptics(
                 else -> EffectKind.ONE_SHOT
             }
 
-        /** The 0–100 strength as a 0.0–1.0 primitive scale. */
-        fun primitiveScale(strength: Int): Float =
-            strength.coerceIn(MIN_STRENGTH, MAX_STRENGTH) / 100f
+        /**
+         * The 0–100 strength as a 0.0–1.0 primitive scale.
+         * Strength 0 is 0.0 (off); any strength above 0 lands
+         * at least at [MIN_PRIMITIVE_SCALE], so the weakest
+         * setting is still felt (alpha.48). The one-shot path
+         * already floors at amplitude 1 in [scaledAmplitude].
+         */
+        fun primitiveScale(strength: Int): Float {
+            if (strength <= 0) return 0f
+            return (strength.coerceIn(MIN_STRENGTH, MAX_STRENGTH) / 100f)
+                .coerceAtLeast(MIN_PRIMITIVE_SCALE)
+        }
 
         /** The 0–100 strength as a 1–255 one-shot amplitude (0 means off). */
         fun scaledAmplitude(strength: Int): Int {

@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.47
+# Atomic 0.1.0-alpha.48
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -154,6 +154,11 @@ Alpha.47 fixes a crash-on-launch in alpha.46: the new picture
 shaders wouldn't compile on this phone, so every game showed the
 graphics error instead of the game. Games run again. The picture
 is alpha.46's hybrid picture as designed — no other change.
+Alpha.48 fixes the buttons never vibrating: the app was missing
+the vibration permission, so every press failed silently. The
+permission is declared now, button presses vibrate, and the
+error can no longer hide — a refused vibration is logged with
+its cause. No picture change.
 
 ## New features
 
@@ -282,6 +287,14 @@ is alpha.46's hybrid picture as designed — no other change.
 
 ## Improvements
 
+- The buttons vibrate now: the app never declared the vibration
+  permission, so every vibrate call was refused and every press
+  failed silently — the "Test haptics" probe in Settings showed
+  Threw for all six effects. The permission is declared, so the
+  D-pad, A/B, L/R, Start/Select, and stick clicks and ticks play
+  as designed, and a refused vibration is now logged with its
+  cause instead of disappearing. The picture is unchanged, and
+  the audio is unchanged.
 - The layer path's final resample is now the jinc2×xBR hybrid: the
   2x composite is upscaled 3x with xBR-lv2, brought back to the
   display resolution as a b-spline guide, and resampled with a

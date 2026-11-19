@@ -14,17 +14,21 @@ import org.robolectric.annotation.Config
 
 // Atomic — manifest test.
 //
-// v1 declares NO permissions: local-only app, ROM import through the
-// system document picker, no in-app updater. If any permission ever
-// creeps in — a dependency, a manifest merge, a careless edit — this
-// test fails and the addition has to be deliberate.
+// v1 declares one permission, deliberately: android.permission.VIBRATE
+// (alpha.48) — the haptics need it; without it every
+// vibrator.vibrate() throws SecurityException and every button
+// press fails silently (the alpha.39 failure: all six probe
+// effects Threw, nothing felt, Poing declares it). If any other
+// permission ever creeps in — a dependency, a manifest merge, a
+// careless edit — this test fails and the addition has to be
+// deliberate.
 // SPDX-License-Identifier: GPL-3.0-or-later
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class ManifestTest {
 
     @Test
-    fun `v1 declares no permissions`() {
+    fun `only deliberately declared permissions`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val info = context.packageManager.getPackageInfo(
             context.packageName,
@@ -35,15 +39,38 @@ class ManifestTest {
         // targetSdk 33+ app's manifest itself (it guards
         // non-exported dynamic receivers). It is not a permission
         // the app or any dependency requested, and it grants the
-        // app no capability — so it is the only one allowed here.
+        // app no capability — so it is allowed here, alongside
+        // the one deliberate declaration: VIBRATE (alpha.48).
         // Anything else (INTERNET, storage, ...) still fails.
-        val allowed =
-            setOf("${context.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
+        val allowed = setOf(
+            "${context.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+            "android.permission.VIBRATE",
+        )
         val unexpected = requested.filter { it !in allowed }
         assertTrue(
             "Expected no permissions beyond the platform-added " +
-                "dynamic-receiver one, found: ${unexpected.joinToString()}",
+                "dynamic-receiver one and the deliberate VIBRATE, " +
+                "found: ${unexpected.joinToString()}",
             unexpected.isEmpty(),
+        )
+    }
+
+    @Test
+    fun `vibrate permission is declared`() {
+        // Alpha.48: the alpha.39 failure — the manifest declared
+        // no VIBRATE, so every vibrate() threw SecurityException
+        // and every button press failed silently. The merged
+        // manifest must carry it; removing it fails this test
+        // instead of failing silently on device.
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val info = context.packageManager.getPackageInfo(
+            context.packageName,
+            PackageManager.GET_PERMISSIONS,
+        )
+        assertTrue(
+            "android.permission.VIBRATE must be declared — without it " +
+                "no haptics can fire on device",
+            info.requestedPermissions.orEmpty().contains("android.permission.VIBRATE"),
         )
     }
 
