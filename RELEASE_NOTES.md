@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.44
+# Atomic 0.1.0-alpha.45
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -135,6 +135,13 @@ resolution instead of the old bilinear resample inside the
 composite — so diagonal sprite edges should step less, at the
 cost of a softer sprite boundary; everything else in the picture
 is unchanged, and the audio is unchanged.
+Alpha.45 corrects the colours at junctions in the ScaleFX pass: the
+second pass used to read the edge-orientation data from the
+vertically mirrored row, so at fence lattices, window frames, text
+corners, and sprite boundaries it could pick the wrong neighbour's
+colour; it now reads that data from the correct row. The picture
+change is junction pixels only — flat areas, straight edges, and
+the benchmark numbers are unchanged — and the audio is unchanged.
 
 ## New features
 
@@ -263,6 +270,17 @@ is unchanged, and the audio is unchanged.
 
 ## Improvements
 
+- The ScaleFX pass-2 junction colours are now correct: the pass
+  used to combine each pixel's strength with the edge data of the
+  vertically mirrored row, so where a horizontal and a vertical
+  edge meet it could draw the wrong arm's colour — measured on
+  the host proof, the wrong colour at a two-colour corner was
+  128 LSB off at 3x (58 LSB at 2x), and on real game art up to
+  8% of a layer's pixels changed, all of them at junctions. The
+  pass now samples the edge data at the mirrored coordinates, so
+  it draws the true junction colour; the stair, checker, and
+  thin-stroke numbers are unchanged, and nothing else in the
+  picture moves.
 - The layer path's final resample is now JINC2 instead of
   bilinear: the layers are composited at 2x with each sprite
   boundary decided per 2x pixel, and one JINC2 pass resamples

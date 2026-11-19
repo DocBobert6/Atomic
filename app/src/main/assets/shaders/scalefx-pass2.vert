@@ -79,6 +79,15 @@ uniform COMPAT_PRECISION vec2 InputSize;
 COMPAT_VARYING vec4 t1;
 COMPAT_VARYING vec4 t2;
 COMPAT_VARYING vec4 t3;
+// Alpha.45 metric-flip fix: the metric texture (pass 0 output) is
+// flipped once vs the strength texture (pass 1 output), so pass 2
+// must sample the metric at the vertically mirrored texcoords.
+// m1/m2/m3 flip the y of t1/t2/t3 individually, which flips the
+// base v AND the ±dy neighbour offsets (m1.y = 1−y+dy,
+// m2.y = 1−y, m3.y = 1−y−dy).
+COMPAT_VARYING vec4 m1;
+COMPAT_VARYING vec4 m2;
+COMPAT_VARYING vec4 m3;
 
 // vertex compatibility #defines
 #define vTexCoord TEX0.xy
@@ -95,4 +104,7 @@ void main()
 	t1 = TEX0.xxxy + vec4(  -dx,   0., dx,  -dy);	// A, B, C
 	t2 = TEX0.xxxy + vec4(  -dx,   0., dx,    0.);	// D, E, F
 	t3 = TEX0.xxxy + vec4(  -dx,   0., dx,   dy);	// G, H, I
+	m1 = vec4(t1.xyz, 1.0 - t1.w);
+	m2 = vec4(t2.xyz, 1.0 - t2.w);
+	m3 = vec4(t3.xyz, 1.0 - t3.w);
 }

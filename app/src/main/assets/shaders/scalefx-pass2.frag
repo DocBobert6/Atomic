@@ -80,6 +80,13 @@ COMPAT_VARYING vec4 TEX0;
 COMPAT_VARYING vec4 t1;
 COMPAT_VARYING vec4 t2;
 COMPAT_VARYING vec4 t3;
+// Alpha.45 metric-flip fix: the metric texture (PassPrev2Texture,
+// pass 0 output) is flipped once vs the strength texture (Source,
+// pass 1 output). The metric is sampled at the mirrored coords
+// m1/m2/m3 (see scalefx-pass2.vert); the strength stays at t1/t2/t3.
+COMPAT_VARYING vec4 m1;
+COMPAT_VARYING vec4 m2;
+COMPAT_VARYING vec4 m3;
 
 // fragment compatibility #defines
 #define Source Texture
@@ -119,12 +126,12 @@ void main()
 	#define TEXm(x) COMPAT_TEXTURE(PassOutput0, x)
 	#define TEXs(x) COMPAT_TEXTURE(Source, x)
 
-	// metric data
-	vec4 A = TEXm(t1.xw), B = TEXm(t1.yw);
-	vec4 D = TEXm(t2.xw), E = TEXm(t2.yw), F = TEXm(t2.zw);
-	vec4 G = TEXm(t3.xw), H = TEXm(t3.yw), I = TEXm(t3.zw);
+	// metric data (sampled at the mirrored coords m1/m2/m3)
+	vec4 A = TEXm(m1.xw), B = TEXm(m1.yw);
+	vec4 D = TEXm(m2.xw), E = TEXm(m2.yw), F = TEXm(m2.zw);
+	vec4 G = TEXm(m3.xw), H = TEXm(m3.yw), I = TEXm(m3.zw);
 	
-	// strength data
+	// strength data (unchanged)
 	vec4 As = TEXs(t1.xw), Bs = TEXs(t1.yw), Cs = TEXs(t1.zw);
 	vec4 Ds = TEXs(t2.xw), Es = TEXs(t2.yw), Fs = TEXs(t2.zw);
 	vec4 Gs = TEXs(t3.xw), Hs = TEXs(t3.yw), Is = TEXs(t3.zw);
@@ -132,12 +139,13 @@ void main()
 	#define TEXm(x, y) textureOffset(PassOutput0, vTexCoord, ivec2(x, y))
 	#define TEXs(x, y) textureOffset(Source, vTexCoord, ivec2(x, y))
 
-	// metric data
-	vec4 A = TEXm(-1,-1), B = TEXm( 0,-1);
+	// metric data (y offsets negated: the metric texture is flipped
+	// once vs the strength texture — same fix as the GL_ES branch)
+	vec4 A = TEXm(-1, 1), B = TEXm( 0, 1);
 	vec4 D = TEXm(-1, 0), E = TEXm( 0, 0), F = TEXm( 1, 0);
-	vec4 G = TEXm(-1, 1), H = TEXm( 0, 1), I = TEXm( 1, 1);	
+	vec4 G = TEXm(-1,-1), H = TEXm( 0,-1), I = TEXm( 1,-1);	
 
-	// strength data
+	// strength data (unchanged)
 	vec4 As = TEXs(-1,-1), Bs = TEXs( 0,-1), Cs = TEXs( 1,-1);
 	vec4 Ds = TEXs(-1, 0), Es = TEXs( 0, 0), Fs = TEXs( 1, 0);
 	vec4 Gs = TEXs(-1, 1), Hs = TEXs( 0, 1), Is = TEXs( 1, 1);
