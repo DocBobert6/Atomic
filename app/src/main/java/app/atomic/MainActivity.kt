@@ -1,9 +1,11 @@
 package app.atomic
 
+import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.Window
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -21,6 +24,10 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.delay
 
@@ -98,6 +105,42 @@ internal fun decodeNavStack(
         }
     }
     return decoded.ifEmpty { listOf(AtomicScreen.Library) }
+}
+
+/**
+ * Immersive mode in a game (alpha.42): applies the window flags
+ * for [screen], driven by the pure [shouldHideSystemBars]
+ * decision. In a game the window lays out edge-to-edge
+ * ([WindowCompat.setDecorFitsSystemWindows] false) and both
+ * system bars are hidden, so the content view keeps the full
+ * screen size whether the bars are up or down — the top row, the
+ * transient message line (top 64 dp) and the benchmark live line
+ * (top 16 dp) sit in the same place with the bars hidden as with
+ * them shown, and nothing jumps at the transition. The behaviour
+ * is [WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE]:
+ * a swipe from the screen edge brings the bars back transiently
+ * and they re-hide on their own afterwards; transient bars float
+ * over the content and never resize it. Leaving the game restores
+ * the default: the content is inset by the system bars again and
+ * the bars are shown, exactly as every other screen has them
+ * today. Called from a SideEffect in [AtomicApp], so it runs on
+ * the first frame the screen composes and again after a
+ * recreation restores a Player stack. Not host-testable — the
+ * decision it applies is pinned by SystemBarsTest; this wiring
+ * is verified by inspection (see INSPECTION.md) and CI is the
+ * gate.
+ */
+internal fun applySystemBars(window: Window, screen: AtomicScreen) {
+    val controller = WindowCompat.getInsetsController(window, window.decorView)
+    if (shouldHideSystemBars(screen)) {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+    } else {
+        WindowCompat.setDecorFitsSystemWindows(window, true)
+        controller.show(WindowInsetsCompat.Type.systemBars())
+    }
 }
 
 /**
@@ -362,6 +405,18 @@ private fun AtomicApp(
             },
         ),
     ) { mutableStateOf(listOf(AtomicScreen.Library)) }
+
+    // Alpha.42 (immersive mode): the system bars follow the
+    // screen — hidden in a game, shown everywhere else. A
+    // SideEffect, so the flags are applied on the first frame the
+    // screen composes (and re-applied after a recreation), not
+    // only after an effect delay. The decision is the pure
+    // shouldHideSystemBars; this is the only place that touches
+    // the window flags.
+    val activity = LocalContext.current as? Activity
+    SideEffect {
+        activity?.window?.let { window -> applySystemBars(window, stack.last()) }
+    }
 
     fun push(screen: AtomicScreen) {
         stack = stack + screen

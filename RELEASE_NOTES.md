@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.41
+# Atomic 0.1.0-alpha.42
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -115,7 +115,12 @@ to it saying what happened (Played, Rejected, or Threw), and the
 phone's own reported facts below (API level, vibrator, envelope
 and primitive support, and the effective haptics settings). It is
 a diagnostic, not a fix: no haptics behaviour changes, and the
-picture is unchanged.
+picture is unchanged. Alpha.42 hides both system bars in a game:
+the status bar (clock, battery) and the navigation bar disappear
+when a game opens — including while paused and while the layout
+editor is open — and come back when you leave for the library; a
+swipe from the screen edge brings them back briefly and they hide
+again on their own. The picture is unchanged.
 
 ## New features
 
@@ -244,6 +249,16 @@ picture is unchanged.
 
 ## Improvements
 
+- In a game the status bar and the navigation bar are now hidden
+  completely, so the game fills the whole screen: they hide when
+  a game opens and stay hidden while paused and while the layout
+  editor is open, come back when you leave for the library, and a
+  swipe from the screen edge brings them back briefly before they
+  hide again on their own. The top row, the transient messages,
+  and the benchmark line sit where they always did — the layout
+  does not move when the bars hide or show. The library,
+  Settings, Licences, Developer, and Trace screens are unchanged,
+  and the picture is unchanged.
 - Settings → Controls now has a "Test haptics" section for finding
   out why the haptics do not feel right on a phone: six buttons,
   one per effect (press click, light click, roll tick, release
