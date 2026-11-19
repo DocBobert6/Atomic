@@ -51,7 +51,7 @@ import kotlin.math.roundToInt
 const val CORE_PIN = "20924c492c03ca03b72c6765fe53fa1cb8189972"
 const val CORE_VERSION = "mGBA 0.11.0"
 const val CORE_FORK_URL = "https://github.com/DocBobert6/mgba"
-const val APP_VERSION = "0.1.0-alpha.54"
+const val APP_VERSION = "0.1.0-alpha.55"
 
 /**
  * Overlay control settings (alpha.39): every control key and its
