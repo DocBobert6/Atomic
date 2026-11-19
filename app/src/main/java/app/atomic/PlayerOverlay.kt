@@ -1,19 +1,8 @@
 package app.atomic
 
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 
 // Atomic — the play overlay (alpha.39).
 //
@@ -134,48 +123,6 @@ fun BoxScope.AtomicControlOverlay(
                 onDpadDirectionChange = onDpadDirectionChange,
                 inputEnabled = inputEnabled,
             )
-        }
-    }
-}
-
-/**
- * The slim top row: Back, the title, Save state, Load state,
- * and Pause/Resume. Always on screen with the overlay. The
- * L/R pills are layout controls now, not tabs here.
- */
-@Composable
-fun PlayerTopRow(
-    title: String,
-    paused: Boolean,
-    onExit: () -> Unit,
-    onPauseToggle: () -> Unit,
-    onSaveState: () -> Unit,
-    onLoadState: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        TextButton(onClick = onExit) {
-            Text("Back", color = AtomicColors.onBackground)
-        }
-        Spacer(Modifier.weight(1f))
-        Text(
-            title,
-            color = AtomicColors.onBackground,
-            fontSize = 15.sp,
-        )
-        Spacer(Modifier.weight(1f))
-        TextButton(onClick = onSaveState) {
-            Text("Save state", color = AtomicColors.onBackground)
-        }
-        TextButton(onClick = onLoadState) {
-            Text("Load state", color = AtomicColors.onBackground)
-        }
-        TextButton(onClick = onPauseToggle) {
-            Text(if (paused) "Resume" else "Pause", color = AtomicColors.onBackground)
         }
     }
 }

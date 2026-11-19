@@ -717,14 +717,15 @@ fun GameScreen(
             // resolved per-game layout at the canvas size.
             val canvasWidthDp = maxWidth.value
             val canvasHeightDp = maxHeight.value
-            PlayerTopRow(
-                title = entry.title,
-                paused = sessionState is SessionState.Paused,
-                onExit = onExit,
-                onPauseToggle = onPauseToggle,
-                onSaveState = onSaveState,
-                onLoadState = onLoadState,
-            )
+            // Alpha.50: no top row. The old top row (Back /
+            // title / Save state / Load state / Pause) sat on top
+            // of the picture; the pause menu below holds those
+            // actions instead, and it opens only on the device back
+            // gesture (alpha.36 rule, unchanged). Nothing sits on
+            // the picture while playing. The game area is unchanged
+            // by this removal: GameGlView fills the whole box and
+            // the top row was a sibling overlay that reserved no
+            // space, so the game view keeps exactly its old size.
             AtomicControlOverlay(
                 layout = layout,
                 canvasWidthDp = canvasWidthDp,
@@ -762,19 +763,43 @@ fun GameScreen(
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                     )
+                    Spacer(Modifier.height(8.dp))
+                    // Alpha.50: the game name heads the pause menu —
+                    // the top bar that used to carry it is gone.
+                    Text(
+                        entry.title,
+                        color = AtomicColors.onBackground,
+                        fontSize = 15.sp,
+                    )
                     Spacer(Modifier.height(16.dp))
-                    // Alpha.39: the layout editor opens from the
-                    // pause screen — the game is paused there, so
-                    // the editor's draft-until-Done is safe. Back
-                    // from the editor discards the draft; Done
-                    // commits it.
-                    Button(
-                        onClick = { showEditor = true },
-                        colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.surfaceHigh),
-                    ) {
-                        Text("Move controls", color = Color.White)
+                    // Alpha.50: the pause menu, in the order
+                    // pauseMenuActions() pins. The Save/Load actions
+                    // are the same callbacks the old top bar used, so
+                    // the alpha.40 transient messages behave exactly
+                    // as before. The layout editor opens from the
+                    // pause screen — the game is paused there, so the
+                    // editor's draft-until-Done is safe. Back from
+                    // the editor discards the draft; Done commits it.
+                    // Exit to library is the old Back button's
+                    // destination. The menu opens only on the device
+                    // back gesture; there is no on-screen button for
+                    // it.
+                    for (action in pauseMenuActions()) {
+                        val onClick = when (action) {
+                            PauseMenuAction.RESUME -> onPauseToggle
+                            PauseMenuAction.SAVE_STATE -> onSaveState
+                            PauseMenuAction.LOAD_STATE -> onLoadState
+                            PauseMenuAction.MOVE_CONTROLS -> ({ showEditor = true })
+                            PauseMenuAction.EXIT_TO_LIBRARY -> onExit
+                        }
+                        Button(
+                            onClick = onClick,
+                            colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.surfaceHigh),
+                        ) {
+                            Text(pauseMenuLabel(action), color = Color.White)
+                        }
+                        Spacer(Modifier.height(12.dp))
                     }
-                    Spacer(Modifier.height(16.dp))
                     PauseBenchmarkPanel(
                         chain = benchmarkChain,
                         onNotice = { transientMessage = TransientMessage(it, SystemClock.uptimeMillis()) },

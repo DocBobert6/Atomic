@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.49
+# Atomic 0.1.0-alpha.50
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -166,6 +166,10 @@ ScaleFX — so a capture could say mmpx while every pixel was
 ScaleFX. The export now names the upscaler that actually drew
 the picture, proven by the draw path, so a capture's label can
 never disagree with its pixels again. No picture change.
+Alpha.50 removes the top bar from the player: nothing sits on
+the picture while you play. Back opens a pause menu with the
+game name, Resume, Save state, Load state, and the rest — back
+again resumes. No picture change.
 
 ## New features
 
