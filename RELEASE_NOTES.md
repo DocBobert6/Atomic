@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.45
+# Atomic 0.1.0-alpha.46
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -142,6 +142,14 @@ corners, and sprite boundaries it could pick the wrong neighbour's
 colour; it now reads that data from the correct row. The picture
 change is junction pixels only — flat areas, straight edges, and
 the benchmark numbers are unchanged — and the audio is unchanged.
+Alpha.46 changes only how the layer path's picture is resampled
+to the screen: the single JINC2 resample is now the jinc2×xBR
+hybrid final stage — xBR-lv2 upscaling to 3x, a b-spline guide, a
+bilateral JINC2 resample of the 2x composite, and a deblur pass
+last — so real edges should look narrower and checkerboard detail
+stronger; the tradeoff is five extra graphics passes, so the frame
+rate is re-measured with this build. The picture is otherwise
+unchanged, and the audio is unchanged.
 
 ## New features
 
@@ -270,6 +278,18 @@ the benchmark numbers are unchanged — and the audio is unchanged.
 
 ## Improvements
 
+- The layer path's final resample is now the jinc2×xBR hybrid: the
+  2x composite is upscaled 3x with xBR-lv2, brought back to the
+  display resolution as a b-spline guide, and resampled with a
+  bilateral JINC2 pass that follows the guide on edges and behaves
+  like plain JINC2 on flat areas, with a deblur pass last —
+  measured on the host proof, real edges narrow from 1.36 px to
+  1.02 px wide, checkerboard detail rises from 1.134 to 1.204, and
+  sine-grating detail at 0.2 cycles per pixel rises from 0.9615 to
+  0.9827, with no gate regression and the two-layer sprite boundary
+  unchanged at 0.60 px. The cost is five extra graphics passes, so
+  the frame rate is re-measured with this build; the sharpening
+  strength is unchanged, and nothing else in the picture moves.
 - The ScaleFX pass-2 junction colours are now correct: the pass
   used to combine each pixel's strength with the edge data of the
   vertically mirrored row, so where a horizontal and a vertical

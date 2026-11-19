@@ -105,6 +105,10 @@ private class GlTarget(val width: Int, val height: Int) {
     var fbo = 0
     var texture = 0
     var floatFormat = false
+    /** Min/mag filtering this target was created with (see
+     *  [getTarget]): the pool is keyed by size only, so the
+     *  filter is part of the reuse decision, not the key. */
+    var linearFilter = false
 }
 
 /**
@@ -163,6 +167,29 @@ internal fun selectReusableTarget(
 ): Int? = textures.firstOrNull { it !in exclude && it !in usedThisFrame }
 
 /**
+ * Alpha.46: the filter-aware form of [selectReusableTarget].
+ * [targets] pairs each texture with the min/mag filtering it was
+ * created with; only a texture whose filter matches [wantLinear]
+ * may be reused. Without this, the pool — keyed by size only —
+ * would hand the hybrid stage's LINEAR guide request a NEAREST
+ * texture left over from the bilateral's output (same
+ * 1620x1080 size), silently turning the guide's bilinear sample
+ * into a point sample (and, the other way, the LINEAR game
+ * target could come back NEAREST, losing the 4K supersampling
+ * filter). Pure so the rule is unit-testable without GL.
+ */
+internal fun selectReusableTargetFiltered(
+    targets: List<Pair<Int, Boolean>>,
+    wantLinear: Boolean,
+    exclude: Set<Int>,
+    usedThisFrame: Set<Int>,
+): Int? = selectReusableTarget(
+    targets.filter { it.second == wantLinear }.map { it.first },
+    exclude,
+    usedThisFrame,
+)
+
+/**
  * Pure per-frame bookkeeping for render-target reuse. The renderer
  * owns the GL objects; this class owns only the rule: a target is
  * never handed out twice in one frame, because the chain re-reads
@@ -182,6 +209,21 @@ internal class FrameTargetPool {
      *  created. A reused texture is marked handed out. */
     fun select(textures: List<Int>, exclude: Set<Int>): Int? {
         val tex = selectReusableTarget(textures, exclude, usedThisFrame)
+        if (tex != null) usedThisFrame += tex
+        return tex
+    }
+
+    /** The filter-aware form of [select]: [targets] pairs each
+     *  texture with the filtering it was created with, and only a
+     *  texture whose filter matches [wantLinear] may be reused
+     *  (see selectReusableTargetFiltered). A reused texture is
+     *  marked handed out. */
+    fun selectFiltered(
+        targets: List<Pair<Int, Boolean>>,
+        wantLinear: Boolean,
+        exclude: Set<Int>,
+    ): Int? {
+        val tex = selectReusableTargetFiltered(targets, wantLinear, exclude, usedThisFrame)
         if (tex != null) usedThisFrame += tex
         return tex
     }
@@ -218,23 +260,60 @@ internal fun chainNeedsFinalFlip(preset: PresetStore.ResolvedPreset): Boolean =
 /**
  * Alpha.44 (shape b): the layer chain's composite target — the
  * 2x grid (480x320), not the game area. The composite decides
- * priority per 2x texel there, and the JINC2 resample pass takes
- * it to the game area. Pure so the size is unit-testable.
+ * priority per 2x texel there, and the hybrid final stage
+ * (alpha.46) takes it to the game area. Pure so the size is
+ * unit-testable.
  */
 internal fun layerCompositeTargetSize(): Pair<Int, Int> =
     GAME_WIDTH * 2 to GAME_HEIGHT * 2
 
 /**
  * The per-layer chain name for the given toggles, without a
- * renderer (see [AtomicGlRenderer.layerChainName]). Alpha.44
- * shape (b): the composite runs at the 2x grid
- * (`composite2x`), then a single JINC2 resample
- * (`jinc2`) takes it to the game area, RCAS last.
+ * renderer (see [AtomicGlRenderer.layerChainName]). Alpha.46
+ * shape S2b: the composite runs at the 2x grid
+ * (`composite2x`), then the jinc2×xBR hybrid final stage
+ * (`hybrid-jinc2-xbr`) takes it to the game area, RCAS last.
  */
 internal fun layerChainNameFor(ditherEnabled: Boolean, debandingEnabled: Boolean): String {
     val dither = if (ditherEnabled) "dither>" else ""
     val deband = if (debandingEnabled) "deband>" else ""
-    return "gl:layers>$deband$dither" + "scalefx2x>composite2x>jinc2>rcas"
+    return "gl:layers>$deband$dither" + "scalefx2x>composite2x>hybrid-jinc2-xbr>rcas"
+}
+
+/**
+ * Alpha.46 (shape S2b): the hybrid final stage's six passes, in
+ * order, for the given internal game-area size. The scales are
+ * relative to each pass's input: xbr-lv2 pass0 runs 1x on the
+ * 480x320 composite, pass1 upscales 3x to 1440x960, b-spline-x
+ * stretches to the game-area width, b-spline-y to the game-area
+ * height (the guide), the jinc2-bilateral resamples the composite
+ * to the game area, and deblur-fast runs 1x into the game target
+ * (sRGB-encoding there — the last linear-light pass). Pure so
+ * the order and scales are unit-testable; the wiring (which
+ * texture each pass reads — the bilateral and pass1 also read
+ * the composite as their extra input) lives in runLayerChain
+ * and is verified by inspection (see INSPECTION.md).
+ */
+internal fun hybridFinalStageSteps(
+    internalWidth: Int,
+    internalHeight: Int,
+): List<PassSpec> {
+    val xbr3xWidth = GAME_WIDTH * 2 * 3
+    val xbr3xHeight = GAME_HEIGHT * 2 * 3
+    return listOf(
+        PassSpec("xbr-lv2-pass0", "xbr-lv2-pass0.vert", "xbr-lv2-pass0.frag", 1f, 1f),
+        PassSpec("xbr-lv2-pass1", "xbr-lv2-pass1.vert", "xbr-lv2-pass1.frag", 3f, 3f),
+        PassSpec(
+            "b-spline-x", "b-spline-x.vert", "b-spline-x.frag",
+            internalWidth.toFloat() / xbr3xWidth, 1f,
+        ),
+        PassSpec(
+            "b-spline-y", "b-spline-y.vert", "b-spline-y.frag",
+            1f, internalHeight.toFloat() / xbr3xHeight,
+        ),
+        PassSpec("jinc2-bilateral", "jinc2-bilateral.vert", "jinc2-bilateral.frag", 1f, 1f),
+        PassSpec("deblur-fast", "deblur-fast.vert", "deblur-fast.frag", 1f, 1f),
+    )
 }
 
 /**
@@ -514,10 +593,10 @@ class AtomicGlRenderer(
         return "gl:$pre$up>jinc2>rcas"
     }
 
-    /** The per-layer chain (Phase 2.1, alpha.44 shape b):
+    /** The per-layer chain (Phase 2.1, alpha.46 shape S2b):
      *  per-layer 2x upscale, one composite at the 2x grid with
-     *  point priority, a single JINC2 resample to the game area,
-     *  RCAS last. The dither marker appears when dither inversion
+     *  point priority, the jinc2×xBR hybrid final stage to the
+     *  game area, RCAS last. The dither marker appears when dither inversion
      *  is on (Phase 3, 5.2): eligible layers take the dither pass
      *  at 1x before their ScaleFX pass. The deband marker appears
      *  when debanding is on (Phase 3, gated): eligible layers take
@@ -1011,14 +1090,15 @@ class AtomicGlRenderer(
     /**
      * The per-layer chain: per-layer 2x upscale (ScaleFX for colour,
      * centre-texel flag for alpha) -> one composite at the 2x grid
-     * with point priority (alpha.44 shape b) -> a single JINC2
-     * resample to the internal game area -> RCAS last, to the
-     * screen. JINC2 used to drop out of the layer path — the
-     * composite resampled to the game area itself; now the
-     * composite decides priority per 2x texel and the resample
-     * happens once, after the decision, so a sprite-boundary edge
-     * is no longer pinned to the 2x staircase by a per-output-pixel
-     * flag test (proof: verify-jinc2/PROOF-RESULT-JINC2.md).
+     * with point priority (alpha.44 shape b) -> the jinc2×xBR
+     * hybrid final stage (alpha.46 shape S2b) to the internal game
+     * area -> RCAS last, to the screen. The resample used to drop
+     * out of the layer path — the composite resampled to the game
+     * area itself; now the composite decides priority per 2x texel
+     * and the resample happens once, after the decision, so a
+     * sprite-boundary edge is no longer pinned to the 2x staircase
+     * by a per-output-pixel flag test (proof:
+     * verify-jinc2/PROOF-RESULT-JINC2.md).
      * Orientation (Phase 3, 5.5 — the per-texture invariant). The
      * old "6 FBO passes, an even count" argument is WRONG once
      * passes are skipped by temporal reuse: the pass count now
@@ -1026,8 +1106,10 @@ class AtomicGlRenderer(
      * holds a once-flipped image (written by exactly one FBO pass
      * whenever it is produced, this frame or an earlier one); the
      * composite (one FBO pass) flips it back into the composite
-     * target, and the flipped JINC2 pass preserves that
-     * orientation into the game target; RCAS samples the game
+     * target, and the hybrid final stage preserves that
+     * orientation into the game target (six unflipped FBO passes
+     * is an even toggle count — the same net orientation the
+     * flipped single JINC2 pass gave); RCAS samples the game
      * target unflipped. A reused texture's orientation is
      * identical to a freshly-rendered one's — the composite
      * cannot tell them apart — so `flipV = false` is unchanged
@@ -1304,46 +1386,112 @@ class AtomicGlRenderer(
             layer2x[i] = target.texture
         }
 
-        // Alpha.44 (shape b): composite the five 2x layers AT the
+        // Alpha.46 (shape S2b): composite the five 2x layers AT the
         // 2x grid (480x320, point priority — drawComposite sets
-        // uPointSample/uLinearOutput), then a single JINC2 resample
-        // to the internal game area. The composite target is
-        // NEAREST: the resample shader reads texel centres, so its
-        // taps are exact texels (the proof's filter-independent
-        // sampling); linear filtering here would only blur them.
-        // The game target keeps linear filtering (same
-        // supersampling reason as the Phase 1 game target).
+        // uPointSample/uLinearOutput), then the hybrid final stage
+        // takes it to the internal game area. The composite target
+        // is NEAREST: the xBR and bilateral shaders read texel
+        // centres, so their taps are exact texels (the proof's
+        // filter-independent sampling); linear filtering here
+        // would only blur them. The game target keeps linear
+        // filtering (same supersampling reason as the Phase 1
+        // game target).
         val compositeTarget = getTarget(
             GAME_WIDTH * 2, GAME_HEIGHT * 2, *layer2x, linearFilter = false,
         )
         drawComposite(layer2x, metaTexture, compositeTarget)
-        val gameTarget = getTarget(
-            internalArea.width, internalArea.height, compositeTarget.texture,
+        val compW = GAME_WIDTH * 2
+        val compH = GAME_HEIGHT * 2
+        val xbr3xW = compW * 3
+        val xbr3xH = compH * 3
+        // The six hybrid passes, in order (see
+        // hybridFinalStageSteps — the specs below come from it,
+        // so the order and scales have one source of truth).
+        val steps = hybridFinalStageSteps(internalArea.width, internalArea.height)
+        // 1. xbr-lv2 pass0: 1x on the composite — the packed edge
+        // info for pass1. The pool's RGBA16F rule carries it:
+        // the info packs five flags per channel, up to 79.
+        val xbrInfoTarget = getTarget(
+            compW, compH, compositeTarget.texture, linearFilter = false,
+        )
+        drawPass(
+            steps[0],
+            compositeTarget.texture, compW, compH, xbrInfoTarget,
+        )
+        // 2. xbr-lv2 pass1: 3x to 1440x960. Main input is the
+        // pass-0 info; the extra input is the composite itself
+        // (the colours pass1 interpolates).
+        val xbr3xTarget = getTarget(
+            xbr3xW, xbr3xH, xbrInfoTarget.texture, compositeTarget.texture,
+            linearFilter = false,
+        )
+        drawPass(
+            steps[1],
+            xbrInfoTarget.texture, compW, compH, xbr3xTarget,
+            extraTex = compositeTarget.texture, extraW = compW, extraH = compH,
+        )
+        // 3. b-spline-x: 1440x960 -> game-area width x 960.
+        val guideXTarget = getTarget(
+            internalArea.width, xbr3xH, xbr3xTarget.texture, linearFilter = false,
+        )
+        drawPass(
+            steps[2],
+            xbr3xTarget.texture, xbr3xW, xbr3xH, guideXTarget,
+        )
+        // 4. b-spline-y: -> the game area (the guide). LINEAR
+        // filtering: the bilateral samples this texture
+        // bilinearly (preset filter_linear5), and the pool's
+        // filter-aware reuse keeps it LINEAR (see getTarget).
+        val guideTarget = getTarget(
+            internalArea.width, internalArea.height, guideXTarget.texture,
             linearFilter = true,
         )
-        // The resample is drawn flipped: the composite target holds
-        // the image in the same orientation as the old composite
-        // output (one FBO pass, as before), and an unflipped FBO
-        // pass would toggle it — the flipped sample plus the FBO
-        // render toggle cancel, so the game target keeps today's
-        // orientation and RCAS still samples it unflipped below.
-        // The kernel is symmetric under a vertical mirror (radial
-        // weights, central 2x2 anti-ringing clamp), so the flipped
-        // sample resamples the same picture, not a different one.
-        // Cost: +1 full-res pass; the composite shrank from the
-        // game area to 480x320 (see the proof's cost table).
         drawPass(
-            PassSpec(
-                "jinc2-resample", "jinc2-sharper.vert", "jinc2-resample.frag",
-                1f, 1f, flipV = true,
-            ),
-            compositeTarget.texture, GAME_WIDTH * 2, GAME_HEIGHT * 2, gameTarget,
+            steps[3],
+            guideXTarget.texture, internalArea.width, xbr3xH, guideTarget,
+        )
+        // 5. jinc2-bilateral: resample the composite to the game
+        // area, range-weighted by the guide. Main input is the
+        // guide (LINEAR); the extra input is the composite
+        // (NEAREST taps, kernel in composite-texel units).
+        val bilateralTarget = getTarget(
+            internalArea.width, internalArea.height,
+            guideTarget.texture, compositeTarget.texture,
+            linearFilter = false,
+        )
+        drawPass(
+            steps[4],
+            guideTarget.texture, internalArea.width, internalArea.height, bilateralTarget,
+            extraTex = compositeTarget.texture, extraW = compW, extraH = compH,
+        )
+        // 6. deblur-fast: 1x into the game target, sRGB-encoding
+        // there (the last linear-light pass — the encode the
+        // retired jinc2-resample pass used to do).
+        // Orientation: all six passes draw unflipped — six FBO
+        // toggles is even, so the game target keeps the
+        // composite's orientation and RCAS still samples it
+        // unflipped below, the same net orientation the flipped
+        // single JINC2 pass gave. Every pass in the stage is
+        // symmetric under a vertical mirror (xBR's four rotations,
+        // the radial bilateral kernel with its central 2x2 clamp,
+        // the symmetric deblur window), so the intermediate flips
+        // resample the same picture, not a different one.
+        // Cost: +5 passes over the single resample (see the
+        // proof's cost note); the composite shrank from the game
+        // area to 480x320 in alpha.44.
+        val gameTarget = getTarget(
+            internalArea.width, internalArea.height, bilateralTarget.texture,
+            linearFilter = true,
+        )
+        drawPass(
+            steps[5],
+            bilateralTarget.texture, internalArea.width, internalArea.height, gameTarget,
         )
         // RCAS: internal game area -> screen, viewport = the
         // on-screen game-area rect. No flip: each 2x texture holds
         // a once-flipped image and the composite flipped it back
         // into the composite target (the per-texture orientation
-        // invariant, §3.2.6), and the flipped JINC2 pass preserved
+        // invariant, §3.2.6), and the hybrid final stage preserved
         // that orientation into the game target — the FBO-pass
         // count varies under temporal reuse, so parity no longer
         // decides this.
@@ -2253,6 +2401,10 @@ class AtomicGlRenderer(
          * downsamples it — linear filtering makes that a real
          * filter. Intermediate targets stay nearest: they carry
          * tag/metric data and shaders that sample texel-exact.
+         * Alpha.46: the hybrid stage's b-spline guide is the
+         * second LINEAR target — the bilateral samples it
+         * bilinearly (preset filter_linear5) — so reuse must
+         * match the filter (see selectReusableTargetFiltered).
          */
         linearFilter: Boolean = false,
     ): GlTarget {
@@ -2260,11 +2412,18 @@ class AtomicGlRenderer(
         val exclude = excludeTex.toSet()
         // Never the input texture, never the extra texture — and
         // never a texture already handed out this frame (see the
-        // per-frame used set above).
-        framePool.select(pool.map { it.texture }, exclude)?.let { tex ->
+        // per-frame used set above). And never a texture whose
+        // filtering differs from the request: the pool is keyed
+        // by size only, and a LINEAR request reusing a NEAREST
+        // texture (or the reverse) would silently change what
+        // the sampler does (see selectReusableTargetFiltered).
+        framePool.selectFiltered(
+            pool.map { it.texture to it.linearFilter }, linearFilter, exclude,
+        )?.let { tex ->
             return pool.first { it.texture == tex }
         }
         val target = GlTarget(width, height)
+        target.linearFilter = linearFilter
         val fboIds = IntArray(1)
         GLES30.glGenFramebuffers(1, fboIds, 0)
         val texIds = IntArray(1)
