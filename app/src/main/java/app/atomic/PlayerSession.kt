@@ -211,6 +211,13 @@ internal enum class TeardownStep {
     JOIN_EMU,
     JOIN_AUDIO,
     WRITE_SAVE,
+    // Alpha.51: the auto state is written after both joins (the
+    // emu thread has exited, so the serialize reflects the final
+    // frame — same reasoning as WRITE_SAVE) and before the unload
+    // (the core must still be loaded for the serialize to read
+    // anything). The write is synchronous on the teardown thread,
+    // so it completes before the core is torn down.
+    WRITE_AUTO_STATE,
     RELEASE_AUDIO,
     UNLOAD_CORE,
 }
@@ -220,6 +227,7 @@ internal fun teardownStepOrder(): List<TeardownStep> = listOf(
     TeardownStep.JOIN_EMU,
     TeardownStep.JOIN_AUDIO,
     TeardownStep.WRITE_SAVE,
+    TeardownStep.WRITE_AUTO_STATE,
     TeardownStep.RELEASE_AUDIO,
     TeardownStep.UNLOAD_CORE,
 )
@@ -714,6 +722,17 @@ class PlayerSession(
                     // join, the reads serialise on g_coreMutex after
                     // the in-flight frame.
                     TeardownStep.WRITE_SAVE -> writeBatterySave()
+                    // Alpha.51: the auto state, same step shape as
+                    // the battery save — synchronous here, on the
+                    // teardown thread, after the joins and before
+                    // the unload, so the write completes before the
+                    // core is torn down. It runs on every stop()
+                    // (clean exit to the library, and the GL-error
+                    // stop too — the core still holds the last
+                    // playable moment then). A stop before start
+                    // never reaches teardown, so no auto state is
+                    // written for a game that never ran.
+                    TeardownStep.WRITE_AUTO_STATE -> saveAutoState()
                     TeardownStep.RELEASE_AUDIO -> {
                         // Audio teardown (alpha.11 crash fix): the
                         // audio thread owns the track and releases
@@ -1007,6 +1026,68 @@ class PlayerSession(
     }
 
     fun hasState(slot: Int): Boolean = store.hasState(sha, slot)
+
+    /**
+     * Saves the auto state (alpha.51): the same serialize as a
+     * manual slot, into the dedicated auto file — never a manual
+     * slot, so it can neither overwrite one nor be overwritten by
+     * one. False when the core never became ready (a game that
+     * never ran writes no auto state) or on any failure. The
+     * caller decides when: teardown writes it synchronously on
+     * exit, the backgrounding observer writes it async.
+     */
+    fun saveAutoState(): Boolean {
+        if (!coreReady.get()) return false
+        return runCatching {
+            val size = Bridge.nativeSerializeSize()
+            if (size <= 0) return false
+            val data = ByteArray(size)
+            if (!Bridge.nativeSerialize(data)) return false
+            store.saveAutoStateFile(sha, data)
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Loads the auto state. False on any failure; a successful
+     * load clears the rewind ring — the future diverges there
+     * (alpha.39), exactly as a manual load does.
+     */
+    fun loadAutoState(): Boolean {
+        if (!coreReady.get()) return false
+        return runCatching {
+            val data = store.loadAutoStateFile(sha) ?: return false
+            val ok = Bridge.nativeUnserialize(data)
+            if (ok) rewindBuffer.clear()
+            ok
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Async auto-state save (alpha.51): the S10 shape — the
+     * synchronous [saveAutoState] on the state-op thread, result
+     * back on the main thread. The backgrounding observer uses
+     * this; it must never block the UI thread on the core mutex.
+     */
+    fun saveAutoStateAsync(onResult: (Boolean) -> Unit) {
+        dispatchStateOp(
+            runOnBackground = { block -> stateOpExecutor.execute(block) },
+            postOnMain = { block -> mainHandler.post(block) },
+            work = { saveAutoState() },
+            onResult = onResult,
+        )
+    }
+
+    /** Async auto-state load (alpha.51): same S10 shape as the save. */
+    fun loadAutoStateAsync(onResult: (Boolean) -> Unit) {
+        dispatchStateOp(
+            runOnBackground = { block -> stateOpExecutor.execute(block) },
+            postOnMain = { block -> mainHandler.post(block) },
+            work = { loadAutoState() },
+            onResult = onResult,
+        )
+    }
+
+    fun hasAutoState(): Boolean = store.hasAutoState(sha)
 
     private fun emulationLoop() {
         // S1 (alpha.24): capture the session generation at entry;

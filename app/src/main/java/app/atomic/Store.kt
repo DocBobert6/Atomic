@@ -301,6 +301,39 @@ class AtomicStore(private val root: File) {
 
     fun hasState(sha: String, slot: Int): Boolean = stateFile(sha, slot).exists()
 
+    /**
+     * The auto state (alpha.51): one dedicated file per game,
+     * separate from the manual slots — `$sha-auto.state` can never
+     * collide with a `$sha-slotN.state` name, so an auto write can
+     * neither overwrite a manual slot nor be overwritten by one.
+     * Written on clean exit and on backgrounding; loaded from the
+     * Load picker, never automatically.
+     */
+    fun autoStateFile(sha: String): File = File(statesDir, "$sha-auto.state")
+
+    /** Writes the auto state atomically (same S8/F9 shape as a manual slot). */
+    fun saveAutoStateFile(sha: String, data: ByteArray): Boolean {
+        statesDir.mkdirs()
+        return writeFileAtomically(autoStateFile(sha), data)
+    }
+
+    fun loadAutoStateFile(sha: String): ByteArray? =
+        autoStateFile(sha).takeIf { it.exists() }?.readBytes()
+
+    fun hasAutoState(sha: String): Boolean = autoStateFile(sha).exists()
+
+    /**
+     * Last-modified time of a manual slot's file, or null when the
+     * slot is empty — the picker shows it so the four slots are
+     * distinguishable by when each was saved.
+     */
+    fun stateLastModifiedMs(sha: String, slot: Int): Long? =
+        stateFile(sha, slot).takeIf { it.exists() }?.lastModified()
+
+    /** Last-modified time of the auto file, or null when there is none. */
+    fun autoStateLastModifiedMs(sha: String): Long? =
+        autoStateFile(sha).takeIf { it.exists() }?.lastModified()
+
     fun clearStates(): Boolean = statesDir.listFiles()?.all { it.delete() } ?: true
 
     fun saveRamFile(sha: String): File = File(savesDir, "$sha.sav")

@@ -51,6 +51,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.delay
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 // Atomic — player screen.
 //
@@ -199,20 +202,58 @@ internal fun glFailureMessage(kind: GlFailureKind): String = when (kind) {
  * Save-state message (alpha.33, audit F7): save failures used to
  * show "No saved state yet" — wrong, a failed save is not a
  * missing file. Distinct strings, pure so both branches are
- * host-testable.
+ * host-testable. Kept for the F7 tests; the player UI uses the
+ * slot overload below since alpha.51.
  */
 internal fun saveStateMessage(saved: Boolean): String = if (saved) "State saved" else "Could not save state"
+
+/**
+ * Save-state message naming the slot (alpha.51): the picker
+ * saves to a chosen slot, so the message says which one.
+ */
+internal fun saveStateMessage(slot: Int, saved: Boolean): String {
+    val n = slotDisplayNumber(slot)
+    return if (saved) "State saved to slot $n" else "Could not save state to slot $n"
+}
 
 /**
  * Load-state message (alpha.33, audit F7): a failed load with a
  * state file present means the file is corrupt; a failed load
  * with no file means there is nothing to load. The session's
  * loadState returns only a Boolean, so the caller passes
- * hasState(0) — checked on the main thread in the async callback
- * — to separate the two. Pure, so all three branches are
- * host-testable.
+ * hasState(slot) — checked on the main thread in the async
+ * callback — to separate the two. Pure, so all three branches are
+ * host-testable. Kept for the F7 tests; the player UI uses the
+ * slot overload below since alpha.51.
  */
 internal fun loadStateMessage(loaded: Boolean, hasStateFile: Boolean): String = if (loaded) "State loaded" else if (hasStateFile) "Saved state is corrupt" else "No saved state yet"
+
+/**
+ * Load-state message naming the slot (alpha.51): the picker
+ * loads from a chosen slot, so the message says which one.
+ */
+internal fun loadStateMessage(slot: Int, loaded: Boolean, hasStateFile: Boolean): String {
+    val n = slotDisplayNumber(slot)
+    return if (loaded) "State loaded from slot $n" else if (hasStateFile) "Saved state in slot $n is corrupt" else "No saved state in slot $n yet"
+}
+
+/**
+ * Auto-state load message (alpha.51): the Load picker's Auto
+ * entry loads the exit-point state, so the message names Auto
+ * rather than a numbered slot.
+ */
+internal fun loadAutoStateMessage(loaded: Boolean, hasAutoFile: Boolean): String {
+    return if (loaded) "State loaded from Auto" else if (hasAutoFile) "Auto state is corrupt" else "No auto state yet"
+}
+
+/**
+ * Formats a state's last-modified time for the picker ("19 Nov
+ * 10:32"). The time is the file's own, so the four slots are
+ * distinguishable by when each was saved.
+ */
+internal fun formatSavedTime(lastModifiedMs: Long): String {
+    return SimpleDateFormat("d MMM HH:mm", Locale.getDefault()).format(Date(lastModifiedMs))
+}
 
 /**
  * The player view. The GL chain (AtomicGlRenderer) draws the frame
@@ -386,6 +427,13 @@ fun GameScreen(
     var rewinding by remember { mutableStateOf(false) }
     var showEditor by remember { mutableStateOf(false) }
 
+    // Alpha.51 — the save/load slot picker, shown in place of the
+    // pause menu's action buttons. Null means the menu itself.
+    // A slot picker BackHandler (below, next to the main one)
+    // closes it, so Back from the picker returns to the menu
+    // instead of resuming the game.
+    var slotPicker by remember { mutableStateOf<SlotPickerMode?>(null) }
+
     // The GL display chain: one renderer per game, preset resolved from
     // the per-game override (filesDir/presets/<sha>.json) over the
     // global Settings defaults. Settings changed mid-game apply on the
@@ -521,6 +569,19 @@ fun GameScreen(
                 session.cancelRewind()
                 rewinding = false
                 session.pause()
+                // Alpha.51: backgrounding writes the auto state —
+                // Home, lock, call, recents. The write runs on the
+                // state-op thread (S10 shape), so it never blocks
+                // the UI on the core mutex, and it is silent: no
+                // transient message, the Load picker shows the
+                // entry when the game is next opened. This is the
+                // ONLY pause that writes it — the pause toggle
+                // (onPauseToggle, below) does not: the pause menu
+                // opens and closes constantly, and serializing on
+                // every back press is waste. The exit write (the
+                // teardown step) is the guarantee; this one covers
+                // a backgrounded app the system later kills.
+                session.saveAutoStateAsync { }
             }
         }
         activity?.lifecycle?.addObserver(observer)
@@ -663,24 +724,45 @@ fun GameScreen(
     // the draft; closing it leaves the pause screen showing, so a
     // second Back resumes the game through this handler.
     BackHandler { onPauseToggle() }
+    // Alpha.51: while the slot picker is open, Back closes it and
+    // returns to the pause menu instead of resuming the game — the
+    // same shape as the layout editor's own BackHandler. This
+    // handler is composed after the main one, so it wins while
+    // enabled; closing the picker leaves the pause screen showing,
+    // so a second Back resumes through the main handler.
+    BackHandler(enabled = slotPicker != null) { slotPicker = null }
     val onSaveState = remember {
-        {
+        { slot: Int ->
             // S10 (alpha.33): save runs on the session's state-op
-            // thread; the message is set from the callback's Boolean.
-            session.saveStateAsync(0) { ok ->
-                transientMessage = TransientMessage(saveStateMessage(ok), SystemClock.uptimeMillis())
+            // thread; the message is set from the callback's
+            // Boolean, and names the slot since alpha.51.
+            session.saveStateAsync(slot) { ok ->
+                transientMessage = TransientMessage(saveStateMessage(slot, ok), SystemClock.uptimeMillis())
             }
         }
     }
     val onLoadState = remember {
-        {
+        { slot: Int ->
             // S10 (alpha.33): load runs on the session's state-op
             // thread; the corrupt-vs-nothing distinction comes from
-            // hasState(0), checked on the main thread in the
+            // hasState(slot), checked on the main thread in the
             // callback (the session's Boolean alone cannot tell).
-            session.loadStateAsync(0) { ok ->
+            // The message names the slot since alpha.51.
+            session.loadStateAsync(slot) { ok ->
                 transientMessage = TransientMessage(
-                    loadStateMessage(ok, session.hasState(0)),
+                    loadStateMessage(slot, ok, session.hasState(slot)),
+                    SystemClock.uptimeMillis(),
+                )
+            }
+        }
+    }
+    // Alpha.51: the auto state loads through the same S10 shape,
+    // from the dedicated auto file — never a manual slot.
+    val onLoadAutoState = remember {
+        {
+            session.loadAutoStateAsync { ok ->
+                transientMessage = TransientMessage(
+                    loadAutoStateMessage(ok, session.hasAutoState()),
                     SystemClock.uptimeMillis(),
                 )
             }
@@ -773,30 +855,96 @@ fun GameScreen(
                     )
                     Spacer(Modifier.height(16.dp))
                     // Alpha.50: the pause menu, in the order
-                    // pauseMenuActions() pins. The Save/Load actions
-                    // are the same callbacks the old top bar used, so
-                    // the alpha.40 transient messages behave exactly
-                    // as before. The layout editor opens from the
-                    // pause screen — the game is paused there, so the
-                    // editor's draft-until-Done is safe. Back from
-                    // the editor discards the draft; Done commits it.
-                    // Exit to library is the old Back button's
-                    // destination. The menu opens only on the device
-                    // back gesture; there is no on-screen button for
-                    // it.
-                    for (action in pauseMenuActions()) {
-                        val onClick = when (action) {
-                            PauseMenuAction.RESUME -> onPauseToggle
-                            PauseMenuAction.SAVE_STATE -> onSaveState
-                            PauseMenuAction.LOAD_STATE -> onLoadState
-                            PauseMenuAction.MOVE_CONTROLS -> ({ showEditor = true })
-                            PauseMenuAction.EXIT_TO_LIBRARY -> onExit
+                    // pauseMenuActions() pins. The layout editor
+                    // opens from the pause screen — the game is
+                    // paused there, so the editor's draft-until-Done
+                    // is safe. Back from the editor discards the
+                    // draft; Done commits it. Exit to library is
+                    // the old Back button's destination. The menu
+                    // opens only on the device back gesture; there
+                    // is no on-screen button for it. Alpha.51:
+                    // Save/Load open the slot picker below instead
+                    // of saving straight to slot 0 — the slot
+                    // callbacks are the same async save/load the
+                    // top bar used, now with the chosen slot, so
+                    // the alpha.40 transient messages behave
+                    // exactly as before.
+                    if (slotPicker == null) {
+                        for (action in pauseMenuActions()) {
+                            val onClick = when (action) {
+                                PauseMenuAction.RESUME -> onPauseToggle
+                                PauseMenuAction.SAVE_STATE -> ({ slotPicker = SlotPickerMode.SAVE })
+                                PauseMenuAction.LOAD_STATE -> ({ slotPicker = SlotPickerMode.LOAD })
+                                PauseMenuAction.MOVE_CONTROLS -> ({ showEditor = true })
+                                PauseMenuAction.EXIT_TO_LIBRARY -> onExit
+                            }
+                            Button(
+                                onClick = onClick,
+                                colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.surfaceHigh),
+                            ) {
+                                Text(pauseMenuLabel(action), color = Color.White)
+                            }
+                            Spacer(Modifier.height(12.dp))
+                        }
+                    } else {
+                        // Alpha.51: the slot picker, in place of
+                        // the menu actions. Save offers the four
+                        // manual slots; Load offers them plus the
+                        // Auto entry when an auto file exists.
+                        // An empty slot is shown but disabled on
+                        // Load — there is nothing to load from it.
+                        // A tap saves/loads and returns to the
+                        // menu; the transient message names the
+                        // slot and auto-hides after 3 s as before.
+                        Text(
+                            if (slotPicker == SlotPickerMode.SAVE) "Save to slot" else "Load from slot",
+                            color = AtomicColors.onBackground,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        if (slotPicker == SlotPickerMode.LOAD && session.hasAutoState()) {
+                            val autoAt = store.autoStateLastModifiedMs(entry.sha)
+                                ?.let { formatSavedTime(it) }
+                            Button(
+                                onClick = {
+                                    onLoadAutoState()
+                                    slotPicker = null
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.surfaceHigh),
+                            ) {
+                                Text(autoPickerLabel(autoAt), color = Color.White)
+                            }
+                            Spacer(Modifier.height(12.dp))
+                        }
+                        for (slot in 0 until MANUAL_SLOT_COUNT) {
+                            val filled = session.hasState(slot)
+                            val savedAt = store.stateLastModifiedMs(entry.sha, slot)
+                                ?.let { formatSavedTime(it) }
+                            Button(
+                                onClick = {
+                                    if (slotPicker == SlotPickerMode.SAVE) onSaveState(slot) else onLoadState(slot)
+                                    slotPicker = null
+                                },
+                                enabled = slotPicker == SlotPickerMode.SAVE || isSlotLoadable(filled),
+                                colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.surfaceHigh),
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(slotLabel(slot), color = Color.White)
+                                    Text(
+                                        slotDetail(filled, savedAt),
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(12.dp))
                         }
                         Button(
-                            onClick = onClick,
+                            onClick = { slotPicker = null },
                             colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.surfaceHigh),
                         ) {
-                            Text(pauseMenuLabel(action), color = Color.White)
+                            Text("Back to menu", color = Color.White)
                         }
                         Spacer(Modifier.height(12.dp))
                     }

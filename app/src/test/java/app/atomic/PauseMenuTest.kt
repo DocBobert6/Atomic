@@ -122,16 +122,20 @@ class PauseMenuTest {
     }
 
     @Test
-    fun `save state calls the same save callback the top bar used`() {
+    fun `save state opens the slot picker since alpha 51`() {
         assertTrue(
-            pauseMenuBody(gameScreen()).contains("PauseMenuAction.SAVE_STATE -> onSaveState"),
+            pauseMenuBody(gameScreen()).contains(
+                "PauseMenuAction.SAVE_STATE -> ({ slotPicker = SlotPickerMode.SAVE })",
+            ),
         )
     }
 
     @Test
-    fun `load state calls the same load callback the top bar used`() {
+    fun `load state opens the slot picker since alpha 51`() {
         assertTrue(
-            pauseMenuBody(gameScreen()).contains("PauseMenuAction.LOAD_STATE -> onLoadState"),
+            pauseMenuBody(gameScreen()).contains(
+                "PauseMenuAction.LOAD_STATE -> ({ slotPicker = SlotPickerMode.LOAD })",
+            ),
         )
     }
 

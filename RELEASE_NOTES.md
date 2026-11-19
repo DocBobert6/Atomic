@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.50
+# Atomic 0.1.0-alpha.51
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -170,6 +170,10 @@ Alpha.50 removes the top bar from the player: nothing sits on
 the picture while you play. Back opens a pause menu with the
 game name, Resume, Save state, Load state, and the rest — back
 again resumes. No picture change.
+Alpha.51 adds save-state slots: save to any of Slots 1–4 from
+the pause menu, and when you leave a game an Auto state
+remembers where you stopped — load it from the menu when you
+come back. No picture change.
 
 ## New features
 
