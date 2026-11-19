@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -433,6 +435,15 @@ fun GameScreen(
     // closes it, so Back from the picker returns to the menu
     // instead of resuming the game.
     var slotPicker by remember { mutableStateOf<SlotPickerMode?>(null) }
+
+    // Alpha.55 — the MP2K HLE switch: only for a game whose ROM
+    // matched the MP2K engine at import (the preset carries the
+    // detected hook address); null here means no switch at all.
+    // The switch is off unless the preset says on.
+    val mp2kHookAddress = remember(entry) { store.loadPreset(entry.sha).mp2kHookAddress }
+    var mp2kHleEnabled by remember(entry) {
+        mutableStateOf(store.loadPreset(entry.sha).mp2kHleEnabled ?: false)
+    }
 
     // The GL display chain: one renderer per game, preset resolved from
     // the per-game override (filesDir/presets/<sha>.json) over the
@@ -883,6 +894,36 @@ fun GameScreen(
                                 colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.surfaceHigh),
                             ) {
                                 Text(pauseMenuLabel(action), color = Color.White)
+                            }
+                            Spacer(Modifier.height(12.dp))
+                        }
+                        // Alpha.55 — the MP2K HLE switch, only for
+                        // a detected MP2K game (Golden Sun never
+                        // gets one): a plain on/off switch that
+                        // applies live through the session and is
+                        // saved with the game's preset. No Sound
+                        // section, no global toggle.
+                        if (mp2kHookAddress != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "Cleaner music mix",
+                                    color = AtomicColors.onBackground,
+                                    fontSize = 15.sp,
+                                )
+                                Switch(
+                                    checked = mp2kHleEnabled,
+                                    onCheckedChange = {
+                                        mp2kHleEnabled = it
+                                        session.setMp2kHleEnabled(it)
+                                    },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = AtomicColors.indigo,
+                                    ),
+                                )
                             }
                             Spacer(Modifier.height(12.dp))
                         }

@@ -90,6 +90,18 @@ object Bridge {
     external fun nativeSetAudioDiscard(discard: Boolean)
     external fun nativeSetInput(mask: Int)
     external fun nativeSetOption(key: String, value: String): Boolean
+    // MP2K HLE (alpha.55): the fork's per-game music-mixer
+    // rebuild (atomic_mp2k_* in libretro-atomic.h). Available
+    // reports whether the core exports the API (1 in the new
+    // fork); setHook installs the NBA-style r15 hook value
+    // (0xFFFFFFFF disables); setEnabled flips the per-game
+    // opt-in, live — the HLE engages on the next SoundMainRAM
+    // call. The session calls setHook then setEnabled after
+    // every load, before the first frame; the fork clears both
+    // on load, so a pre-load call would be wiped.
+    external fun nativeMp2kAvailable(): Boolean
+    external fun nativeSetMp2kHook(address: Long)
+    external fun nativeSetMp2kEnabled(enabled: Boolean)
     external fun nativeSerializeSize(): Int
     external fun nativeSerialize(data: ByteArray): Boolean
     external fun nativeUnserialize(data: ByteArray): Boolean

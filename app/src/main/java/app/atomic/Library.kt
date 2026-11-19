@@ -258,6 +258,14 @@ data class GameEntry(
     val title: String,
     val fileName: String,
     val lastPlayedMillis: Long = 0L,
+    /**
+     * Alpha.55 — the MP2K engine was detected in this ROM at
+     * import (the preset carries the hook address). True draws
+     * the small tile mark and enables the pause-menu switch;
+     * false draws nothing. Read from the preset at list time —
+     * the ROM is never re-scanned.
+     */
+    val mp2kDetected: Boolean = false,
 ) {
     // No body: the fields above are the whole entry. The braces
     // exist so the pure-test runner's brace-matching extractor can
@@ -393,11 +401,16 @@ class LibraryRepository(private val store: AtomicStore) {
         return runCatching {
             val header = readHeader(file) ?: return null
             val title = RomHeader.parseTitle(header) ?: file.nameWithoutExtension
+            val sha = hash(file)
             GameEntry(
-                sha = hash(file),
+                sha = sha,
                 title = title,
                 fileName = file.name,
                 lastPlayedMillis = played[file.name] ?: 0L,
+                // Alpha.55: the tile mark reads the detection the
+                // import stored in the preset — a small JSON read
+                // per game, never a ROM re-scan.
+                mp2kDetected = store.loadPreset(sha).mp2kHookAddress != null,
             )
         }.onFailure { e ->
             ImportTrace.add(
@@ -477,6 +490,26 @@ class LibraryRepository(private val store: AtomicStore) {
             return ImportResult.Rejected(ImportFailure.WRITE_ERROR)
         }
         ImportTrace.add("IMPORT", "write: OK -> ${target.name} (${bytes.size} bytes)")
+        // Alpha.55 — MP2K detection, once, at import: scan the
+        // imported bytes for the engine and store the hook address
+        // in the game's preset (the switch state lives there too).
+        // The existing preset is loaded first, so a re-import
+        // keeps the user's switch choice and only refreshes the
+        // detection. A preset write failure never fails the
+        // import — the game is in, the mark just waits for the
+        // next import.
+        val mp2kHookAddress = detectMp2kHookAddress(bytes)
+        val preset = store.loadPreset(sha)
+        val presetSaved = store.savePreset(
+            sha,
+            preset.copy(mp2kHookAddress = mp2kHookAddress),
+        )
+        val mp2kNote = if (mp2kHookAddress != null) {
+            "detected, hook=0x${mp2kHookAddress.toString(16)}"
+        } else {
+            "not detected"
+        } + if (!presetSaved) " (preset save failed)" else ""
+        ImportTrace.add("IMPORT", "mp2k: $mp2kNote")
         ImportTrace.add("IMPORT", "result: Added '$title'")
         return ImportResult.Added(
             GameEntry(
@@ -484,6 +517,7 @@ class LibraryRepository(private val store: AtomicStore) {
                 title = title,
                 fileName = target.name,
                 lastPlayedMillis = 0L,
+                mp2kDetected = mp2kHookAddress != null,
             ),
         )
     }
@@ -900,6 +934,18 @@ private fun CartridgeCard(
                     color = AtomicColors.muted,
                     fontSize = 10.sp,
                     letterSpacing = 2.sp,
+                )
+            }
+            // Alpha.55: a very small mark on the tile of a
+            // detected MP2K game only — an 8 dp dot, top-right
+            // of the art area. Nothing on any other game.
+            if (game.mp2kDetected) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                        .size(8.dp)
+                        .background(AtomicColors.indigo, RoundedCornerShape(4.dp)),
                 )
             }
         }

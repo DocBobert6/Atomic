@@ -1044,6 +1044,37 @@ Java_app_atomic_Bridge_nativeLayersAvailable(JNIEnv* /* env */, jobject /* thiz 
     return atomic_layers_available() ? JNI_TRUE : JNI_FALSE;
 }
 
+// ------------------------------------------------------------------
+// MP2K HLE (alpha.55).
+// ------------------------------------------------------------------
+// The fork exports atomic_mp2k_* (libretro-atomic.h). Available
+// reports 1 when the core has the API; the hook is the NBA-style
+// r15 value, 0xFFFFFFFF disables; enabled flips the per-game
+// opt-in live — the HLE engages on the next SoundMainRAM call.
+// All three take g_coreMutex like every core call. No reset
+// wrapper: the fork resets the HLE state itself on load, on
+// retro_reset, and on a successful state load.
+
+JNIEXPORT jboolean JNICALL
+Java_app_atomic_Bridge_nativeMp2kAvailable(JNIEnv* /* env */, jobject /* thiz */) {
+    std::lock_guard<std::mutex> lock(g_coreMutex);
+    return atomic_mp2k_available() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_app_atomic_Bridge_nativeSetMp2kHook(JNIEnv* /* env */, jobject /* thiz */,
+                                         jlong address) {
+    std::lock_guard<std::mutex> lock(g_coreMutex);
+    atomic_mp2k_set_hook(static_cast<uint32_t>(address));
+}
+
+JNIEXPORT void JNICALL
+Java_app_atomic_Bridge_nativeSetMp2kEnabled(JNIEnv* /* env */, jobject /* thiz */,
+                                            jboolean enabled) {
+    std::lock_guard<std::mutex> lock(g_coreMutex);
+    atomic_mp2k_set_enabled(enabled == JNI_TRUE ? 1 : 0);
+}
+
 JNIEXPORT jboolean JNICALL
 Java_app_atomic_Bridge_nativeGetLayers(JNIEnv* env, jobject /* thiz */,
                                        jobject layer0, jobject layer1,

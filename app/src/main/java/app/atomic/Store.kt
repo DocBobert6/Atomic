@@ -58,6 +58,20 @@ data class GamePreset(
      * Inert when layers are off.
      */
     val debandingEnabled: Boolean? = null,
+    /**
+     * MP2K HLE (alpha.55): the r15 hook address of the game's
+     * SoundMainRAM, found by the CRC scan at import. Null = the
+     * engine was not detected (or the game predates the scan) —
+     * no tile mark, no switch. Set once at import, never
+     * re-scanned; a re-import recomputes it from the same bytes.
+     */
+    val mp2kHookAddress: Long? = null,
+    /**
+     * MP2K HLE (alpha.55): the per-game switch. Null/absent = OFF
+     * — the HLE is opt-in per game, and the switch exists only
+     * when mp2kHookAddress is set.
+     */
+    val mp2kHleEnabled: Boolean? = null,
 )
 
 /** Global display defaults, as stored by Settings. */
@@ -157,6 +171,8 @@ object PresetStore {
         preset.temporalStabilisationEnabled?.let { parts += "\"temporalStabilisationEnabled\":$it" }
         preset.ditherInversionEnabled?.let { parts += "\"ditherInversionEnabled\":$it" }
         preset.debandingEnabled?.let { parts += "\"debandingEnabled\":$it" }
+        preset.mp2kHookAddress?.let { parts += "\"mp2kHookAddress\":$it" }
+        preset.mp2kHleEnabled?.let { parts += "\"mp2kHleEnabled\":$it" }
         return "{${parts.joinToString(",")}}"
     }
 
@@ -171,10 +187,13 @@ object PresetStore {
         val temporalStabilisationEnabled = booleanValue(json, "temporalStabilisationEnabled")
         val ditherInversionEnabled = booleanValue(json, "ditherInversionEnabled")
         val debandingEnabled = booleanValue(json, "debandingEnabled")
+        val mp2kHookAddress = numberValue(json, "mp2kHookAddress")?.toLongOrNull()
+        val mp2kHleEnabled = booleanValue(json, "mp2kHleEnabled")
         return GamePreset(
             upscaler, colorCorrection, deDither, layersEnabled,
             tileDedupEnabled, temporalStabilisationEnabled,
             ditherInversionEnabled, debandingEnabled,
+            mp2kHookAddress, mp2kHleEnabled,
         )
     }
 

@@ -48,7 +48,7 @@ import kotlin.math.roundToInt
 // except render resolution, which is global only in this build.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-const val CORE_PIN = "f705b5d69e88116326124ead0fa6bd2ecbd2aa41"
+const val CORE_PIN = "20924c492c03ca03b72c6765fe53fa1cb8189972"
 const val CORE_VERSION = "mGBA 0.11.0"
 const val CORE_FORK_URL = "https://github.com/DocBobert6/mgba"
 const val APP_VERSION = "0.1.0-alpha.54"

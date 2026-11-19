@@ -1125,6 +1125,10 @@ class PlayerSession(
         // no frame has run yet, so the core picks the option up on
         // its first frame (it reads its options inside retro_run).
         applyLowPassFilter()
+        // Alpha.55 — the MP2K HLE per-game switch, same spot:
+        // hook then switch, after the load and before the first
+        // frame (the fork clears both on load).
+        applyMp2kHle()
         restoreBatterySave()
         val avInfo = runCatching { Bridge.nativeGetAvInfo() }.getOrDefault(IntArray(0))
         val frameNanos = frameIntervalNanos(avInfo)
@@ -1349,6 +1353,39 @@ class PlayerSession(
                 lowPassFilterOptionValue(settings.lowPassEnabled),
             )
         }
+    }
+
+    // Alpha.55 — the MP2K HLE per-game switch: after the game is
+    // loaded (the fork clears the hook and the enabled flag on
+    // every load, so a pre-load call would be wiped) and before
+    // the first frame, install the stored hook address — or
+    // 0xFFFFFFFF for a game with no MP2K engine — then the
+    // stored switch, hook first. runCatching, like
+    // applyLowPassFilter: a failed call must never stop a game
+    // from starting. The switch is OFF unless the game's preset
+    // says on; a core without the API (an old pin) is skipped.
+    private fun applyMp2kHle() {
+        val preset = store.loadPreset(sha)
+        runCatching {
+            if (!Bridge.nativeMp2kAvailable()) return@runCatching
+            Bridge.nativeSetMp2kHook(mp2kHookAddressOrDisabled(preset.mp2kHookAddress))
+            Bridge.nativeSetMp2kEnabled(mp2kHleEnabled(preset.mp2kHleEnabled))
+        }
+    }
+
+    /**
+     * Alpha.55 — the pause-menu switch, live: the hook is
+     * already installed, and the fork engages the HLE on the
+     * next SoundMainRAM call when enabled, so flipping the
+     * switch mid-game takes effect at once — no relaunch. The
+     * choice is saved with the game's preset first, so a later
+     * launch re-applies it; a failed native call never throws
+     * and never loses the saved choice.
+     */
+    fun setMp2kHleEnabled(enabled: Boolean) {
+        val preset = store.loadPreset(sha)
+        store.savePreset(sha, preset.copy(mp2kHleEnabled = enabled))
+        runCatching { Bridge.nativeSetMp2kEnabled(enabled) }
     }
 
     private fun startAudio(avInfo: IntArray, gen: Int) {

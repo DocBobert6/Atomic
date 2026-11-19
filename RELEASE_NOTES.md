@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.54
+# Atomic 0.1.0-alpha.55
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -194,9 +194,20 @@ And the release tick on the D-pad and stick now fires only when
 your finger actually leaves the screen, and it feels like a soft
 settle instead of another tick — so a roll and a release no
 longer feel alike. Buttons are unchanged. No picture change.
+Alpha.55 adds a per-game sound option for games that use
+Nintendo's music mixer: a cleaner rebuild of the game's own
+mixer, off by default. Games that support it show a small mark
+on their tile, and the switch lives in the pause menu — flip it
+on per game if you like what it does. It works with the
+low-pass filter. No picture change.
 
 ## New features
 
+- New per-game sound option, for games that use Nintendo's
+  music mixer: a cleaner rebuild of the game's own mixer, off
+  by default. Games that support it show a small mark on their
+  tile. Flip it on per game if you like what it does — it works
+  with the low-pass filter. No picture change.
 - A live frame-rate counter, off by default: turn it on in
   Settings → Display and a small delivered-fps readout shows at
   the top of the screen while you play, updating twice a second.
