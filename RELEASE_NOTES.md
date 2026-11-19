@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.35
+# Atomic 0.1.0-alpha.36
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -95,7 +95,7 @@ imports refuse files over 64 MB instead of loading them whole, two
 different games sharing a title no longer overwrite each other, and
 a damaged library entry no longer takes down the whole list. The
 picture is unchanged. Alpha.32 keeps the player controls on screen at all times: the overlay no longer fades away a few seconds after the last touch, and the game area no longer responds to taps at all — so a missed button no longer paints a ripple over the picture or pops the controls back in. The picture is unchanged.
-Alpha.33 is a stability release for the session lifecycle and the player: the volume slider now actually changes the volume, and the system Back button returns to the library instead of leaving the app. The picture is unchanged. Alpha.34 locks the whole app into landscape mode: the library, the player, and Settings stay landscape either way round, so the app no longer rotates to portrait. The picture is unchanged. Alpha.35 turns per-layer framebuffers on by default: a fresh install now plays the full custom remaster mode — the layer chain — without touching any toggle. The picture is unchanged for anyone who already had layers on.
+Alpha.33 is a stability release for the session lifecycle and the player: the volume slider now actually changes the volume, and the system Back button returns to the library instead of leaving the app. The picture is unchanged. Alpha.34 locks the whole app into landscape mode: the library, the player, and Settings stay landscape either way round, so the app no longer rotates to portrait. The picture is unchanged. Alpha.35 turns per-layer framebuffers on by default: a fresh install now plays the full custom remaster mode — the layer chain — without touching any toggle. The picture is unchanged for anyone who already had layers on. Alpha.36 changes what the system Back button does: in a game it now pauses and resumes instead of leaving for the library, and in the library it takes two presses within two seconds to close the app. The picture is unchanged.
 
 ## New features
 
@@ -203,7 +203,7 @@ Alpha.33 is a stability release for the session lifecycle and the player: the vo
 ## Improvements
 
 - The volume slider in Settings → Audio now actually changes the volume: it drives the game's audio track, so a game launched after moving the slider plays at that level. It applies on the next launch, like the other settings.
-- The system Back button on the player now returns to the game library instead of leaving the app — the same as the Back button in the player itself. Your place in the library is kept when the screen turns or the font size changes.
+- The system Back button in a game now pauses the game and shows the Paused screen instead of leaving for the library, and a second press while paused resumes the game; in the library, one press shows "Press back again to exit" and a second press within two seconds closes the app. The Back button in the player itself still returns to the library, and your place in the library is kept when the screen turns or the font size changes.
 - The app is now locked into landscape mode: the library, the player, and Settings stay in landscape either way round — rotating the phone no longer flips the app to portrait, and rotating between the two landscape orientations does not restart anything. The picture is unchanged.
 - Per-layer framebuffers are now on by default: a fresh install plays the full custom remaster mode — the layer chain — without touching any toggle. The toggle in Settings → Display still turns them off, and an explicit OFF stays off across launches. The picture is unchanged for anyone who already had layers on.
 - Benchmark captures can now start from the pause screen: with a

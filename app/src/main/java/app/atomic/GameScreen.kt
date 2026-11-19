@@ -160,6 +160,20 @@ internal fun pauseCaptureUiState(
 internal fun overlayAlwaysVisible(): Boolean = true
 
 /**
+ * Back-gesture decision in the player (alpha.36): system Back
+ * toggles the app's pause — it never leaves the app from a game.
+ * Paused → back resumes; running (or anything else) → back
+ * pauses. The overlay's Pause/Resume button and the BackHandler
+ * share this decision (see onPauseToggle). Pure, so both branches
+ * are host-testable; the BackHandler wiring itself is verified by
+ * inspection (see INSPECTION.md).
+ */
+internal enum class PlayerBackAction { PAUSE, RESUME }
+
+internal fun playerBackAction(paused: Boolean): PlayerBackAction =
+    if (paused) PlayerBackAction.RESUME else PlayerBackAction.PAUSE
+
+/**
  * Save-state message (alpha.33, audit F7): save failures used to
  * show "No saved state yet" — wrong, a failed save is not a
  * missing file. Distinct strings, pure so both branches are
@@ -285,10 +299,6 @@ fun GameScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current.applicationContext
-    // F18 (alpha.33): system Back on the Player screen returns to
-    // the library instead of exiting the app. The Back button in
-    // the overlay calls the same onExit.
-    BackHandler { onExit() }
     // Alpha.28 (S3): the activity, for the backgrounding observer.
     // LocalContext is the activity here (MainActivity sets the
     // content); the safe cast keeps previews and tests working.
@@ -430,10 +440,25 @@ fun GameScreen(
     val onHoldR = remember { { held: Boolean -> hold(GbaInput.R, held) } }
     val onPauseToggle = remember {
         {
-            if (sessionState is SessionState.Paused) session.resume()
-            else session.pause()
+            // Alpha.36: the overlay's Pause/Resume button and the
+            // system Back gesture share one decision (see
+            // playerBackAction).
+            when (playerBackAction(sessionState is SessionState.Paused)) {
+                PlayerBackAction.PAUSE -> session.pause()
+                PlayerBackAction.RESUME -> session.resume()
+            }
         }
     }
+    // Alpha.36 (back-gesture rule): system Back in the player
+    // toggles the app's pause — the same toggle as the overlay's
+    // Pause/Resume button. Back pauses the session and shows the
+    // Paused screen; from the Paused screen it resumes the game.
+    // It never leaves the app from a game: this supersedes
+    // alpha.33's F18 Back → library. The overlay's Back button
+    // and the error screen still call onExit → library, and
+    // pause() no-ops while the game is not running, so Back
+    // during the logo sweep does nothing.
+    BackHandler { onPauseToggle() }
     val onSaveState = remember {
         {
             // S10 (alpha.33): save runs on the session's state-op

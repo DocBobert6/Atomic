@@ -3,21 +3,26 @@ package app.atomic
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.documentfile.provider.DocumentFile
+import kotlinx.coroutines.delay
 
 // Atomic — single activity.
 //
@@ -95,6 +100,46 @@ internal fun decodeNavStack(
     return decoded.ifEmpty { listOf(AtomicScreen.Library) }
 }
 
+/**
+ * Double-back-to-exit state machine (alpha.36): the library is
+ * the only screen a system back gesture can leave the app from,
+ * and only on a second press inside the window. The first press
+ * arms; a second press within [windowMs] exits; a press after
+ * the window lapses re-arms instead of exiting. The clock is
+ * [android.os.SystemClock.uptimeMillis] at the call site
+ * (monotonic — no wall-clock jumps) and is passed in here so
+ * the machine is host-testable with fake times. Pure, so the
+ * arming/expiry rules are host-testable; the BackHandler wiring
+ * itself is verified by inspection (see INSPECTION.md).
+ *
+ * The window is 2 s — the standard double-back window. Chosen,
+ * not measured: long enough for a deliberate second press, short
+ * enough that a stray press an hour later cannot exit the app.
+ */
+internal class DoubleBackExit(val windowMs: Long = 2000L) {
+    private var armedAtMs: Long? = null
+
+    /**
+     * Records a back press at [nowMs]. Returns true when this
+     * press should exit the app (a second press inside the
+     * window), false when it only arms (first press, or the
+     * previous arming lapsed).
+     */
+    fun press(nowMs: Long): Boolean {
+        val armedAt = armedAtMs
+        return if (armedAt != null && nowMs - armedAt in 0..windowMs) {
+            armedAtMs = null
+            true
+        } else {
+            armedAtMs = nowMs
+            false
+        }
+    }
+}
+
+/** Message shown on the first back press in the library. */
+internal const val DOUBLE_BACK_EXIT_PROMPT = "Press back again to exit"
+
 class MainActivity : ComponentActivity() {
     private lateinit var store: AtomicStore
     private lateinit var repository: LibraryRepository
@@ -143,6 +188,7 @@ class MainActivity : ComponentActivity() {
                     repository = repository,
                     importMessage = importMessage.value,
                     libraryRefreshTick = libraryRefreshTick.intValue,
+                    onExitApp = { finish() },
                     onAddGame = {
                         ImportTrace.add("TAP", "Add game tapped -> launch OpenDocument(*/*)")
                         pickGameLauncher.launch(arrayOf("*/*"))
@@ -281,6 +327,7 @@ private fun AtomicApp(
     repository: LibraryRepository,
     importMessage: String?,
     libraryRefreshTick: Int,
+    onExitApp: () -> Unit,
     onAddGame: () -> Unit,
     onAddFolder: () -> Unit,
 ) {
@@ -319,17 +366,45 @@ private fun AtomicApp(
     }
 
     when (val screen = stack.last()) {
-        AtomicScreen.Library -> LibraryScreen(
-            repository = repository,
-            onPlay = { entry -> push(AtomicScreen.Player(entry)) },
-            onOpenSettings = { push(AtomicScreen.Settings) },
-            onOpenLicences = { push(AtomicScreen.Licences) },
-            onAddGame = onAddGame,
-            onAddFolder = onAddFolder,
-            importMessage = importMessage,
-            refreshTick = libraryRefreshTick,
-            modifier = Modifier.fillMaxSize(),
-        )
+        AtomicScreen.Library -> {
+            // Alpha.36 (back-gesture rule): the library is the
+            // only screen a system back gesture can leave the app
+            // from, and only on a second press inside the window.
+            // The first press arms and shows the prompt in the
+            // same slot the import message uses; the prompt clears
+            // itself when the window lapses, so a single press
+            // followed by waiting does nothing. Leaving the
+            // library drops this state (the remembers are scoped
+            // to this branch), so arming never survives navigating
+            // away. The prompt takes precedence over a stale
+            // import message while it is showing.
+            val exitArms = remember { DoubleBackExit() }
+            var exitPrompt by remember { mutableStateOf<String?>(null) }
+            LaunchedEffect(exitPrompt) {
+                if (exitPrompt != null) {
+                    delay(exitArms.windowMs)
+                    exitPrompt = null
+                }
+            }
+            BackHandler {
+                if (exitArms.press(SystemClock.uptimeMillis())) {
+                    onExitApp()
+                } else {
+                    exitPrompt = DOUBLE_BACK_EXIT_PROMPT
+                }
+            }
+            LibraryScreen(
+                repository = repository,
+                onPlay = { entry -> push(AtomicScreen.Player(entry)) },
+                onOpenSettings = { push(AtomicScreen.Settings) },
+                onOpenLicences = { push(AtomicScreen.Licences) },
+                onAddGame = onAddGame,
+                onAddFolder = onAddFolder,
+                importMessage = exitPrompt ?: importMessage,
+                refreshTick = libraryRefreshTick,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
         is AtomicScreen.Player -> GameScreen(
             entry = screen.entry,
             store = store,
