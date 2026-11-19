@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.51
+# Atomic 0.1.0-alpha.52
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -174,6 +174,10 @@ Alpha.51 adds save-state slots: save to any of Slots 1–4 from
 the pause menu, and when you leave a game an Auto state
 remembers where you stopped — load it from the menu when you
 come back. No picture change.
+Alpha.52 adds a low-pass filter to the game audio, on by
+default: it softens the harsh top end the sound core's own
+authors identified. Turn it off in Settings → Audio if you
+prefer the raw sound. No picture change.
 
 ## New features
 
