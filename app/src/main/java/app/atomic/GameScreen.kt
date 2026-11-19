@@ -473,14 +473,20 @@ fun GameScreen(
     // read and write remembered state objects at call time, and
     // the session and held mask are remember(entry)-stable.
     val onInputChanged = remember(entry) { { session.setInput(held.mask) } }
-    val onControlDown = remember(entry) { { haptics.click() } }
-    val onControlUp = remember(entry) { { haptics.releaseTick() } }
-    val onDirectionTick = remember(entry) { { haptics.directionTick() } }
-    val onDpadDirectionChange = remember(entry) {
+    // Alpha.41: the haptics methods return the fire outcome
+    // (played / rejected / threw) for the probe screen. The game
+    // ignores it — these callbacks are declared () -> Unit, which
+    // is what tells the compiler to discard the outcome; without
+    // the declared type the lambda infers () -> HapticsFireOutcome
+    // and will not pass where () -> Unit is expected.
+    val onControlDown: () -> Unit = remember(entry) { { haptics.click() } }
+    val onControlUp: () -> Unit = remember(entry) { { haptics.releaseTick() } }
+    val onDirectionTick: () -> Unit = remember(entry) { { haptics.directionTick() } }
+    val onDpadDirectionChange: ((Int, Int) -> Unit)? = remember(entry) {
         { previousMask: Int, newMask: Int -> haptics.directionTick(previousMask, newMask) }
     }
-    val onLightDown = remember(entry) { { haptics.lightClick() } }
-    val onShoulderDown = remember(entry) { { haptics.shoulderClick() } }
+    val onLightDown: () -> Unit = remember(entry) { { haptics.lightClick() } }
+    val onShoulderDown: () -> Unit = remember(entry) { { haptics.shoulderClick() } }
     val onStickStateChanged = remember(entry) {
         { mask: Int, deflection: Float -> session.setStickState(mask, deflection) }
     }
