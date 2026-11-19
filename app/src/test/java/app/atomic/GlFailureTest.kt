@@ -55,7 +55,7 @@ class GlFailureTest {
             drawPathLabel(
                 true,
                 true,
-                "gl:layers>scalefx2x>composite>rcas",
+                "gl:layers>scalefx2x>composite2x>jinc2>rcas",
                 "gl:dedither>scalefx3x+raa>jinc2>rcas",
             ),
         )
@@ -69,7 +69,7 @@ class GlFailureTest {
         assertEquals("gl:pending", drawPathLabel(false, false, null, null))
         assertEquals(
             "gl:pending",
-            drawPathLabel(false, false, "gl:layers>scalefx2x>composite>rcas", "gl:x"),
+            drawPathLabel(false, false, "gl:layers>scalefx2x>composite2x>jinc2>rcas", "gl:x"),
         )
     }
 
@@ -77,11 +77,11 @@ class GlFailureTest {
     @Test
     fun healthyChainReportsActiveChain() {
         assertEquals(
-            "gl:layers>scalefx2x>composite>rcas",
+            "gl:layers>scalefx2x>composite2x>jinc2>rcas",
             drawPathLabel(
                 true,
                 false,
-                "gl:layers>scalefx2x>composite>rcas",
+                "gl:layers>scalefx2x>composite2x>jinc2>rcas",
                 "gl:dedither>scalefx3x+raa>jinc2>rcas",
             ),
         )

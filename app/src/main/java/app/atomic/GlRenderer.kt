@@ -216,6 +216,28 @@ internal fun chainNeedsFinalFlip(preset: PresetStore.ResolvedPreset): Boolean =
     chainFboPassCount(preset) % 2 == 1
 
 /**
+ * Alpha.44 (shape b): the layer chain's composite target — the
+ * 2x grid (480x320), not the game area. The composite decides
+ * priority per 2x texel there, and the JINC2 resample pass takes
+ * it to the game area. Pure so the size is unit-testable.
+ */
+internal fun layerCompositeTargetSize(): Pair<Int, Int> =
+    GAME_WIDTH * 2 to GAME_HEIGHT * 2
+
+/**
+ * The per-layer chain name for the given toggles, without a
+ * renderer (see [AtomicGlRenderer.layerChainName]). Alpha.44
+ * shape (b): the composite runs at the 2x grid
+ * (`composite2x`), then a single JINC2 resample
+ * (`jinc2`) takes it to the game area, RCAS last.
+ */
+internal fun layerChainNameFor(ditherEnabled: Boolean, debandingEnabled: Boolean): String {
+    val dither = if (ditherEnabled) "dither>" else ""
+    val deband = if (debandingEnabled) "deband>" else ""
+    return "gl:layers>$deband$dither" + "scalefx2x>composite2x>jinc2>rcas"
+}
+
+/**
  * The per-layer ScaleFX 2x sequence (alpha.23): ScaleFX 3x verbatim
  * (passes 0–4) + a bilinear downsample 3x→2x. Six FBO passes per
  * layer; only the LAST writes the layer's 2x target — the five
@@ -492,20 +514,20 @@ class AtomicGlRenderer(
         return "gl:$pre$up>jinc2>rcas"
     }
 
-    /** The per-layer chain (Phase 2.1): per-layer 2x upscale, one
-     *  composite at the internal game area, RCAS last. JINC2 drops
-     *  out of the layer path — the composite already resamples to
-     *  the game area. The dither marker appears when dither
-     *  inversion is on (Phase 3, 5.2): eligible layers take the
-     *  dither pass at 1x before their ScaleFX pass. The deband marker
-     *  appears when debanding is on (Phase 3, gated): eligible
-     *  layers take the deband ramp at 1x before their ScaleFX pass
-     *  (and before the dither pass when both run). */
-    fun layerChainName(): String {
-        val dither = if (host.preset.ditherInversionEnabled) "dither>" else ""
-        val deband = if (host.preset.debandingEnabled) "deband>" else ""
-        return "gl:layers>$deband$dither" + "scalefx2x>composite>rcas"
-    }
+    /** The per-layer chain (Phase 2.1, alpha.44 shape b):
+     *  per-layer 2x upscale, one composite at the 2x grid with
+     *  point priority, a single JINC2 resample to the game area,
+     *  RCAS last. The dither marker appears when dither inversion
+     *  is on (Phase 3, 5.2): eligible layers take the dither pass
+     *  at 1x before their ScaleFX pass. The deband marker appears
+     *  when debanding is on (Phase 3, gated): eligible layers take
+     *  the deband ramp at 1x before their ScaleFX pass (and before
+     *  the dither pass when both run). */
+    fun layerChainName(): String =
+        layerChainNameFor(
+            host.preset.ditherInversionEnabled,
+            host.preset.debandingEnabled,
+        )
 
     // ---- Pass lists -------------------------------------------------
 
@@ -988,22 +1010,28 @@ class AtomicGlRenderer(
 
     /**
      * The per-layer chain: per-layer 2x upscale (ScaleFX for colour,
-     * centre-texel flag for alpha) -> one composite at the internal
-     * game area -> RCAS last, to the screen. JINC2 drops out — the
-     * composite already resamples to the game area.
-     *
+     * centre-texel flag for alpha) -> one composite at the 2x grid
+     * with point priority (alpha.44 shape b) -> a single JINC2
+     * resample to the internal game area -> RCAS last, to the
+     * screen. JINC2 used to drop out of the layer path — the
+     * composite resampled to the game area itself; now the
+     * composite decides priority per 2x texel and the resample
+     * happens once, after the decision, so a sprite-boundary edge
+     * is no longer pinned to the 2x staircase by a per-output-pixel
+     * flag test (proof: verify-jinc2/PROOF-RESULT-JINC2.md).
      * Orientation (Phase 3, 5.5 — the per-texture invariant). The
      * old "6 FBO passes, an even count" argument is WRONG once
      * passes are skipped by temporal reuse: the pass count now
      * varies per frame. What is true instead: each 2x texture
      * holds a once-flipped image (written by exactly one FBO pass
      * whenever it is produced, this frame or an earlier one); the
-     * composite (one FBO pass) flips it back into the game target;
-     * RCAS samples the game target unflipped. A reused texture's
-     * orientation is identical to a freshly-rendered one's — the
-     * composite cannot tell them apart — so `flipV = false` is
-     * unchanged (see composite.frag for the orientation
-     * bookkeeping).
+     * composite (one FBO pass) flips it back into the composite
+     * target, and the flipped JINC2 pass preserves that
+     * orientation into the game target; RCAS samples the game
+     * target unflipped. A reused texture's orientation is
+     * identical to a freshly-rendered one's — the composite
+     * cannot tell them apart — so `flipV = false` is unchanged
+     * (see composite.frag for the orientation bookkeeping).
      *
      * Tile dedup (Phase 2.2): when [tileData] is present and the
      * preset wants dedup, each eligible BG layer is stamped from
@@ -1083,9 +1111,10 @@ class AtomicGlRenderer(
             atlasFresh = false
         }
 
-        // Per-layer 2x upscale. The 2x targets use linear filtering:
-        // the composite samples their colour bilinearly (flags come
-        // via texelFetch, so the filter does not touch them).
+        // Per-layer 2x upscale. The 2x targets use linear filtering
+        // (as created); the composite reads their colour point-wise
+        // since alpha.44 and the flags via texelFetch, so the
+        // filter is inert for the composite either way.
         //
         // Temporal reuse (Phase 3, 5.5): predict each layer's
         // producer for this frame — stamp iff dedup-eligible, else
@@ -1275,19 +1304,49 @@ class AtomicGlRenderer(
             layer2x[i] = target.texture
         }
 
-        // Composite the five 2x layers at the internal game area.
-        // The game target uses linear filtering (same supersampling
-        // reason as the Phase 1 game target).
-        val gameTarget = getTarget(
-            internalArea.width, internalArea.height, *layer2x, linearFilter = true,
+        // Alpha.44 (shape b): composite the five 2x layers AT the
+        // 2x grid (480x320, point priority — drawComposite sets
+        // uPointSample/uLinearOutput), then a single JINC2 resample
+        // to the internal game area. The composite target is
+        // NEAREST: the resample shader reads texel centres, so its
+        // taps are exact texels (the proof's filter-independent
+        // sampling); linear filtering here would only blur them.
+        // The game target keeps linear filtering (same
+        // supersampling reason as the Phase 1 game target).
+        val compositeTarget = getTarget(
+            GAME_WIDTH * 2, GAME_HEIGHT * 2, *layer2x, linearFilter = false,
         )
-        drawComposite(layer2x, metaTexture, gameTarget)
+        drawComposite(layer2x, metaTexture, compositeTarget)
+        val gameTarget = getTarget(
+            internalArea.width, internalArea.height, compositeTarget.texture,
+            linearFilter = true,
+        )
+        // The resample is drawn flipped: the composite target holds
+        // the image in the same orientation as the old composite
+        // output (one FBO pass, as before), and an unflipped FBO
+        // pass would toggle it — the flipped sample plus the FBO
+        // render toggle cancel, so the game target keeps today's
+        // orientation and RCAS still samples it unflipped below.
+        // The kernel is symmetric under a vertical mirror (radial
+        // weights, central 2x2 anti-ringing clamp), so the flipped
+        // sample resamples the same picture, not a different one.
+        // Cost: +1 full-res pass; the composite shrank from the
+        // game area to 480x320 (see the proof's cost table).
+        drawPass(
+            PassSpec(
+                "jinc2-resample", "jinc2-sharper.vert", "jinc2-resample.frag",
+                1f, 1f, flipV = true,
+            ),
+            compositeTarget.texture, GAME_WIDTH * 2, GAME_HEIGHT * 2, gameTarget,
+        )
         // RCAS: internal game area -> screen, viewport = the
         // on-screen game-area rect. No flip: each 2x texture holds
         // a once-flipped image and the composite flipped it back
-        // into the game target (the per-texture orientation
-        // invariant, §3.2.6) — the FBO-pass count varies under
-        // temporal reuse, so parity no longer decides this.
+        // into the composite target (the per-texture orientation
+        // invariant, §3.2.6), and the flipped JINC2 pass preserved
+        // that orientation into the game target — the FBO-pass
+        // count varies under temporal reuse, so parity no longer
+        // decides this.
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glViewport(screenArea.offsetX, screenArea.offsetY, screenArea.width, screenArea.height)
         drawPassToScreen(
@@ -2005,6 +2064,14 @@ class AtomicGlRenderer(
             program.id, "uLayerSize",
             (GAME_WIDTH * 2).toFloat(), (GAME_HEIGHT * 2).toFloat(),
         )
+        // Alpha.44 (shape b): the composite runs at the 2x grid
+        // with point priority and outputs linear light — the JINC2
+        // resample pass (drawn right after this one in
+        // runLayerChain) does the only resample and encodes to
+        // sRGB for RCAS. Both default to 0 (the shipped bilinear
+        // sample, encoded here) when unset.
+        setInt(program.id, "uPointSample", 1)
+        setInt(program.id, "uLinearOutput", 1)
         // Phase 2.7: the composite derives its resample scale from
         // the target size (uTargetSize / uLayerSize); the shader
         // cannot derive it — vTexCoord is normalised and no other

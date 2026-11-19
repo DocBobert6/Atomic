@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.43
+# Atomic 0.1.0-alpha.44
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -127,6 +127,14 @@ pacing sleep was asked for and how much it overshot, and how long
 the graphics draw took, so the next capture can show whether the
 slow frames are waiting on the schedule or on the work. The
 picture is unchanged, and the gate numbers read the same.
+Alpha.44 changes only how the layer path's picture is resampled
+to the screen: the five layers are now composited at their own
+2x resolution with each sprite boundary decided per 2x pixel,
+and a single JINC2 resample takes that composite to the display
+resolution instead of the old bilinear resample inside the
+composite — so diagonal sprite edges should step less, at the
+cost of a softer sprite boundary; everything else in the picture
+is unchanged, and the audio is unchanged.
 
 ## New features
 
@@ -255,6 +263,18 @@ picture is unchanged, and the gate numbers read the same.
 
 ## Improvements
 
+- The layer path's final resample is now JINC2 instead of
+  bilinear: the layers are composited at 2x with each sprite
+  boundary decided per 2x pixel, and one JINC2 pass resamples
+  that composite to the display resolution — measured on the
+  host proof, a diagonal sprite-boundary edge steps 0.58 px
+  instead of 0.98 px, a single-layer diagonal stays at 0.24 px,
+  and checkerboard detail is kept (in fact slightly stronger),
+  with flat areas still exactly flat. The tradeoff, also
+  measured: the sprite boundary itself is softer (about 4 px
+  wide instead of about 1.3 px), so whether it looks better is
+  a judgement for the eye, not the numbers. The sharpening
+  strength is unchanged, and nothing else in the picture moves.
 - The benchmark export now carries per-phase timing for every
   captured frame: emulator work, sleep requested and overshoot,
   and GL draw time, alongside the delivered and presented interval

@@ -56,6 +56,22 @@ uniform sampler2D uSrc4;
 uniform sampler2D uMeta;
 uniform vec2 uLayerSize; // 2x layer size, e.g. 480x320
 uniform vec2 uTargetSize; // composite target size, e.g. 1620x1080
+// Alpha.44 (shape b): 1 = sample the layer colours point
+// (texelFetch at the 2x texel) instead of bilinearly — the
+// composite runs at the 2x grid and the JINC2 resample pass
+// does the only resample, to the game area. 0 = the shipped
+// bilinear sample (the composite resamples to the game area
+// itself). The 2.7 phase snap is inert under point sampling:
+// it only moves a bilinear sample's UV, and texelFetch ignores
+// the UV — at 1:1 there is no fractional resample to de-shimmer
+// here (see INSPECTION.md: scroll shimmer in the JINC2 pass is
+// an open device-gate question).
+uniform int uPointSample;
+// Alpha.44 (shape b): 1 = output linear light (the JINC2
+// resample pass encodes to sRGB, and RCAS expects sRGB); 0 =
+// encode here, as before. The priority/word logic is
+// unaffected — rgb565Of already encodes for the comparison.
+uniform int uLinearOutput;
 
 out vec4 FragColor;
 
@@ -193,6 +209,13 @@ float phaseDeltaOut(int scroll, float s) {
     return fract(phi0 - phi);
 }
 
+/** One layer's colour sample: bilinear at [uv] normally, the
+ *  exact 2x texel under alpha.44 point sampling. */
+vec3 layerColor(sampler2D tex, vec2 uv, ivec2 texel) {
+    if (uPointSample != 0) return texelFetch(tex, texel, 0).rgb;
+    return texture(tex, uv).rgb;
+}
+
 /** Snapped colour-sample UV for BG layer [layer] (0..3) on this
  *  fragment's scanline (gY). [sScale] is the composite scale in
  *  2x-texels -> output px (uTargetSize / uLayerSize). */
@@ -306,7 +329,8 @@ void main() {
     int seg = segmentOf(x);
 
     if (forcedBlank != 0) {
-        FragColor = vec4(rgb565ToFloat(0xFFDF), 1.0);
+        vec3 blank = rgb565ToFloat(0xFFDF);
+        FragColor = vec4(uLinearOutput != 0 ? srgbDecode(blank) : blank, 1.0);
         return;
     }
 
@@ -404,7 +428,7 @@ void main() {
         col0 = srgbDecode(s0.rgb);
         fl0 = int(s0.a * 255.0 + 0.5);
     } else {
-        col0 = texture(uLayer0, uv0).rgb;
+        col0 = layerColor(uLayer0, uv0, texel);
         fl0 = int(texelFetch(uLayer0, texel, 0).a * 255.0 + 0.5);
     }
     if ((enable & 2) != 0) {
@@ -412,7 +436,7 @@ void main() {
         col1 = srgbDecode(s1.rgb);
         fl1 = int(s1.a * 255.0 + 0.5);
     } else {
-        col1 = texture(uLayer1, uv1).rgb;
+        col1 = layerColor(uLayer1, uv1, texel);
         fl1 = int(texelFetch(uLayer1, texel, 0).a * 255.0 + 0.5);
     }
     if ((enable & 4) != 0) {
@@ -420,7 +444,7 @@ void main() {
         col2 = srgbDecode(s2.rgb);
         fl2 = int(s2.a * 255.0 + 0.5);
     } else {
-        col2 = texture(uLayer2, uv2).rgb;
+        col2 = layerColor(uLayer2, uv2, texel);
         fl2 = int(texelFetch(uLayer2, texel, 0).a * 255.0 + 0.5);
     }
     if ((enable & 8) != 0) {
@@ -428,7 +452,7 @@ void main() {
         col3 = srgbDecode(s3.rgb);
         fl3 = int(s3.a * 255.0 + 0.5);
     } else {
-        col3 = texture(uLayer3, uv3).rgb;
+        col3 = layerColor(uLayer3, uv3, texel);
         fl3 = int(texelFetch(uLayer3, texel, 0).a * 255.0 + 0.5);
     }
     // OBJ: read the 1x texel at (x, gY) first. If its mosaic bit
@@ -440,7 +464,7 @@ void main() {
     // Otherwise the 2x path, as today.
     vec4 objSrc = texelFetch(uSrc4, ivec2(x, gY), 0);
     int fl4src = int(objSrc.a * 255.0 + 0.5);
-    col4 = texture(uLayer4, vTexCoord).rgb;
+    col4 = layerColor(uLayer4, vTexCoord, texel);
     fl4 = int(texelFetch(uLayer4, texel, 0).a * 255.0 + 0.5);
     if ((fl4src & FB_MOSAIC) != 0 && (objMh > 1 || objMv > 1)) {
         vec4 objRemap = texelFetch(uSrc4, ivec2(oxq, oyq), 0);
@@ -578,7 +602,9 @@ void main() {
 
     // Phase 2.4: gRowColor is linear light; encode it back to sRGB
     // for the game target (which holds sRGB exactly as before, so
-    // RCAS is untouched). The forced-blank early return above still
-    // returns the encoded white directly.
-    FragColor = vec4(srgbEncode(gRowColor), 1.0);
+    // RCAS is untouched) — unless alpha.44 asked for linear
+    // output, in which case the JINC2 resample pass encodes it.
+    // The forced-blank early return above still returns the
+    // encoded white directly (or the linear white, in linear mode).
+    FragColor = vec4(uLinearOutput != 0 ? gRowColor : srgbEncode(gRowColor), 1.0);
 }
