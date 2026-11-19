@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.36
+# Atomic 0.1.0-alpha.37
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -95,7 +95,7 @@ imports refuse files over 64 MB instead of loading them whole, two
 different games sharing a title no longer overwrite each other, and
 a damaged library entry no longer takes down the whole list. The
 picture is unchanged. Alpha.32 keeps the player controls on screen at all times: the overlay no longer fades away a few seconds after the last touch, and the game area no longer responds to taps at all — so a missed button no longer paints a ripple over the picture or pops the controls back in. The picture is unchanged.
-Alpha.33 is a stability release for the session lifecycle and the player: the volume slider now actually changes the volume, and the system Back button returns to the library instead of leaving the app. The picture is unchanged. Alpha.34 locks the whole app into landscape mode: the library, the player, and Settings stay landscape either way round, so the app no longer rotates to portrait. The picture is unchanged. Alpha.35 turns per-layer framebuffers on by default: a fresh install now plays the full custom remaster mode — the layer chain — without touching any toggle. The picture is unchanged for anyone who already had layers on. Alpha.36 changes what the system Back button does: in a game it now pauses and resumes instead of leaving for the library, and in the library it takes two presses within two seconds to close the app. The picture is unchanged.
+Alpha.33 is a stability release for the session lifecycle and the player: the volume slider now actually changes the volume, and the system Back button returns to the library instead of leaving the app. The picture is unchanged. Alpha.34 locks the whole app into landscape mode: the library, the player, and Settings stay landscape either way round, so the app no longer rotates to portrait. The picture is unchanged. Alpha.35 turns per-layer framebuffers on by default: a fresh install now plays the full custom remaster mode — the layer chain — without touching any toggle. The picture is unchanged for anyone who already had layers on. Alpha.36 changes what the system Back button does: in a game it now pauses and resumes instead of leaving for the library, and in the library it takes two presses within two seconds to close the app. The picture is unchanged. Alpha.37 adds a crash report to Settings: when the app dies on an uncaught exception, reopening it and going to Settings shows the time and the stack trace of the last crash, with a Clear button — and when nothing has crashed it says so plainly, with the note that a force-stop or swipe-away kill leaves no report. The picture is unchanged.
 
 ## New features
 
@@ -193,6 +193,14 @@ Alpha.33 is a stability release for the session lifecycle and the player: the vo
 - Import trace screen under Settings → Developer: every step of
   Add game / Add folder is logged with timestamps, with Copy and
   Clear, so a failed import can be screenshotted and diagnosed.
+- Crash report in Settings: when the app dies on an uncaught
+  exception, reopening it and going to Settings shows the time
+  and the stack trace of the last crash, with a Clear button to
+  remove it. When nothing has crashed it says "No crash
+  recorded" — never "no crash happened" — with the plain note
+  that a force-stop or swipe-away kill leaves no report, and
+  that a native crash in the game core leaves none either.
+  Local only: no send, no network, no new permission.
 - On a rejected header, the trace now names the failing check
   (logo mismatch position with expected and actual bytes, fixed
   byte, stored vs computed checksum), shows the title bytes as

@@ -372,6 +372,57 @@ fun SettingsScreen(
             }
         }
 
+        SectionTitle("Crash report")
+        // Alpha.37: the latest uncaught-exception report, if one
+        // was written on a previous run. Reading it can never
+        // crash this screen — CrashReport.load returns null for a
+        // missing, corrupt, or unreadable file, and the page then
+        // says "No crash recorded", never "no crash happened".
+        var crashReport by remember { mutableStateOf(CrashReport.load(context.filesDir)) }
+        val report = crashReport
+        if (report == null) {
+            Text("No crash recorded", color = AtomicColors.onBackground, fontSize = 15.sp)
+            Text(
+                "A force-stop or swipe-away kill leaves no report.",
+                color = AtomicColors.muted,
+                fontSize = 14.sp,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Last crash: ${report.time}",
+                    color = AtomicColors.onBackground,
+                    fontSize = 15.sp,
+                )
+                TextButton(onClick = {
+                    CrashReport.clear(context.filesDir)
+                    crashReport = null
+                    notice = "Crash report cleared"
+                }) {
+                    Text("Clear", color = AtomicColors.indigo)
+                }
+            }
+            Text(
+                report.text,
+                color = AtomicColors.onBackground,
+                fontSize = 13.sp,
+                style = AtomicMono,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+        Text(
+            "Only uncaught app crashes are recorded — a native " +
+                "crash in the game core leaves no report.",
+            color = AtomicColors.muted,
+            fontSize = 14.sp,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+
         SectionTitle("Developer")
         Row(
             modifier = Modifier.fillMaxWidth(),

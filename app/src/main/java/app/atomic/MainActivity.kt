@@ -161,6 +161,12 @@ class MainActivity : ComponentActivity() {
         // in it, and a BOOT line here also records each activity
         // recreation (e.g. while the picker is open).
         ImportTrace.init(filesDir)
+        // Crash report (alpha.37): install the uncaught-exception
+        // handler first, next to the trace init — it writes the
+        // report for the NEXT launch's Settings screen, then chains
+        // to the previous default handler so the crash still
+        // behaves normally (the handler never swallows it).
+        CrashReport.install(filesDir)
         ImportTrace.add(
             "BOOT",
             "onCreate savedInstanceState=" +
