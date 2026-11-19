@@ -32,7 +32,8 @@ import java.util.Locale
 //
 // The real GLES renderer has landed (DisplayRenderer hosts the GL
 // chain; drawPath() reports e.g. "gl:dedither>scalefx3x+raa>jinc2>rcas",
-// or "plain-bitmap" on the fallback path). The delivered hook does
+// or "gl:pending" before the first GL frame and "gl:failed" after a
+// chain failure — alpha.38, there is no fallback path). The delivered hook does
 // not move — the session's onFrame is the one point both paths
 // share. A true present-time clock would feed [recordPresented]
 // from the GL draw callback (onDrawFrame); that is a later
@@ -123,17 +124,16 @@ object Benchmark {
 
     /** Which draw path produced the frames (DisplayRenderer.drawPath). */
     @Volatile
-    var drawPath: String = "plain-bitmap"
+    var drawPath: String = "gl:pending"
 
     /**
      * The internal render target height (pixels) the GL chain
      * actually rendered at when the last capture was taken — the
      * resolved height for the Render resolution setting (see
      * resolveTargetHeight), copied from the renderer each frame
-     * (see GameScreen). Default is the stage-1 target; on the
-     * plain-bitmap fallback path it stays at the last GL value (or
-     * the default before any GL frame), and the draw path recorded
-     * alongside it says which path produced the frames.
+     * (see GameScreen). Default is the stage-1 target; before the
+     * first GL frame it stays at the default, and the draw path
+     * recorded alongside it says which path produced the frames.
      */
     @Volatile
     var outputTargetHeightPx: Int = OutputTarget.HEIGHT_1080P
@@ -289,8 +289,8 @@ object Benchmark {
 
     /** The Phase 1 gate, on a finished capture. See AB-PROTOCOL.md.
      *  A single verdict: PASS needs BOTH clocks to meet the
-     *  thresholds, and the capture must not be on the fallback
-     *  picture. The two legs are reported separately in the export
+     *  thresholds, and the GL chain must not have failed during
+     *  the capture. The two legs are reported separately in the export
      *  (gate_delivered_pass / gate_presented_pass) so a failure says
      *  which clock missed — but the verdict itself is one value. */
     fun passesGate(result: CaptureResult): Boolean {
@@ -331,7 +331,7 @@ object Benchmark {
      *  the Developer screen — the verdict stays a single value. */
     fun gateFailReason(result: CaptureResult): String? {
         if (!result.completed) return "Capture incomplete"
-        if (result.glFailed) return "GL failed — fallback picture"
+        if (result.glFailed) return "GL chain failed"
         if (!deliveredPassesGate(result)) return "Emu cadence below the gate"
         if (!presentedPassesGate(result)) return "Presented frames below the gate"
         return null
@@ -353,8 +353,8 @@ object Benchmark {
         // preset change between capture and export cannot mislabel
         // the capture. gl_failed is true when the GL chain failed
         // during this capture — or when the draw path at finish is
-        // the fallback path, which also catches a failure from
-        // before the capture started.
+        // gl:failed, which also catches a failure from before the
+        // capture started.
         val pathAtFinish = drawPath
         lastResultField = CaptureResult(
             frames = summary.count,
@@ -380,7 +380,7 @@ object Benchmark {
             chain = captureChain,
             drawPath = pathAtFinish,
             outputTargetHeightPx = outputTargetHeightPx,
-            glFailed = glFailedFlag || pathAtFinish == "plain-bitmap",
+            glFailed = glFailedFlag || pathAtFinish == "gl:failed",
         )
         captureDelivered = null
         capturePresented = null

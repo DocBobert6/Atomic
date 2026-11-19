@@ -16,8 +16,8 @@ import org.junit.Test
 // PASS while the frames never reached the player on pace, the export
 // carried no presented intervals, a stale prime could inject a
 // ~1,016 ms first interval, exports could name the wrong game/chain,
-// short captures were discarded silently, and a capture on the
-// fallback picture could PASS. These tests pin the new behaviour:
+// short captures were discarded silently, and a capture on a failed
+// GL chain could PASS. These tests pin the new behaviour:
 // PASS needs BOTH clocks, labels are snapshotted at finish, a
 // discard is reported and clears the stale result, and gl_failed
 // blocks a pass. Benchmark is a global object, so each test starts
@@ -38,7 +38,7 @@ class BenchmarkPresentedGateTest {
     fun restoreHarness() {
         Benchmark.cancelCapture()
         Benchmark.clearResult()
-        Benchmark.drawPath = "plain-bitmap"
+        Benchmark.drawPath = "gl:pending"
         Benchmark.setCurrentGame(null)
     }
 
@@ -137,17 +137,17 @@ class BenchmarkPresentedGateTest {
         assertNotNull(result)
         assertTrue(result!!.glFailed)
         assertFalse(Benchmark.passesGate(result))
-        assertEquals("GL failed — fallback picture", Benchmark.gateFailReason(result))
+        assertEquals("GL chain failed", Benchmark.gateFailReason(result))
         assertTrue(Benchmark.exportJson("test-chain")!!.contains("\"gl_failed\": true"))
     }
 
     @Test
-    fun plainBitmapDrawPathCannotPass() {
-        Benchmark.drawPath = "plain-bitmap"
+    fun glFailedDrawPathCannotPass() {
+        Benchmark.drawPath = "gl:failed"
         val result = driveCapture()
         assertTrue(result.glFailed)
         assertFalse(Benchmark.passesGate(result))
-        assertEquals("GL failed — fallback picture", Benchmark.gateFailReason(result))
+        assertEquals("GL chain failed", Benchmark.gateFailReason(result))
     }
 
     @Test

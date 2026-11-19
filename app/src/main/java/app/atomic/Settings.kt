@@ -684,7 +684,7 @@ private fun BenchmarkResultLines(capture: CaptureResult) {
         "Presented frames: ${capture.presentedFrames}",
         "Draw path: ${capture.drawPath}",
     )
-    if (capture.glFailed) lines += "GL failed — fallback picture (gate cannot pass)"
+    if (capture.glFailed) lines += "GL chain failed (gate cannot pass)"
     Column {
         for (line in lines) {
             Text(line, color = AtomicColors.onBackground, fontSize = 14.sp, style = AtomicMono)

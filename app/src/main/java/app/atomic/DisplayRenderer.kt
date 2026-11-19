@@ -7,9 +7,10 @@ import java.nio.ByteBuffer
 // Atomic — display path (Phase 1: real GLES renderer).
 //
 // The session hands this a fresh frame Bitmap per emulated frame;
-// the GL chain (AtomicGlRenderer, see GlRenderer.kt) draws it, and
-// the Compose Image path in GameScreen stays as the no-GL fallback
-// when GL is unavailable or the chain fails to initialise.
+// the GL chain (AtomicGlRenderer, see GlRenderer.kt) draws it.
+// There is no fallback picture (alpha.38): if GL is unavailable or
+// the chain fails to initialise, the player shows an honest error
+// instead of a picture.
 //
 // Framing is a parameter, not a constant: the final resample target
 // comes from the Render resolution setting (Auto / 1080p / 4K, see
@@ -69,7 +70,7 @@ fun resolveTargetHeight(setting: String, displayWidth: Int, displayHeight: Int):
     }
 
 /**
- * Framing math, shared by the GL renderer and the fallback path.
+ * Framing math for the GL renderer.
  *
  * [gameArea] returns the largest 3:2 rectangle that fits inside a
  * display of [displayWidth] x [displayHeight] without exceeding the
@@ -209,14 +210,16 @@ class AffineFrame(
  *   * [layersEnabled] — the preset wants the layer path at all;
  *   * [glReady] — a GL renderer is bound (false before the first
  *     frame's view exists, so the first frames always copy);
- *   * [glFailed] — false (a failed chain means the fallback picture
- *     is showing, which reads the bitmap);
+ *   * [glFailed] — false (a failed chain draws nothing: the player
+ *     shows the error and stops the session, so no frame should
+ *     arrive after failure — copying one already in flight is the
+ *     safe direction, at the cost of one copy);
  *   * [layerFramePending] — a layer frame is actually in the slot
  *     for this frame. This is the transition guard: the session's
  *     layer fetch can fail for a frame (deliverLayers just skips
  *     it), and then onDrawFrame degrades to the Phase 1 chain from
  *     the composited Bitmap — so a frame with no layer frame must
- *     still copy, or the fallback would draw a stale bitmap. A
+ *     still copy, or the Phase 1 chain would draw a stale bitmap. A
  *     persistent fetch failure therefore keeps copying every frame
  *     (live Phase 1 picture) instead of freezing on one stale
  *     bitmap. The check is read at effect time, by which point the
@@ -233,13 +236,37 @@ fun shouldSkipBitmapCopy(
 ): Boolean = layersEnabled && glReady && !glFailed && layerFramePending
 
 /**
+ * Alpha.38: the pure core of [DisplayRenderer.drawPath] — which
+ * draw-path label a renderer state reports. Pure, so the label
+ * table is unit-testable without a GL view (see GlFailureTest).
+ *
+ *   * failed chain → "gl:failed" (the player shows the error);
+ *   * no GL view yet → "gl:pending" (boot, before the first draw);
+ *   * otherwise the chain that actually drew, or the chain name
+ *     when nothing has drawn yet.
+ */
+internal fun drawPathLabel(
+    glViewPresent: Boolean,
+    glFailed: Boolean,
+    activeChain: String?,
+    chainName: String?,
+): String = when {
+    glFailed -> "gl:failed"
+    !glViewPresent -> "gl:pending"
+    else -> activeChain?.takeIf { it.isNotEmpty() } ?: chainName ?: "gl:pending"
+}
+
+/**
  * Frame sink + GL host. The session calls [setFrame] once per
  * emulated frame; the GL view renders on demand (RENDERMODE_WHEN_DIRTY)
- * and the Compose Image fallback reads [latestFrame].
+ * and the chain reads [pendingFrame] (Phase 1) or the layer slots.
  *
  * The frame Bitmap is double-buffered and reused by the session, so
  * [setFrame] takes a copy: the GL thread may upload it after the
- * session has already overwritten the original.
+ * session has already overwritten the original. The copy is NOT
+ * fallback-only (alpha.38): the Phase 1 chain draws from it when
+ * layers are off, and the layer chain degrades to it when a layer
+ * frame is missing — removing it would break both.
  */
 class DisplayRenderer {
     /** Resolved per-game preset (upscaler + de-dither). Set by the
@@ -249,10 +276,6 @@ class DisplayRenderer {
         PresetStore.defaultPreset(),
         GlobalDisplayDefaults(),
     )
-
-    @Volatile
-    var latestFrame: Bitmap? = null
-        private set
 
     @Volatile
     var frameConsumed: Boolean = true
@@ -308,7 +331,7 @@ class DisplayRenderer {
         private set
 
     /** Called (on the GL thread) the first time the chain fails. The
-     *  player uses it to switch to the fallback path. F15
+     *  player uses it to show the error (alpha.38). F15
      *  (alpha.33): @Volatile — written on the main thread (GameGlView
      *  assigns it in DisposableEffect), read on the GL thread in
      *  onGlFailed(). */
@@ -323,7 +346,6 @@ class DisplayRenderer {
 
     fun setFrame(bitmap: Bitmap) {
         val copy = Bitmap.createBitmap(bitmap)
-        latestFrame = copy
         pendingFrame = copy
         frameConsumed = false
         // Alpha.22: the Bitmap alone does not complete the frame —
@@ -340,8 +362,8 @@ class DisplayRenderer {
      * the render when the session has also finished delivering, exactly
      * as [setFrame] does). The caller must have decided via
      * [shouldSkipBitmapCopy] that the copy is safe to skip for this
-     * frame; the fallback path still uses [setFrame], so [latestFrame]
-     * and [pendingFrame] keep flowing exactly as before whenever the
+     * frame; the non-layer path still uses [setFrame], so
+     * [pendingFrame] keeps flowing exactly as before whenever the
      * layer chain is not drawing.
      */
     fun noteFrameLanded() {
@@ -419,24 +441,26 @@ class DisplayRenderer {
     fun onGlFailed() {
         glFailed = true
         // Alpha.25: the benchmark harness records the failure, so a
-        // capture on the fallback picture is flagged, never passed.
+        // capture on a failed chain is flagged, never passed.
         Benchmark.noteGlFailed()
         onGlUnavailable?.invoke()
     }
 
     /** Which draw path this renderer uses: the GL chain (e.g.
-     *  "gl:dedither>scalefx3x+raa>jinc2>rcas"), or "plain-bitmap"
-     *  while GL is unavailable or has failed. */
+     *  "gl:dedither>scalefx3x+raa>jinc2>rcas"); "gl:pending" before
+     *  the GL view exists, "gl:failed" once the chain has failed
+     *  (alpha.38 — there is no plain-bitmap path any more). */
     fun drawPath(): String {
-        val gl = glView
-        if (gl == null || glFailed) return "plain-bitmap"
         // Alpha.22: chainName() always builds the Phase 1 label; the
         // renderer already tracks which chain actually drew in
         // activeChain — report that, so the benchmark JSON tells the
         // truth about the chain that drew the frames.
-        return glRenderer?.activeChain?.takeIf { it.isNotEmpty() }
-            ?: glRenderer?.chainName()
-            ?: "plain-bitmap"
+        return drawPathLabel(
+            glViewPresent = glView != null,
+            glFailed = glFailed,
+            activeChain = glRenderer?.activeChain,
+            chainName = glRenderer?.chainName(),
+        )
     }
 
     /** The GL renderer bound to this host, if the player created one. */

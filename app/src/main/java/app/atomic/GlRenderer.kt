@@ -114,15 +114,15 @@ private class GlTarget(val width: Int, val height: Int) {
  *
  * S6 — any throw in onDrawFrame latches the failure ([markFailed]):
  * the next frame early-returns to charcoal and the host is told
- * (onGlFailed) so the player falls back to the Compose image, with
- * audio and a picture instead of audio and a black screen.
+ * (onGlFailed) so the player shows the error and stops the session,
+ * instead of audio and a black screen.
  *
  * S7 — a successful surface rebuild clears the latch
  * ([clearOnSurfaceRebuilt]): the programs, targets, and textures
  * are all fresh on the new context, so a latch from the old context
  * is stale. If the failure repeats on the new context the next
  * frame re-latches (see failGl in the renderer), so a genuinely
- * broken chain stays on the fallback instead of flapping.
+ * broken chain stays failed instead of flapping.
  *
  * Pure so the latch contract is unit-testable without GL (see
  * GlFailureLatchTest). The renderer calls markFailed from its
@@ -466,17 +466,17 @@ class AtomicGlRenderer(
      * at the end of [onSurfaceCreated] once the rebuild has
      * succeeded — so a rebuilt context gets a fresh chance, and a
      * failure that repeats on the new context re-latches on the
-     * next frame. Honest limit: clearing this latch does NOT
-     * re-engage the player-level fallback — DisplayRenderer.glFailed
-     * and the player's useGl stay latched for the session, and the
-     * GLSurfaceView is unmounted once the fallback engages, so a
-     * same-session recovery would need a UI-level re-mount (a
-     * separate feature, not this fix). The latch matters where the
-     * view survives a failure (the failure path before the
-     * player's onGlUnavailable callback is registered, or a
-     * context loss on a still-mounted view): there the next
-     * surface rebuild retries the chain instead of a permanent
-     * black screen.
+     * next frame. Honest limit: clearing this latch does NOT clear
+     * the player-level failure — DisplayRenderer.glFailed stays
+     * latched for the session and the player keeps showing the error
+     * (alpha.38: there is no fallback to re-engage), so a
+     * same-session recovery would need the error cleared and the
+     * session restarted (a separate feature, not this fix). The
+     * latch matters where the view survives a failure (the failure
+     * path before the player's onGlUnavailable callback is
+     * registered, or a context loss on a still-mounted view): there
+     * the next surface rebuild retries the chain instead of a
+     * permanent black screen.
      */
     private val failureLatch = GlFailureLatch()
 
@@ -712,7 +712,7 @@ class AtomicGlRenderer(
         // throw from an upload (uploadLayers / uploadAffine /
         // uploadSource) escaped onDrawFrame on the GL thread: the
         // session kept running with audio and no picture, and the
-        // fallback never engaged. Now any throw routes to failGl —
+        // error never showed. Now any throw routes to failGl —
         // latch + onGlFailed + charcoal — exactly like a chain
         // failure. The chain calls keep their own inner catches
         // (same failGl), which consume their exceptions before
@@ -722,13 +722,13 @@ class AtomicGlRenderer(
 
     /**
      * Alpha.30 (S6): the single failure path for the GL thread.
-     * Latches the failure, tells the host (which flips the player
-     * to the Compose fallback and records gl_failed for the
-     * benchmark harness), and clears the surface to charcoal so
-     * no half-drawn frame stays on screen.
+     * Latches the failure, tells the host (which shows the player
+     * error and records gl_failed for the benchmark harness), and
+     * clears the surface to charcoal so no half-drawn frame stays
+     * on screen.
      */
     private fun failGl(e: Throwable, where: String) {
-        Log.w(TAG, "$where failed, falling back to plain bitmap", e)
+        Log.w(TAG, "$where failed, no picture — player shows the error", e)
         failureLatch.markFailed()
         host.onGlFailed()
         clearCharcoal()

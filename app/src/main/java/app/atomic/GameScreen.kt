@@ -8,7 +8,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -41,7 +40,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -54,9 +52,13 @@ import kotlinx.coroutines.delay
 
 // Atomic — player screen.
 //
-// The frame path is a Compose Image over the session's latest Bitmap
-// (the no-GL fallback in the real build too). The GL renderer takes
-// over the GameGlView call site in a later build.
+// The frame path is the GL chain (AtomicGlRenderer) drawing into a
+// GLSurfaceView. There is no fallback picture (alpha.38): if the
+// layer chain cannot run, the player shows an honest error instead
+// of the old picture. The first frames before the layer path
+// engages land in the renderer's pending bitmap slot, so the chain
+// draws them from there — boot shows the logo sweep, then the
+// charcoal surface until the first GL draw, a frame or two later.
 //
 // The logo-sweep boot runs once when a game launches — a short
 // 600 ms Atomic-mark sweep — not at app launch.
@@ -75,8 +77,8 @@ import kotlinx.coroutines.delay
  * player uses [FrameHost]<Bitmap>.
  *
  * The session posts each frame from its onFrame callback (main
- * thread); the view reads [frame] for the no-GL fallback image and
- * drives the frame into the renderer from its LaunchedEffect.
+ * thread); the view drives the frame into the renderer from its
+ * LaunchedEffect (see GameGlView).
  */
 class FrameHost<T> {
     /** The latest frame posted by the session, or null before the first. */
@@ -174,6 +176,24 @@ internal fun playerBackAction(paused: Boolean): PlayerBackAction =
     if (paused) PlayerBackAction.RESUME else PlayerBackAction.PAUSE
 
 /**
+ * GL failure kinds (alpha.38): the two ways the layer chain can
+ * fail, each with its own honest message. A view-creation failure
+ * means this device cannot start the graphics layer at all (no
+ * GLES 3.0, or the view itself failed); a chain failure means the
+ * chain was running and broke mid-game. Pure, so the wording is
+ * host-testable (see GlFailureTest); the wiring — GameGlView
+ * calling onGlError, GameScreen turning it into
+ * SessionState.Error and stopping the session — is verified by
+ * inspection (see INSPECTION.md) and CI is the gate.
+ */
+internal enum class GlFailureKind { VIEW_CREATION, CHAIN }
+
+internal fun glFailureMessage(kind: GlFailureKind): String = when (kind) {
+    GlFailureKind.VIEW_CREATION -> "Could not start the graphics layer on this device."
+    GlFailureKind.CHAIN -> "The graphics layer stopped working."
+}
+
+/**
  * Save-state message (alpha.33, audit F7): save failures used to
  * show "No saved state yet" — wrong, a failed save is not a
  * missing file. Distinct strings, pure so both branches are
@@ -193,24 +213,24 @@ internal fun saveStateMessage(saved: Boolean): String = if (saved) "State saved"
 internal fun loadStateMessage(loaded: Boolean, hasStateFile: Boolean): String = if (loaded) "State loaded" else if (hasStateFile) "Saved state is corrupt" else "No saved state yet"
 
 /**
- * The player view. The Phase 1 GLES chain (AtomicGlRenderer) draws the
- * frame when GL is available; the Compose Image path below is the
- * no-GL fallback, and stays working if the view cannot be created or
- * the chain reports failure.
+ * The player view. The GL chain (AtomicGlRenderer) draws the frame
+ * into the GLSurfaceView below. There is no fallback picture
+ * (alpha.38): if the view cannot be created, or the chain reports
+ * failure, [onGlError] fires with the honest message and the player
+ * shows the error instead of the old picture.
  */
 @Composable
 fun GameGlView(
     frameHost: FrameHost<Bitmap>,
     renderer: DisplayRenderer,
+    onGlError: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var useGl by remember { mutableStateOf(true) }
-
     // The chain reports failure asynchronously from the GL thread.
     DisposableEffect(renderer) {
         renderer.onGlUnavailable = {
-            // Called on the GL thread; flip the fallback on the main one.
-            Handler(Looper.getMainLooper()).post { useGl = false }
+            // Called on the GL thread; report the failure on the main one.
+            Handler(Looper.getMainLooper()).post { onGlError(glFailureMessage(GlFailureKind.CHAIN)) }
         }
         onDispose { renderer.onGlUnavailable = null }
     }
@@ -220,8 +240,8 @@ fun GameGlView(
     // path the per-frame bitmap copy is skipped (the GL thread never
     // reads the bitmap when a layer frame is pending — see
     // shouldSkipBitmapCopy); the gate alone runs, exactly as setFrame
-    // runs it. Every other state takes the copy path, so the fallback
-    // picture still flows exactly as before.
+    // runs it. Every other state takes the copy path, so the chain
+    // still draws from the composited Bitmap exactly as before.
     LaunchedEffect(frameHost.frame) {
         frameHost.frame?.let { bitmap ->
             if (shouldSkipBitmapCopy(
@@ -255,39 +275,30 @@ fun GameGlView(
             .background(AtomicColors.charcoal),
         contentAlignment = Alignment.Center,
     ) {
-        if (useGl && !renderer.glFailed) {
-            AndroidView(
-                factory = { ctx ->
-                    runCatching {
-                        val glRenderer = AtomicGlRenderer(ctx.applicationContext, renderer)
-                        renderer.glRenderer = glRenderer
-                        GLSurfaceView(ctx).apply {
-                            setEGLContextClientVersion(3)
-                            setEGLConfigChooser(8, 8, 8, 8, 0, 0)
-                            preserveEGLContextOnPause = true
-                            setRenderer(glRenderer)
-                            renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
-                            renderer.attachGlView(this)
-                        }
-                    }.getOrElse {
-                        // No GLES 3.0 on this device (or view creation
-                        // failed): fall back to the Compose Image path.
-                        Handler(Looper.getMainLooper()).post { useGl = false }
-                        android.view.View(ctx)
+        AndroidView(
+            factory = { ctx ->
+                runCatching {
+                    val glRenderer = AtomicGlRenderer(ctx.applicationContext, renderer)
+                    renderer.glRenderer = glRenderer
+                    GLSurfaceView(ctx).apply {
+                        setEGLContextClientVersion(3)
+                        setEGLConfigChooser(8, 8, 8, 8, 0, 0)
+                        preserveEGLContextOnPause = true
+                        setRenderer(glRenderer)
+                        renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
+                        renderer.attachGlView(this)
                     }
-                },
-                onRelease = { view -> if (view is GLSurfaceView) view.onPause() },
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            frameHost.frame?.let {
-                Image(
-                    bitmap = it.asImageBitmap(),
-                    contentDescription = "Game picture",
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-        }
+                }.getOrElse {
+                    // No GLES 3.0 on this device (or view creation
+                    // failed): no fallback picture (alpha.38) — the
+                    // player shows the error instead.
+                    Handler(Looper.getMainLooper()).post { onGlError(glFailureMessage(GlFailureKind.VIEW_CREATION)) }
+                    android.view.View(ctx)
+                }
+            },
+            onRelease = { view -> if (view is GLSurfaceView) view.onPause() },
+            modifier = Modifier.fillMaxSize(),
+        )
     }
 }
 
@@ -342,7 +353,18 @@ fun GameScreen(
                     Benchmark.recordPresented(System.nanoTime())
                 }
             },
-            onState = { state -> mainHandler.post { sessionState = state } },
+            onState = { state ->
+                mainHandler.post {
+                    // Alpha.38: a shown GL error is never overwritten
+                    // by the session's later Idle — stop() (called
+                    // from the error path) reports Idle when its
+                    // background teardown finishes, and that post
+                    // must not clear the error screen. No legitimate
+                    // transition leaves Error: the only way out is
+                    // Back to the library.
+                    if (sessionState !is SessionState.Error) sessionState = state
+                }
+            },
             // Per-layer framebuffers (Phase 2.1): the session reads
             // the resolved preset each frame, so a preset resolved
             // after construction still applies. Layers are handed
@@ -411,7 +433,11 @@ fun GameScreen(
     // running (no-op, as before); when booted fires start(), the
     // loop already reports Paused instead of Running when paused.
     LaunchedEffect(booted) {
-        if (booted) session.start()
+        // Alpha.38: never start after a GL view-creation failure —
+        // the error is already showing (the view factory runs during
+        // composition, before this effect), and starting would play
+        // audio behind it with no picture.
+        if (booted && sessionState !is SessionState.Error) session.start()
     }
 
     // Alpha.32: the controls are always on screen — the 3 s auto-hide
@@ -447,6 +473,17 @@ fun GameScreen(
                 PlayerBackAction.PAUSE -> session.pause()
                 PlayerBackAction.RESUME -> session.resume()
             }
+        }
+    }
+    // Alpha.38: the GL chain failed — show the honest error and
+    // stop the session, so there is no sound without a picture.
+    // Remembered once, like onPauseToggle: GameGlView's effect and
+    // view factory capture it, and a fresh lambda per recomposition
+    // could go stale there.
+    val onGlError = remember {
+        { message: String ->
+            sessionState = SessionState.Error(message)
+            session.stop()
         }
     }
     // Alpha.36 (back-gesture rule): system Back in the player
@@ -498,7 +535,7 @@ fun GameScreen(
         if (!booted) {
             LogoSweepBoot(onDone = { booted = true })
         } else {
-            GameGlView(frameHost = frameHost, renderer = renderer)
+            GameGlView(frameHost = frameHost, renderer = renderer, onGlError = onGlError)
             // Alpha.32: the overlay is always on screen — no auto-hide,
             // no tap-to-show. The game area has no tap handler at all,
             // so a missed button paints no ripple and pops nothing in.
@@ -591,12 +628,11 @@ private fun BenchmarkLiveLine(modifier: Modifier = Modifier) {
  * Benchmark capture from the pause screen (alpha.29).
  *
  * Captures used to start only from the Developer screen, before
- * booting a game — so the first frames ran on the plain-bitmap
- * fallback before the layer path engaged, and the capture straddled
- * two draw paths (chain plain-bitmap at Start, layer chain at
- * finish, with a 106 ms presented stall where the path switched).
- * Starting mid-game, with the layer path already up, gives a clean
- * 600-frame capture on one picture. The capture records once play
+ * booting a game — so the first frames ran before the layer path
+ * engaged, and the capture straddled two draw paths (no GL chain at
+ * Start, layer chain at finish, with a 106 ms presented stall where
+ * the picture path switched). Starting mid-game, with the layer path
+ * already up, gives a clean 600-frame capture on one picture. The capture records once play
  * resumes (frames are only delivered while the game is running);
  * it finishes by itself after 600 frames, and the result can be
  * exported here without leaving the game. No auto-start, no

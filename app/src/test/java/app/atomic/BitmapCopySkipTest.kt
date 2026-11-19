@@ -45,7 +45,7 @@ class BitmapCopySkipTest {
         assertEquals(1, skips)
     }
 
-    // Layers off: always copy — the fallback picture reads the
+    // Layers off: always copy — the Phase 1 chain reads the
     // bitmap every frame.
     @Test
     fun layersOffAlwaysCopies() {
@@ -60,7 +60,7 @@ class BitmapCopySkipTest {
 
     // No GL renderer bound yet (before the first frame's view
     // exists): always copy — the first frames must land in the
-    // fallback slots.
+    // pending slot, so the chain draws them once the view exists.
     @Test
     fun noGlRendererAlwaysCopies() {
         for (glFailed in booleanArrayOf(false, true)) {
@@ -70,8 +70,10 @@ class BitmapCopySkipTest {
         }
     }
 
-    // GL chain failed: always copy — the fallback picture is showing
-    // and reads the bitmap.
+    // GL chain failed: always copy — the chain draws nothing (the
+    // player shows the error and stops the session), so a frame
+    // already in flight still copies instead of being skipped into
+    // a slot nothing reads.
     @Test
     fun glFailedAlwaysCopies() {
         for (pending in booleanArrayOf(false, true)) {
