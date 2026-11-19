@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.38
+# Atomic 0.1.0-alpha.39
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -95,10 +95,30 @@ imports refuse files over 64 MB instead of loading them whole, two
 different games sharing a title no longer overwrite each other, and
 a damaged library entry no longer takes down the whole list. The
 picture is unchanged. Alpha.32 keeps the player controls on screen at all times: the overlay no longer fades away a few seconds after the last touch, and the game area no longer responds to taps at all — so a missed button no longer paints a ripple over the picture or pops the controls back in. The picture is unchanged.
-Alpha.33 is a stability release for the session lifecycle and the player: the volume slider now actually changes the volume, and the system Back button returns to the library instead of leaving the app. The picture is unchanged. Alpha.34 locks the whole app into landscape mode: the library, the player, and Settings stay landscape either way round, so the app no longer rotates to portrait. The picture is unchanged. Alpha.35 turns per-layer framebuffers on by default: a fresh install now plays the full custom remaster mode — the layer chain — without touching any toggle. The picture is unchanged for anyone who already had layers on. Alpha.36 changes what the system Back button does: in a game it now pauses and resumes instead of leaving for the library, and in the library it takes two presses within two seconds to close the app. The picture is unchanged. Alpha.37 adds a crash report to Settings: when the app dies on an uncaught exception, reopening it and going to Settings shows the time and the stack trace of the last crash, with a Clear button — and when nothing has crashed it says so plainly, with the note that a force-stop or swipe-away kill leaves no report. The picture is unchanged. Alpha.38 removes the plain-bitmap fallback: if the graphics layer cannot start, or fails while a game is running, the player now says so with an error screen instead of quietly showing the old picture. The picture is unchanged.
+Alpha.33 is a stability release for the session lifecycle and the player: the volume slider now actually changes the volume, and the system Back button returns to the library instead of leaving the app. The picture is unchanged. Alpha.34 locks the whole app into landscape mode: the library, the player, and Settings stay landscape either way round, so the app no longer rotates to portrait. The picture is unchanged. Alpha.35 turns per-layer framebuffers on by default: a fresh install now plays the full custom remaster mode — the layer chain — without touching any toggle. The picture is unchanged for anyone who already had layers on. Alpha.36 changes what the system Back button does: in a game it now pauses and resumes instead of leaving for the library, and in the library it takes two presses within two seconds to close the app. The picture is unchanged. Alpha.37 adds a crash report to Settings: when the app dies on an uncaught exception, reopening it and going to Settings shows the time and the stack trace of the last crash, with a Clear button — and when nothing has crashed it says so plainly, with the note that a force-stop or swipe-away kill leaves no report. The picture is unchanged. Alpha.38 removes the plain-bitmap fallback: if the graphics layer cannot start, or fails while a game is running, the player now says so with an error screen instead of quietly showing the old picture. The picture is unchanged. Alpha.39 rebuilds the
+player's touch overlay from Poing!'s controls, restyled indigo on
+charcoal: a D-pad or a virtual stick (your choice per game), A/B,
+L/R, Start/Select, haptics with a strength slider, a layout
+editor that lets you move and resize every control, and optional
+fast-forward, slow-motion, and rewind buttons (hidden by default)
+plus a per-game Racing mode — all without touching the picture.
 
 ## New features
 
+- Rebuilt touch overlay, restyled indigo on charcoal: the D-pad,
+  A/B, L/R, Start/Select, and a virtual stick (Settings → Controls
+  switches the left side between D-pad and stick, per game if you
+  like) now sit on flat charcoal with indigo highlights, and every
+  control can be moved and resized in the layout editor (Paused →
+  Move controls) — changes are a draft until you press Done, so
+  Back discards them, and a per-game layout is remembered for that
+  game. Haptics are on by default with a strength slider, the stick
+  has an adjustable dead zone and optional proportional steering
+  (a half-tilted stick pulses the direction instead of holding it),
+  and fast-forward (2x/3x/4x), slow-motion, and rewind buttons can
+  be shown from Settings → Controls — all three hidden by default.
+  A per-game Racing mode in the editor switches the game to the
+  stick with a wider dead zone. The picture is unchanged.
 - Debanding for background layers (behind a new
   "Debanding" toggle in Settings, on by default): when
   per-layer framebuffers are on, a true gradient on a text

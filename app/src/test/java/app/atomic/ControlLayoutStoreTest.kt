@@ -1,0 +1,131 @@
+package app.atomic
+
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+// Alpha.39 — the control-layout store: three-tier resolution,
+// per-field fallback, sidecars, and the clear-override rule
+// (audit bug 9: clear wipes the sidecars too).
+class ControlLayoutStoreTest {
+
+    private fun freshStore(): Pair<ControlLayoutStore, File> {
+        val dir = createTempDir("atomic-layout-test")
+        return ControlLayoutStore(dir) to dir
+    }
+
+    @Test
+    fun `missing files resolve to the factory default`() {
+        val (store, _) = freshStore()
+        assertEquals(ControlLayout.DEFAULT, store.loadForGame("abc"))
+        assertEquals(ControlLayout.DEFAULT, store.loadDefault())
+        assertFalse(store.hasOverride("abc"))
+        assertFalse(store.hasDefault())
+        assertNull(store.leftControlOverride("abc"))
+        assertNull(store.stickDeadZoneOverridePct("abc"))
+        assertNull(store.proportionalSteeringOverride("abc"))
+    }
+
+    @Test
+    fun `save load round trip preserves positions sizes and opacity`() {
+        val (store, _) = freshStore()
+        val layout = ControlLayout.DEFAULT
+            .moved(ControlId.A, 0.8f, 0.4f, grouped = false)
+            .resized(ControlId.B, 80, grouped = false)
+            .withOpacity(75)
+        store.save("abc", layout)
+        assertEquals(layout, store.load("abc"))
+        assertTrue(store.hasOverride("abc"))
+    }
+
+    @Test
+    fun `bad values fall back per field, never stranding a control`() {
+        val (store, dir) = freshStore()
+        File(dir, "abc.properties").writeText(
+            "a.cx=banana\na.cy=2.5\na.size=zzz\nopacity=nope\n",
+        )
+        val loaded = store.load("abc")
+        val def = ControlLayout.DEFAULT.control(ControlId.A)
+        assertEquals(def.cx, loaded.control(ControlId.A).cx, 0.001f)
+        // cy 2.5 parses but clamps to the screen edge.
+        assertEquals(0.97f, loaded.control(ControlId.A).cy, 0.001f)
+        assertEquals(def.sizeDp, loaded.control(ControlId.A).sizeDp)
+        assertEquals(100, loaded.opacity)
+    }
+
+    @Test
+    fun `three tier resolution - game wins, then default, then factory`() {
+        val (store, _) = freshStore()
+        val gameLayout = ControlLayout.DEFAULT.withOpacity(80)
+        val defaultLayout = ControlLayout.DEFAULT.withOpacity(60)
+        store.saveDefault(defaultLayout)
+        assertEquals(defaultLayout, store.loadForGame("abc"))
+        store.save("abc", gameLayout)
+        assertEquals(gameLayout, store.loadForGame("abc"))
+        store.clearOverride("abc")
+        assertEquals(defaultLayout, store.loadForGame("abc"))
+        store.clearDefault()
+        assertEquals(ControlLayout.DEFAULT, store.loadForGame("abc"))
+    }
+
+    @Test
+    fun `sidecars round trip and resolve over the global value`() {
+        val (store, _) = freshStore()
+        store.setLeftControlOverride("abc", LeftControl.STICK)
+        store.setStickDeadZoneOverridePct("abc", 30)
+        store.setProportionalSteeringOverride("abc", true)
+        assertEquals(LeftControl.STICK, store.leftControlOverride("abc"))
+        assertEquals(30, store.stickDeadZoneOverridePct("abc"))
+        assertEquals(true, store.proportionalSteeringOverride("abc"))
+        assertEquals(LeftControl.STICK, store.resolvedLeftControl("abc", LeftControl.DPAD))
+        assertEquals(30, store.resolvedStickDeadZonePct("abc", 22))
+        assertEquals(true, store.resolvedProportionalSteering("abc", false))
+        // No override: the global wins.
+        assertEquals(LeftControl.DPAD, store.resolvedLeftControl("xyz", LeftControl.DPAD))
+        assertEquals(22, store.resolvedStickDeadZonePct("xyz", 22))
+        assertEquals(false, store.resolvedProportionalSteering("xyz", false))
+        // Clearing one sidecar leaves the others.
+        store.setLeftControlOverride("abc", null)
+        assertNull(store.leftControlOverride("abc"))
+        assertEquals(30, store.stickDeadZoneOverridePct("abc"))
+    }
+
+    @Test
+    fun `sidecar garbage reads as no override`() {
+        val (store, dir) = freshStore()
+        File(dir, "abc.leftcontrol").writeText("sideways")
+        File(dir, "abc.stickdeadzone").writeText("wide")
+        File(dir, "abc.propsteering").writeText("maybe")
+        assertNull(store.leftControlOverride("abc"))
+        assertNull(store.stickDeadZoneOverridePct("abc"))
+        assertNull(store.proportionalSteeringOverride("abc"))
+    }
+
+    @Test
+    fun `out of range dead zone overrides are ignored`() {
+        val (store, _) = freshStore()
+        store.setStickDeadZoneOverridePct("abc", 99)
+        assertNull(store.stickDeadZoneOverridePct("abc"))
+        store.setStickDeadZoneOverridePct("abc", 50)
+        assertEquals(50, store.stickDeadZoneOverridePct("abc"))
+    }
+
+    @Test
+    fun `clearOverride deletes the layout and all three sidecars`() {
+        val (store, dir) = freshStore()
+        store.save("abc", ControlLayout.DEFAULT.withOpacity(80))
+        store.setLeftControlOverride("abc", LeftControl.STICK)
+        store.setStickDeadZoneOverridePct("abc", 30)
+        store.setProportionalSteeringOverride("abc", true)
+        store.clearOverride("abc")
+        assertFalse(File(dir, "abc.properties").exists())
+        assertFalse(File(dir, "abc.leftcontrol").exists())
+        assertFalse(File(dir, "abc.stickdeadzone").exists())
+        assertFalse(File(dir, "abc.propsteering").exists())
+        assertEquals(ControlLayout.DEFAULT, store.loadForGame("abc"))
+        assertEquals(LeftControl.DPAD, store.resolvedLeftControl("abc", LeftControl.DPAD))
+    }
+}

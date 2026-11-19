@@ -347,6 +347,18 @@ class PlayerSession(
     private val onTiles: (TileFrame) -> Unit = {},
     private val onAffine: (AffineFrame) -> Unit = {},
     private val onFrameComplete: () -> Unit = {},
+    // Alpha.39 — whether the rewind control is visible for this
+    // game (snapshotted at construction, like the overlay's own
+    // copy). The rewind ring is only captured when it is true:
+    // with the control hidden (the default) the snapshots could
+    // never be used, so capturing one every second was pure waste.
+    private val rewindControlVisible: Boolean = false,
+    // Alpha.39 — proportional steering for this game at start:
+    // the per-game override when it has one, otherwise the global
+    // switch. The editor's Done pushes a later change through
+    // [setProportionalSteering]. Volatile: written by the UI
+    // thread, read by the emu loop once per step.
+    proportionalSteering: Boolean = false,
 ) {
     private val store = AtomicStore(context.filesDir)
     private val systemDir = File(context.filesDir, "system").apply { mkdirs() }
@@ -376,6 +388,55 @@ class PlayerSession(
     private val paused = AtomicBoolean(false)
     private val inputMask = AtomicInteger(0)
     private val coreReady = AtomicBoolean(false)
+
+    // Alpha.39 — proportional steering state, written by the UI
+    // thread (the stick control), read by the emu loop once per
+    // frame. @Volatile throughout: a stale deflection would pulse
+    // the wrong duty, and a stale mask would gate the wrong bits.
+    // The pulse state machine itself lives on the emu thread
+    // only, next to the step counter it advances.
+    @Volatile
+    private var stickMask: Int = 0
+    @Volatile
+    private var stickDeflection: Float = 0f
+    @Volatile
+    private var steeringEnabled: Boolean = proportionalSteering
+    private val steeringPulse = SteeringPulse()
+
+    // Alpha.39 — the play speed (FF / slow motion), written by
+    // the UI thread, read by the emu loop once per frame for its
+    // pacing. The audio-discard flag follows it: the loop applies
+    // a speed change to the core exactly once (see
+    // lastAppliedSpeed), never per frame.
+    @Volatile
+    private var playSpeed: PlaySpeed = PlaySpeed.NORMAL
+    private var lastAppliedSpeed: PlaySpeed = PlaySpeed.NORMAL
+
+    // Alpha.39 — the last mask actually pushed to the core. The
+    // emu loop is the single pusher of the (possibly pulsed) mask
+    // (audit bug 1): a push happens only when the mask changed,
+    // so a steady hold costs no JNI call per frame.
+    private var lastPushedMask: Int = -1
+
+    // Alpha.39 — the rewind ring: one serialized state a second
+    // while the game runs and the control is visible (30 snapshots
+    // = 30 seconds). Captured on the emu thread, between frames —
+    // no frame in flight there, so the serialize is safe. The ring
+    // is in-memory only: quitting never writes it, and a state
+    // load clears it — the future diverges there.
+    private val rewindBuffer = RewindBuffer()
+    private var framesSinceRewindCapture = 0
+    @Volatile
+    private var rewinding = false
+
+    /**
+     * The serialized-state size for the loaded game, cached once
+     * after load. The size is stable per game, and measuring it
+     * costs a full throwaway serialize — so calling it per
+     * snapshot would double the work. 0 when unknown.
+     */
+    private var rewindSerializeSize = 0
+    private var rewindScratch = ByteArray(0)
 
     // F15 (alpha.33): cross-thread fields. audioThread is assigned
     // on the emu thread, audioTrack on the audio thread, both read
@@ -571,6 +632,9 @@ class PlayerSession(
     fun resume() {
         if (!running.get()) return
         paused.set(false)
+        // Alpha.39 — the steering pulse restarts on resume, so a
+        // stale step never gates the first frame back.
+        steeringPulse.reset()
         // Audio resume (alpha.33): restart the paused track, same
         // guards as pause() — a track error here must never break
         // the resume itself.
@@ -726,12 +790,164 @@ class PlayerSession(
         }
     }
 
-    /** Sets the held-buttons mask from the touch overlay. */
+    /**
+     * Sets the held-buttons mask from the touch overlay. Store-only
+     * (alpha.39, audit bug 1): the emu loop is the single pusher of
+     * the (possibly pulsed) mask to the core, once per frame. The
+     * old direct push let a UI-thread setInput interleave between
+     * the loop's pulsed push and nativeRunFrame, so with steering
+     * on a slight push's full-strength direction could be the value
+     * a frame saw — a 1-frame full-steer blip per input change.
+     * The mask is stored first and the loop pushes it after a
+     * successful load, so nothing is lost by waiting; at most one
+     * frame (~17 ms) of latency is added, and a steady hold costs
+     * no JNI call at all (see pushInputForFrame).
+     */
     fun setInput(mask: Int) {
         inputMask.set(mask)
-        if (coreReady.get()) {
+    }
+
+    /**
+     * The stick's live state (alpha.39, proportional steering):
+     * the direction mask the stick reports plus its normalised
+     * deflection t. Written by the UI thread on every knob move
+     * and on release; read by the emu loop once per frame.
+     */
+    fun setStickState(mask: Int, deflection: Float) {
+        stickMask = mask
+        stickDeflection = deflection
+    }
+
+    /**
+     * Proportional steering in effect for this game, after the
+     * constructor snapshot. Called from the layout editor's Done
+     * when the per-game override changes mid-session; the game is
+     * paused there, so the loop picks the new value up on resume
+     * with the pulse counter restarted.
+     */
+    fun setProportionalSteering(enabled: Boolean) {
+        steeringEnabled = enabled
+        steeringPulse.reset()
+    }
+
+    /**
+     * The play speed in effect (alpha.39): fast-forward while the
+     * FF button is held, slow motion while the 0.5x toggle is on,
+     * else normal. The emu loop paces on it and applies the audio
+     * discard once per change. Note for the benchmark: a capture
+     * taken while the speed is not normal measures the speed, not
+     * the device — delivery runs at 2x/3x/4x or 0.5x by design, so
+     * the gate numbers from such a capture are meaningless.
+     */
+    fun setPlaySpeed(speed: PlaySpeed) {
+        playSpeed = speed
+    }
+
+    /**
+     * Push the (possibly pulsed) mask to the core, once per frame
+     * and only when it changed (alpha.39, audit bug 1). Called by
+     * the emu loop before nativeRunFrame — never by the UI thread.
+     * The audio-discard flag follows the play speed here too,
+     * applied exactly once per change.
+     */
+    private fun pushInputForFrame() {
+        if (!coreReady.get()) return
+        if (playSpeed != lastAppliedSpeed) {
+            runCatching { Bridge.nativeSetAudioDiscard(playSpeed != PlaySpeed.NORMAL) }
+            lastAppliedSpeed = playSpeed
+        }
+        val mask = steeringPulse.maskForFrame(inputMask.get(), stickMask, stickDeflection, steeringEnabled)
+        if (mask != lastPushedMask) {
+            lastPushedMask = mask
             runCatching { Bridge.nativeSetInput(mask) }
         }
+    }
+
+    /** Snapshots held for rewind (0 when the game just started, or the control is hidden). */
+    fun rewindSize(): Int = rewindBuffer.size
+
+    /**
+     * Serialize the core state exactly once into the reusable
+     * scratch and return an owned copy, or null. Only on the emu
+     * thread between frames, or while paused — never racing a
+     * frame. The size comes from the cache, and the bridge writes
+     * straight into the array. If the state outgrew the cached
+     * size, the cache is re-measured once and the serialize
+     * retried.
+     */
+    private fun serializeForRewind(): ByteArray? {
+        if (rewindSerializeSize <= 0) {
+            rewindSerializeSize = runCatching { Bridge.nativeSerializeSize() }.getOrDefault(0)
+            if (rewindSerializeSize <= 0) return null
+        }
+        if (rewindScratch.size != rewindSerializeSize) rewindScratch = ByteArray(rewindSerializeSize)
+        if (runCatching { Bridge.nativeSerialize(rewindScratch) }.getOrDefault(false)) {
+            return rewindScratch.copyOf()
+        }
+        // The state outgrew the cached size: re-measure once and retry.
+        rewindSerializeSize = runCatching { Bridge.nativeSerializeSize() }.getOrDefault(0)
+        if (rewindSerializeSize <= 0) return null
+        if (rewindScratch.size != rewindSerializeSize) rewindScratch = ByteArray(rewindSerializeSize)
+        if (!runCatching { Bridge.nativeSerialize(rewindScratch) }.getOrDefault(false)) return null
+        return rewindScratch.copyOf()
+    }
+
+    /**
+     * Capture one rewind snapshot. Only on the emu thread,
+     * between frames — never call it from the UI thread. Only
+     * when the control is visible: with it hidden the snapshots
+     * could never be used.
+     */
+    private fun captureRewindSnapshot() {
+        if (!rewindControlVisible) return
+        val state = serializeForRewind() ?: return
+        rewindBuffer.push(state)
+    }
+
+    /**
+     * Start rewinding: pause the loop and hold the game still for
+     * [stepRewind]. False when there is nothing to rewind to, or
+     * the game is already paused — the rewind control only runs
+     * while playing.
+     */
+    fun startRewind(): Boolean {
+        if (!coreReady.get() || !running.get() || paused.get()) return false
+        if (rewindBuffer.isEmpty) return false
+        pause()
+        rewinding = true
+        return true
+    }
+
+    /**
+     * Step one snapshot back: unserialize the newest snapshot.
+     * Only while rewinding — the loop is paused, so no frame races
+     * the unserialize. A failed unserialize leaves the snapshot in
+     * place for a retry. False when the ring is empty or the game
+     * is not rewinding.
+     */
+    fun stepRewind(): Boolean {
+        if (!coreReady.get() || !paused.get() || !rewinding) return false
+        val snapshot = rewindBuffer.peek() ?: return false
+        if (!runCatching { Bridge.nativeUnserialize(snapshot.state) }.getOrDefault(false)) return false
+        rewindBuffer.pop()
+        return true
+    }
+
+    /** Stop rewinding and resume from the rewound state. A no-op when not rewinding. */
+    fun endRewind() {
+        if (!rewinding) return
+        rewinding = false
+        resume()
+    }
+
+    /**
+     * Drop out of rewinding WITHOUT resuming (a pause from the
+     * pause menu or the backgrounding observer while a rewind
+     * hold is active): the stepping loop stops, and the game stays
+     * paused. A later RW press starts a fresh rewind.
+     */
+    fun cancelRewind() {
+        rewinding = false
     }
 
     /** Saves a state into slot [slot] (0..3). False on any failure. */
@@ -746,12 +962,14 @@ class PlayerSession(
         }.getOrDefault(false)
     }
 
-    /** Loads a state from slot [slot]. False on any failure. */
+    /** Loads a state from slot [slot]. False on any failure. A successful load clears the rewind ring — the future diverges there (alpha.39). */
     fun loadState(slot: Int): Boolean {
         if (!coreReady.get()) return false
         return runCatching {
             val data = store.loadStateFile(sha, slot) ?: return false
-            Bridge.nativeUnserialize(data)
+            val ok = Bridge.nativeUnserialize(data)
+            if (ok) rewindBuffer.clear()
+            ok
         }.getOrDefault(false)
     }
 
@@ -836,6 +1054,11 @@ class PlayerSession(
             val frameStart = System.nanoTime()
             if (!paused.get()) {
                 runCatching {
+                    // Alpha.39 (audit bug 1): the emu loop is the
+                    // single pusher of the input mask — the
+                    // (possibly pulsed) mask reaches the core here,
+                    // once per frame, before the frame runs.
+                    pushInputForFrame()
                     Bridge.nativeRunFrame()
                     if (Bridge.nativeGetFrame(pixels, dims)) {
                         val bitmap = frameBitmaps[backBuffer]
@@ -881,11 +1104,28 @@ class PlayerSession(
                         // one render for this frame, when the
                         // Bitmap has also landed.
                         onFrameComplete()
+                        // Alpha.39 — rewind: one snapshot a second
+                        // while the game runs and the control is
+                        // visible (30 snapshots = 30 seconds). The
+                        // capture happens here, between frames — no
+                        // frame in flight, so the serialize is safe.
+                        if (rewindControlVisible) {
+                            framesSinceRewindCapture++
+                            if (framesSinceRewindCapture >= RewindBuffer.CAPTURE_EVERY_FRAMES) {
+                                framesSinceRewindCapture = 0
+                                captureRewindSnapshot()
+                            }
+                        }
                     }
                 }
             }
             val spent = System.nanoTime() - frameStart
-            val remaining = frameNanos - spent
+            // Alpha.39 — the pace follows the play speed: FF
+            // divides the interval (2x runs two frames in the time
+            // of one), slow motion doubles it. The interval is
+            // recomputed every frame, so a speed change takes
+            // effect on the next frame, not the next game.
+            val remaining = PlaySpeed.speedAdjustedIntervalNs(frameNanos, playSpeed) - spent
             if (remaining > 0) {
                 try {
                     Thread.sleep(remaining / 1_000_000, (remaining % 1_000_000).toInt())

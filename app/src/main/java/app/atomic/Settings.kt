@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 
 // Atomic — settings, licences, about, developer.
 //
@@ -50,6 +51,64 @@ const val CORE_PIN = "f705b5d69e88116326124ead0fa6bd2ecbd2aa41"
 const val CORE_VERSION = "mGBA 0.11.0"
 const val CORE_FORK_URL = "https://github.com/DocBobert6/mgba"
 const val APP_VERSION = "0.1.0-alpha.38"
+
+/**
+ * Overlay control settings (alpha.39): every control key and its
+ * factory default, in one place. Pure Kotlin, no Android APIs, so
+ * the reset coverage pins in the tests: [RESET_VALUES] is the
+ * single source of truth for [SettingsStore.resetControlsToDefaults]
+ * — the reset iterates this map, so it cannot silently omit a
+ * field the way Poing!'s "Reset player settings" omitted five
+ * (audit bug 8). A new control setting must be added here to be
+ * resettable; the test asserts the map holds every documented
+ * control key.
+ */
+object ControlSettings {
+    const val KEY_HAPTICS_ENABLED = "haptics_enabled"
+    const val KEY_HAPTIC_STRENGTH = "haptic_strength"
+    const val KEY_LEFT_CONTROL = "left_control"
+    const val KEY_STICK_DEAD_ZONE_PCT = "stick_dead_zone_pct"
+    const val KEY_PROPORTIONAL_STEERING = "proportional_steering"
+    const val KEY_FF_VISIBLE = "ff_visible"
+    const val KEY_FF_SPEED = "ff_speed"
+    const val KEY_SLOW_VISIBLE = "slow_visible"
+    const val KEY_REWIND_VISIBLE = "rewind_visible"
+    const val KEY_RACING_GLOBAL = "racing_global"
+    const val KEY_EDITOR_SNAP = "editor_snap"
+    const val KEY_EDITOR_TOGETHER = "editor_together"
+
+    const val DEFAULT_HAPTICS_ENABLED = true
+    const val DEFAULT_HAPTIC_STRENGTH = 100
+    const val DEFAULT_LEFT_CONTROL = "dpad"
+    const val DEFAULT_STICK_DEAD_ZONE_PCT = 22
+    const val DEFAULT_PROPORTIONAL_STEERING = false
+    const val DEFAULT_FF_VISIBLE = false
+    const val DEFAULT_FF_SPEED = 2
+    const val DEFAULT_SLOW_VISIBLE = false
+    const val DEFAULT_REWIND_VISIBLE = false
+    const val DEFAULT_RACING_GLOBAL = false
+    const val DEFAULT_EDITOR_SNAP = true
+    const val DEFAULT_EDITOR_TOGETHER = true
+
+    /** Every control key, mapped to its factory default. The reset iterates this map. */
+    val RESET_VALUES: Map<String, Any> = mapOf(
+        KEY_HAPTICS_ENABLED to DEFAULT_HAPTICS_ENABLED,
+        KEY_HAPTIC_STRENGTH to DEFAULT_HAPTIC_STRENGTH,
+        KEY_LEFT_CONTROL to DEFAULT_LEFT_CONTROL,
+        KEY_STICK_DEAD_ZONE_PCT to DEFAULT_STICK_DEAD_ZONE_PCT,
+        KEY_PROPORTIONAL_STEERING to DEFAULT_PROPORTIONAL_STEERING,
+        KEY_FF_VISIBLE to DEFAULT_FF_VISIBLE,
+        KEY_FF_SPEED to DEFAULT_FF_SPEED,
+        KEY_SLOW_VISIBLE to DEFAULT_SLOW_VISIBLE,
+        KEY_REWIND_VISIBLE to DEFAULT_REWIND_VISIBLE,
+        KEY_RACING_GLOBAL to DEFAULT_RACING_GLOBAL,
+        KEY_EDITOR_SNAP to DEFAULT_EDITOR_SNAP,
+        KEY_EDITOR_TOGETHER to DEFAULT_EDITOR_TOGETHER,
+    )
+
+    /** A stored FF speed (2, 3 or 4) as a PlaySpeed; anything else is normal speed. */
+    fun ffSpeedFromStored(stored: Int): PlaySpeed = PlaySpeed.fromMultiplier(stored)
+}
 
 /** Global settings, backed by SharedPreferences. */
 class SettingsStore(context: Context) {
@@ -151,6 +210,112 @@ class SettingsStore(context: Context) {
         get() = prefs.getInt(KEY_VOLUME, 80).coerceIn(0, 100)
         set(value) = prefs.edit().putInt(KEY_VOLUME, value.coerceIn(0, 100)).apply()
 
+    // ---- Overlay controls (alpha.39) ----
+    //
+    // The touch overlay's global settings. Per-game overrides live
+    // in the control-layout store (sidecar files), not here. Every
+    // setting applies on the next game launch, like the display
+    // settings — the player snapshots them when a game starts.
+    // Defaults are the audit's recommended ones (audit §5):
+    // D-pad; haptics ON, strength 100; stick dead zone 22%;
+    // steering OFF; FF / slow motion / rewind hidden; FF speed 2x.
+
+    /** Haptics on/off (global). Default ON. */
+    var hapticsEnabled: Boolean
+        get() = prefs.getBoolean(ControlSettings.KEY_HAPTICS_ENABLED, ControlSettings.DEFAULT_HAPTICS_ENABLED)
+        set(value) = prefs.edit().putBoolean(ControlSettings.KEY_HAPTICS_ENABLED, value).apply()
+
+    /** Haptic strength, 0..100. Default 100; 0 is silent, like the toggle off. */
+    var hapticStrength: Int
+        get() = prefs.getInt(ControlSettings.KEY_HAPTIC_STRENGTH, ControlSettings.DEFAULT_HAPTIC_STRENGTH).coerceIn(0, 100)
+        set(value) = prefs.edit().putInt(ControlSettings.KEY_HAPTIC_STRENGTH, value.coerceIn(0, 100)).apply()
+
+    /** The control in the left-hand slot, globally. Default D-pad. */
+    var leftControl: LeftControl
+        get() = leftControlFromName(prefs.getString(ControlSettings.KEY_LEFT_CONTROL, ControlSettings.DEFAULT_LEFT_CONTROL))
+        set(value) = prefs.edit().putString(ControlSettings.KEY_LEFT_CONTROL, value.name.lowercase()).apply()
+
+    /** Joystick dead zone, 0..50 percent. Default 22. The D-pad keeps its own fixed 0.22. */
+    var stickDeadZonePct: Int
+        get() = prefs.getInt(ControlSettings.KEY_STICK_DEAD_ZONE_PCT, ControlSettings.DEFAULT_STICK_DEAD_ZONE_PCT)
+            .coerceIn(StickInput.DEAD_ZONE_MIN_PCT, StickInput.DEAD_ZONE_MAX_PCT)
+        set(value) = prefs.edit().putInt(
+            ControlSettings.KEY_STICK_DEAD_ZONE_PCT,
+            value.coerceIn(StickInput.DEAD_ZONE_MIN_PCT, StickInput.DEAD_ZONE_MAX_PCT),
+        ).apply()
+
+    /** Proportional steering (stick-only), globally. Default OFF — opt-in per racing game. */
+    var proportionalSteering: Boolean
+        get() = prefs.getBoolean(ControlSettings.KEY_PROPORTIONAL_STEERING, ControlSettings.DEFAULT_PROPORTIONAL_STEERING)
+        set(value) = prefs.edit().putBoolean(ControlSettings.KEY_PROPORTIONAL_STEERING, value).apply()
+
+    /** Fast-forward button visible in the overlay. Default OFF (hidden). */
+    var ffVisible: Boolean
+        get() = prefs.getBoolean(ControlSettings.KEY_FF_VISIBLE, ControlSettings.DEFAULT_FF_VISIBLE)
+        set(value) = prefs.edit().putBoolean(ControlSettings.KEY_FF_VISIBLE, value).apply()
+
+    /** Fast-forward speed multiplier (2, 3 or 4). Default 2. */
+    var ffSpeed: Int
+        get() = prefs.getInt(ControlSettings.KEY_FF_SPEED, ControlSettings.DEFAULT_FF_SPEED)
+            .takeIf { it in 2..4 } ?: ControlSettings.DEFAULT_FF_SPEED
+        set(value) = prefs.edit().putInt(
+            ControlSettings.KEY_FF_SPEED,
+            value.takeIf { it in 2..4 } ?: ControlSettings.DEFAULT_FF_SPEED,
+        ).apply()
+
+    /**
+     * Slow-motion (0.5x) button visible in the overlay. Default OFF
+     * (hidden). A SEPARATE flag from FF (audit bug 7) — Poing!
+     * gated both on one toggle, so there was no way to show slow
+     * motion without fast-forward.
+     */
+    var slowVisible: Boolean
+        get() = prefs.getBoolean(ControlSettings.KEY_SLOW_VISIBLE, ControlSettings.DEFAULT_SLOW_VISIBLE)
+        set(value) = prefs.edit().putBoolean(ControlSettings.KEY_SLOW_VISIBLE, value).apply()
+
+    /** Rewind button visible in the overlay. Default OFF (hidden). */
+    var rewindVisible: Boolean
+        get() = prefs.getBoolean(ControlSettings.KEY_REWIND_VISIBLE, ControlSettings.DEFAULT_REWIND_VISIBLE)
+        set(value) = prefs.edit().putBoolean(ControlSettings.KEY_REWIND_VISIBLE, value).apply()
+
+    /**
+     * Racing mode, globally (audit §6, secondary): when ON, the
+     * three global defaults are the racing set (stick, 30% dead
+     * zone, steering on). When OFF, they are the factory defaults.
+     * Per-game opt-in lives in the layout editor and overrides
+     * this per game. Default OFF.
+     */
+    var racingGlobal: Boolean
+        get() = prefs.getBoolean(ControlSettings.KEY_RACING_GLOBAL, ControlSettings.DEFAULT_RACING_GLOBAL)
+        set(value) = prefs.edit().putBoolean(ControlSettings.KEY_RACING_GLOBAL, value).apply()
+
+    /** Layout editor: snap to the 8dp grid. Default ON. Persisted (audit bug 17). */
+    var editorSnap: Boolean
+        get() = prefs.getBoolean(ControlSettings.KEY_EDITOR_SNAP, ControlSettings.DEFAULT_EDITOR_SNAP)
+        set(value) = prefs.edit().putBoolean(ControlSettings.KEY_EDITOR_SNAP, value).apply()
+
+    /** Layout editor: move clusters together. Default ON. Persisted (audit bug 17). */
+    var editorTogether: Boolean
+        get() = prefs.getBoolean(ControlSettings.KEY_EDITOR_TOGETHER, ControlSettings.DEFAULT_EDITOR_TOGETHER)
+        set(value) = prefs.edit().putBoolean(ControlSettings.KEY_EDITOR_TOGETHER, value).apply()
+
+    /**
+     * Reset every overlay control setting to its factory default
+     * (audit bug 8). Iterates [ControlSettings.RESET_VALUES], so
+     * no field can be silently omitted — the map is the reset.
+     */
+    fun resetControlsToDefaults() {
+        val edit = prefs.edit()
+        for ((key, default) in ControlSettings.RESET_VALUES) {
+            when (default) {
+                is Boolean -> edit.putBoolean(key, default)
+                is Int -> edit.putInt(key, default)
+                is String -> edit.putString(key, default)
+            }
+        }
+        edit.apply()
+    }
+
     fun globalDefaults(): GlobalDisplayDefaults = GlobalDisplayDefaults(
         upscaler = upscaler,
         colorCorrection = colorCorrectionPercent / 100f,
@@ -206,6 +371,19 @@ fun SettingsScreen(
     var debandingEnabled by remember { mutableStateOf(settings.debandingEnabled) }
     var volume by remember { mutableFloatStateOf(settings.volumePercent.toFloat()) }
     var notice by remember { mutableStateOf<String?>(null) }
+    // Overlay controls (alpha.39): snapshot at screen open, like
+    // the display settings above. A change writes through to the
+    // store immediately and applies on the next game launch.
+    var hapticsEnabled by remember { mutableStateOf(settings.hapticsEnabled) }
+    var hapticStrength by remember { mutableFloatStateOf(settings.hapticStrength.toFloat()) }
+    var leftControl by remember { mutableStateOf(settings.leftControl) }
+    var stickDeadZone by remember { mutableFloatStateOf(settings.stickDeadZonePct.toFloat()) }
+    var steering by remember { mutableStateOf(settings.proportionalSteering) }
+    var ffVisible by remember { mutableStateOf(settings.ffVisible) }
+    var ffSpeed by remember { mutableStateOf(settings.ffSpeed) }
+    var slowVisible by remember { mutableStateOf(settings.slowVisible) }
+    var rewindVisible by remember { mutableStateOf(settings.rewindVisible) }
+    var racingGlobal by remember { mutableStateOf(settings.racingGlobal) }
 
     Column(
         modifier = modifier
@@ -353,6 +531,210 @@ fun SettingsScreen(
             onChange = { volume = it },
             onDone = { settings.volumePercent = volume.toInt() },
         )
+
+        SectionTitle("Controls")
+        ToggleRow(
+            label = "Haptics",
+            checked = hapticsEnabled,
+            onChange = {
+                hapticsEnabled = it
+                settings.hapticsEnabled = it
+            },
+        )
+        SliderRow(
+            label = "Haptic strength",
+            value = hapticStrength,
+            valueText = "${hapticStrength.toInt()}%",
+            onChange = { hapticStrength = it },
+            onDone = {
+                val stepped = ((hapticStrength / 5).roundToInt() * 5).coerceIn(0, 100)
+                hapticStrength = stepped.toFloat()
+                settings.hapticStrength = stepped
+            },
+        )
+        Text(
+            "A short click for every button — A/B full, Start/Select lighter, D-pad and stick tick on direction change, L/R click plus a low thud. 0 is silent, like the toggle off. Applies on the next launch.",
+            color = AtomicColors.muted,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        Text(
+            "Left control",
+            color = AtomicColors.onBackground,
+            fontSize = 15.sp,
+            modifier = Modifier.padding(top = 12.dp, bottom = 8.dp),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ChainOption(
+                label = "D-pad",
+                value = "dpad",
+                selected = if (leftControl == LeftControl.DPAD) "dpad" else "stick",
+                onSelect = {
+                    leftControl = LeftControl.DPAD
+                    settings.leftControl = LeftControl.DPAD
+                },
+            )
+            ChainOption(
+                label = "Joystick",
+                value = "stick",
+                selected = if (leftControl == LeftControl.DPAD) "dpad" else "stick",
+                onSelect = {
+                    leftControl = LeftControl.STICK
+                    settings.leftControl = LeftControl.STICK
+                },
+            )
+        }
+        SliderRow(
+            label = "Joystick dead zone",
+            value = stickDeadZone,
+            valueText = "${stickDeadZone.toInt()}%",
+            valueRange = 0f..50f,
+            onChange = { stickDeadZone = it },
+            onDone = {
+                val stepped = ((stickDeadZone / 5).roundToInt() * 5)
+                    .coerceIn(StickInput.DEAD_ZONE_MIN_PCT, StickInput.DEAD_ZONE_MAX_PCT)
+                stickDeadZone = stepped.toFloat()
+                settings.stickDeadZonePct = stepped
+            },
+        )
+        Text(
+            "How far the stick must move from centre before a direction counts. A bigger zone means a wider neutral area in the middle of the stick. The D-pad keeps its own fixed dead zone. Applies on the next launch.",
+            color = AtomicColors.muted,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        ToggleRow(
+            label = "Proportional steering",
+            checked = steering,
+            enabled = leftControl == LeftControl.STICK,
+            onChange = {
+                steering = it
+                settings.proportionalSteering = it
+            },
+        )
+        Text(
+            "Only applies with the joystick: how far you push the stick controls how much steering the game gets — a slight push pulses the direction gently, full deflection holds it. Off by default; opt in per racing game in the layout editor. Applies on the next launch.",
+            color = AtomicColors.muted,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        ToggleRow(
+            label = "Fast-forward button",
+            checked = ffVisible,
+            onChange = {
+                ffVisible = it
+                settings.ffVisible = it
+            },
+        )
+        Text(
+            "Fast-forward speed",
+            color = AtomicColors.onBackground,
+            fontSize = 15.sp,
+            modifier = Modifier.padding(top = 12.dp, bottom = 8.dp),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (speed in listOf(2, 3, 4)) {
+                ChainOption(
+                    label = "${speed}x",
+                    value = "$speed",
+                    selected = "$ffSpeed",
+                    onSelect = {
+                        ffSpeed = speed
+                        settings.ffSpeed = speed
+                    },
+                )
+            }
+        }
+        Text(
+            "Hold the FF button to run at the chosen speed; audio is muted while it runs. Hidden by default. Applies on the next launch.",
+            color = AtomicColors.muted,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        ToggleRow(
+            label = "Slow-motion button",
+            checked = slowVisible,
+            onChange = {
+                slowVisible = it
+                settings.slowVisible = it
+            },
+        )
+        Text(
+            "A separate toggle from fast-forward: the 0.5x button runs the game at half speed. Hidden by default. Applies on the next launch.",
+            color = AtomicColors.muted,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        ToggleRow(
+            label = "Rewind button",
+            checked = rewindVisible,
+            onChange = {
+                rewindVisible = it
+                settings.rewindVisible = it
+            },
+        )
+        Text(
+            "Hold the RW button to step back through the last 30 seconds, one second at a time. Hidden by default. Applies on the next launch.",
+            color = AtomicColors.muted,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        ToggleRow(
+            label = "Racing mode (all games)",
+            checked = racingGlobal,
+            onChange = {
+                racingGlobal = it
+                settings.racingGlobal = it
+                if (it) {
+                    leftControl = LeftControl.STICK
+                    settings.leftControl = LeftControl.STICK
+                    stickDeadZone = ControlLayout.RACING_DEAD_ZONE_PCT.toFloat()
+                    settings.stickDeadZonePct = ControlLayout.RACING_DEAD_ZONE_PCT
+                    steering = true
+                    settings.proportionalSteering = true
+                } else {
+                    leftControl = LeftControl.DPAD
+                    settings.leftControl = LeftControl.DPAD
+                    stickDeadZone = StickInput.DEAD_ZONE_DEFAULT_PCT.toFloat()
+                    settings.stickDeadZonePct = StickInput.DEAD_ZONE_DEFAULT_PCT
+                    steering = false
+                    settings.proportionalSteering = false
+                }
+            },
+        )
+        Text(
+            "Sets the global defaults to the racing set: joystick, 30% dead zone, steering on. Per-game opt-in lives in the layout editor (Move controls, on the pause screen) and overrides this per game. Applies on the next launch.",
+            color = AtomicColors.muted,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Controls", color = AtomicColors.onBackground, fontSize = 15.sp)
+            TextButton(onClick = {
+                // Audit bug 8: the reset re-reads EVERY control
+                // field from the store afterwards — the store's
+                // reset iterates the full defaults map, so no
+                // field can stay stale here either.
+                settings.resetControlsToDefaults()
+                hapticsEnabled = settings.hapticsEnabled
+                hapticStrength = settings.hapticStrength.toFloat()
+                leftControl = settings.leftControl
+                stickDeadZone = settings.stickDeadZonePct.toFloat()
+                steering = settings.proportionalSteering
+                ffVisible = settings.ffVisible
+                ffSpeed = settings.ffSpeed
+                slowVisible = settings.slowVisible
+                rewindVisible = settings.rewindVisible
+                racingGlobal = settings.racingGlobal
+                notice = "Controls reset to defaults"
+            }) {
+                Text("Reset controls", color = AtomicColors.indigo)
+            }
+        }
 
         SectionTitle("Storage")
         InfoRow(
@@ -766,6 +1148,7 @@ private fun SliderRow(
     valueText: String,
     onChange: (Float) -> Unit,
     onDone: () -> Unit,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..100f,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -779,7 +1162,7 @@ private fun SliderRow(
             value = value,
             onValueChange = onChange,
             onValueChangeFinished = onDone,
-            valueRange = 0f..100f,
+            valueRange = valueRange,
             colors = SliderDefaults.colors(
                 thumbColor = AtomicColors.indigo,
                 activeTrackColor = AtomicColors.indigo,
@@ -789,7 +1172,7 @@ private fun SliderRow(
 }
 
 @Composable
-private fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean = true) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -799,6 +1182,7 @@ private fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
         Switch(
             checked = checked,
             onCheckedChange = onChange,
+            enabled = enabled,
             colors = SwitchDefaults.colors(checkedThumbColor = AtomicColors.indigo),
         )
     }

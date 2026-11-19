@@ -1,17 +1,19 @@
 package app.atomic
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.opengl.GLSurfaceView
 import android.os.Handler
 import android.os.Looper
+import android.os.Vibrator
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,7 +23,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -40,7 +41,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -49,6 +49,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.delay
+import java.io.File
 
 // Atomic — player screen.
 //
@@ -324,7 +325,49 @@ fun GameScreen(
     var sessionState by remember { mutableStateOf<SessionState>(SessionState.Idle) }
     var booted by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
-    var inputMask by remember { mutableIntStateOf(0) }
+
+    // Alpha.39 — the overlay's settings, resolved once per game
+    // and keyed on the entry (audit bug 23: a keyless remember
+    // would go stale if this composable ever survived a game
+    // change). The layout resolves per-game → default → factory;
+    // the left control, dead zone and steering resolve per-game
+    // override → global. The editor's Done rewrites these states,
+    // so the overlay reflects a committed edit immediately.
+    val settingsStore = remember { SettingsStore(context) }
+    val layoutStore = remember { ControlLayoutStore(File(context.filesDir, "control-layouts")) }
+    var layout by remember(entry) { mutableStateOf(layoutStore.loadForGame(entry.sha)) }
+    var leftControl by remember(entry) {
+        mutableStateOf(layoutStore.resolvedLeftControl(entry.sha, settingsStore.leftControl))
+    }
+    var deadZonePct by remember(entry) {
+        mutableStateOf(layoutStore.resolvedStickDeadZonePct(entry.sha, settingsStore.stickDeadZonePct))
+    }
+    var steeringEnabled by remember(entry) {
+        mutableStateOf(layoutStore.resolvedProportionalSteering(entry.sha, settingsStore.proportionalSteering))
+    }
+    val ffVisible = remember(entry) { settingsStore.ffVisible }
+    val slowVisible = remember(entry) { settingsStore.slowVisible }
+    val rewindVisible = remember(entry) { settingsStore.rewindVisible }
+    val ffSpeed = remember(entry) { PlaySpeed.fromMultiplier(settingsStore.ffSpeed) }
+
+    // Alpha.39 — the held-input mask, shared by the touch
+    // controls and the session, and the haptics engine, built once
+    // per game from the snapshot above. Atomic has no cartridge
+    // rumble, so the haptics lambdas need no rumble gate (audit
+    // bug 11 is not applicable here).
+    val held = remember(entry) { HeldInput() }
+    val haptics = remember(entry) {
+        val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        Haptics(vibrator, settingsStore.hapticsEnabled, settingsStore.hapticStrength)
+    }
+
+    // Alpha.39 — FF / slow-motion / rewind / editor state. The
+    // game is the only thing these belong to, so they live in this
+    // composition (a new game is a fresh composition).
+    var ffHeld by remember { mutableStateOf(false) }
+    var slowOn by remember { mutableStateOf(false) }
+    var rewinding by remember { mutableStateOf(false) }
+    var showEditor by remember { mutableStateOf(false) }
 
     // The GL display chain: one renderer per game, preset resolved from
     // the per-game override (filesDir/presets/<sha>.json) over the
@@ -398,7 +441,43 @@ fun GameScreen(
             // a frame is fully delivered; the renderer requests
             // exactly one render per frame (see FrameRenderGate).
             onFrameComplete = { renderer.commitFrame() },
+            // Alpha.39 — rewind only captures when the control is
+            // visible; steering starts from the resolved value
+            // above (the editor's Done pushes later changes
+            // through setProportionalSteering).
+            rewindControlVisible = rewindVisible,
+            proportionalSteering = steeringEnabled,
         )
+    }
+
+    // Alpha.39 — the overlay's callbacks, remembered once per
+    // game (keyed on the entry, so a game change never leaves a
+    // stale session behind — audit bug 23). Safe to remember: they
+    // read and write remembered state objects at call time, and
+    // the session and held mask are remember(entry)-stable.
+    val onInputChanged = remember(entry) { { session.setInput(held.mask) } }
+    val onControlDown = remember(entry) { { haptics.click() } }
+    val onControlUp = remember(entry) { { haptics.releaseTick() } }
+    val onDirectionTick = remember(entry) { { haptics.directionTick() } }
+    val onDpadDirectionChange = remember(entry) {
+        { previousMask: Int, newMask: Int -> haptics.directionTick(previousMask, newMask) }
+    }
+    val onLightDown = remember(entry) { { haptics.lightClick() } }
+    val onShoulderDown = remember(entry) { { haptics.shoulderClick() } }
+    val onStickStateChanged = remember(entry) {
+        { mask: Int, deflection: Float -> session.setStickState(mask, deflection) }
+    }
+    // Alpha.39 — clear every held input (Poing!'s doPause rule):
+    // the held mask, the stick state, the stored session mask, and
+    // any pending shoulder thud. Run on every pause path, so a
+    // button held when the game pauses can never stay stuck.
+    val clearHeldInputs = remember(entry) {
+        {
+            held.clear()
+            session.setStickState(0, 0f)
+            session.setInput(0)
+            haptics.cancelPendingThud()
+        }
     }
 
     DisposableEffect(session) {
@@ -409,15 +488,22 @@ fun GameScreen(
         // is removed here so a disposed player never pauses a later
         // session. pause() itself is safe to call any time: it
         // no-ops when the session is not running, and its save write
-        // no-ops when the core never became ready.
+        // no-ops when the core never became ready. Alpha.39: a
+        // backgrounding pause also clears the held inputs and drops
+        // any rewind hold, so nothing stays stuck behind the lock
+        // screen.
         val observer = LifecycleEventObserver { _, event ->
             if (lifecyclePauseAction(event) == LifecyclePauseAction.PAUSE) {
+                clearHeldInputs()
+                session.cancelRewind()
+                rewinding = false
                 session.pause()
             }
         }
         activity?.lifecycle?.addObserver(observer)
         onDispose {
             activity?.lifecycle?.removeObserver(observer)
+            haptics.cancelPendingThud()
             session.stop()
         }
     }
@@ -445,32 +531,58 @@ fun GameScreen(
     // fade timer and no touch() to reset it. A missed button paints
     // no ripple and pops nothing in; the overlay just stays put.
 
-    fun hold(bit: Int, held: Boolean) {
-        val next = if (held) inputMask or bit else inputMask and bit.inv()
-        inputMask = next
-        session.setInput(next)
+    // Alpha.39 — the play speed follows the FF hold / slow-motion
+    // toggle (see effectivePlaySpeed: FF wins over slow motion).
+    // The session paces on it from the next frame.
+    val effectiveSpeed = effectivePlaySpeed(ffHeld, ffSpeed, slowOn)
+    LaunchedEffect(effectiveSpeed) { session.setPlaySpeed(effectiveSpeed) }
+
+    // Alpha.39 — while the RW button is held, step one snapshot
+    // back every 150ms: 30 seconds of game in ~4.5 seconds of
+    // holding. The loop ends when the ring is empty (stepRewind
+    // returns false) or when the hold ends; a pause cancels it
+    // too (see onPauseToggle and the backgrounding observer).
+    LaunchedEffect(rewinding) {
+        if (!rewinding) return@LaunchedEffect
+        while (true) {
+            delay(150)
+            if (!session.stepRewind()) break
+        }
     }
 
-    // Alpha.27 (P5): the overlay and D-pad take fresh lambdas every
-    // recomposition, which defeats Compose skipping — so they re-ran
-    // per frame along with GameScreen. These callbacks are remembered
-    // once, so the overlay and pad skip when their inputs are
-    // unchanged. Safe to remember: hold only reads and writes
-    // remembered state objects (inputMask, sessionState, message) at
-    // call time, and the session is remember(entry)-stable — no
-    // captured value can go stale. onExit is passed through: it is a
-    // parent parameter whose identity does not change across this
-    // screen's own recompositions.
-    val onHold = remember { { bit: Int, held: Boolean -> hold(bit, held) } }
-    val onHoldL = remember { { held: Boolean -> hold(GbaInput.L, held) } }
-    val onHoldR = remember { { held: Boolean -> hold(GbaInput.R, held) } }
-    val onPauseToggle = remember {
+    val onFfDown = remember(entry) { { ffHeld = true } }
+    val onFfUp = remember(entry) { { ffHeld = false } }
+    val onSlowToggle = remember(entry) { { slowOn = !slowOn } }
+    val onRwDown = remember(entry) {
+        {
+            if (session.startRewind()) {
+                rewinding = true
+                session.stepRewind()
+            }
+        }
+    }
+    val onRwUp = remember(entry) {
+        {
+            if (rewinding) {
+                rewinding = false
+                session.endRewind()
+            }
+        }
+    }
+    val onPauseToggle = remember(entry) {
         {
             // Alpha.36: the overlay's Pause/Resume button and the
             // system Back gesture share one decision (see
-            // playerBackAction).
+            // playerBackAction). Alpha.39: pausing clears the held
+            // inputs and drops any rewind hold, so nothing stays
+            // stuck behind the pause screen.
             when (playerBackAction(sessionState is SessionState.Paused)) {
-                PlayerBackAction.PAUSE -> session.pause()
+                PlayerBackAction.PAUSE -> {
+                    clearHeldInputs()
+                    session.cancelRewind()
+                    rewinding = false
+                    session.pause()
+                }
                 PlayerBackAction.RESUME -> session.resume()
             }
         }
@@ -486,6 +598,35 @@ fun GameScreen(
             session.stop()
         }
     }
+    // Alpha.39 — the layout editor's Done: commit the draft
+    // layout and the three draft overrides, then close. The layout
+    // commit rule (see layoutCommitFor): a draft that lands exactly
+    // on the default layout clears the per-game override instead of
+    // saving a stale copy, so a later edit of the default flows
+    // through. clearOverride also wipes the sidecars (audit bug 9),
+    // so the sidecar writes below run AFTER it — the drafted
+    // overrides survive either branch. The resolved states update
+    // here, so the overlay reflects the commit immediately, and the
+    // session picks the new steering value up on resume.
+    val onEditorDone = remember(entry) {
+        { newLayout: ControlLayout, newLeft: LeftControl?, newDeadZone: Int?, newSteering: Boolean? ->
+            val defaultLayout = layoutStore.loadDefault()
+            if (layoutCommitFor(newLayout, defaultLayout) == LayoutCommit.CLEAR) {
+                layoutStore.clearOverride(entry.sha)
+            } else {
+                layoutStore.save(entry.sha, newLayout)
+            }
+            layoutStore.setLeftControlOverride(entry.sha, newLeft)
+            layoutStore.setStickDeadZoneOverridePct(entry.sha, newDeadZone)
+            layoutStore.setProportionalSteeringOverride(entry.sha, newSteering)
+            layout = newLayout
+            leftControl = newLeft ?: settingsStore.leftControl
+            deadZonePct = newDeadZone ?: settingsStore.stickDeadZonePct
+            steeringEnabled = newSteering ?: settingsStore.proportionalSteering
+            session.setProportionalSteering(steeringEnabled)
+            showEditor = false
+        }
+    }
     // Alpha.36 (back-gesture rule): system Back in the player
     // toggles the app's pause — the same toggle as the overlay's
     // Pause/Resume button. Back pauses the session and shows the
@@ -494,7 +635,10 @@ fun GameScreen(
     // alpha.33's F18 Back → library. The overlay's Back button
     // and the error screen still call onExit → library, and
     // pause() no-ops while the game is not running, so Back
-    // during the logo sweep does nothing.
+    // during the logo sweep does nothing. Alpha.39: while the
+    // layout editor is open its own BackHandler wins and discards
+    // the draft; closing it leaves the pause screen showing, so a
+    // second Back resumes the game through this handler.
     BackHandler { onPauseToggle() }
     val onSaveState = remember {
         {
@@ -527,7 +671,7 @@ fun GameScreen(
         "resolution=${renderer.preset.renderResolution}, " +
         "target=${Benchmark.outputTargetHeightPx}p, draw=${Benchmark.drawPath}"
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(AtomicColors.charcoal),
@@ -539,19 +683,45 @@ fun GameScreen(
             // Alpha.32: the overlay is always on screen — no auto-hide,
             // no tap-to-show. The game area has no tap handler at all,
             // so a missed button paints no ripple and pops nothing in.
-            PlayerOverlay(
+            // Alpha.39: the overlay is Poing!'s port — D-pad or stick
+            // in the left slot, A/B, L/R, Start/Select, and the FF /
+            // 0.5x / RW trio (hidden by default), all placed from the
+            // resolved per-game layout at the canvas size.
+            val canvasWidthDp = maxWidth.value
+            val canvasHeightDp = maxHeight.value
+            PlayerTopRow(
                 title = entry.title,
                 paused = sessionState is SessionState.Paused,
                 onExit = onExit,
                 onPauseToggle = onPauseToggle,
                 onSaveState = onSaveState,
                 onLoadState = onLoadState,
-                onHoldL = onHoldL,
-                onHoldR = onHoldR,
             )
-            ControlPad(
-                onHold = onHold,
-                modifier = Modifier.align(Alignment.BottomCenter),
+            AtomicControlOverlay(
+                layout = layout,
+                canvasWidthDp = canvasWidthDp,
+                canvasHeightDp = canvasHeightDp,
+                held = held,
+                paused = sessionState is SessionState.Paused,
+                onInputChanged = onInputChanged,
+                onControlDown = onControlDown,
+                leftControl = leftControl,
+                onControlUp = onControlUp,
+                onDirectionTick = onDirectionTick,
+                onLightDown = onLightDown,
+                onShoulderDown = onShoulderDown,
+                deadZone = StickInput.deadZoneFraction(deadZonePct),
+                onStickStateChanged = onStickStateChanged,
+                ffVisible = ffVisible,
+                slowVisible = slowVisible,
+                rewindVisible = rewindVisible,
+                slowOn = slowOn,
+                onFfDown = onFfDown,
+                onFfUp = onFfUp,
+                onSlowToggle = onSlowToggle,
+                onRwDown = onRwDown,
+                onRwUp = onRwUp,
+                onDpadDirectionChange = onDpadDirectionChange,
             )
             if (sessionState is SessionState.Paused) {
                 Column(
@@ -565,11 +735,55 @@ fun GameScreen(
                         fontWeight = FontWeight.Bold,
                     )
                     Spacer(Modifier.height(16.dp))
+                    // Alpha.39: the layout editor opens from the
+                    // pause screen — the game is paused there, so
+                    // the editor's draft-until-Done is safe. Back
+                    // from the editor discards the draft; Done
+                    // commits it.
+                    Button(
+                        onClick = { showEditor = true },
+                        colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.surfaceHigh),
+                    ) {
+                        Text("Move controls", color = Color.White)
+                    }
+                    Spacer(Modifier.height(16.dp))
                     PauseBenchmarkPanel(
                         chain = benchmarkChain,
                         onNotice = { message = it },
                     )
                 }
+            }
+            // Alpha.39: the layout editor, over the paused game.
+            // Draft-until-Done: nothing reaches the play overlay
+            // until Done commits it; Back discards the draft.
+            if (showEditor) {
+                LayoutEditor(
+                    initial = layout,
+                    held = held,
+                    onInputChanged = onInputChanged,
+                    onControlDown = onControlDown,
+                    onControlUp = onControlUp,
+                    onDirectionTick = onDirectionTick,
+                    onLightDown = onLightDown,
+                    onShoulderDown = onShoulderDown,
+                    leftControlDefault = settingsStore.leftControl,
+                    leftControlOverride = layoutStore.leftControlOverride(entry.sha),
+                    deadZoneDefaultPct = settingsStore.stickDeadZonePct,
+                    deadZoneOverridePct = layoutStore.stickDeadZoneOverridePct(entry.sha),
+                    steeringDefault = settingsStore.proportionalSteering,
+                    steeringOverride = layoutStore.proportionalSteeringOverride(entry.sha),
+                    ffVisible = ffVisible,
+                    slowVisible = slowVisible,
+                    rewindVisible = rewindVisible,
+                    snapOnInitial = settingsStore.editorSnap,
+                    togetherInitial = settingsStore.editorTogether,
+                    onSnapChanged = { settingsStore.editorSnap = it },
+                    onTogetherChanged = { settingsStore.editorTogether = it },
+                    onDone = onEditorDone,
+                    onBack = { showEditor = false },
+                    resetLayout = layoutStore.loadDefault(),
+                    onDpadDirectionChange = onDpadDirectionChange,
+                )
             }
             if (sessionState is SessionState.Error) {
                 PlayerError(
@@ -737,162 +951,6 @@ private fun LogoSweepBoot(onDone: () -> Unit) {
 
 /**
  * Minimal overlay: back, pause, save/load, and the L/R shoulder
- * tabs at the top corners. Always on screen (alpha.32) — it never
- * fades, and the game area has no tap handler.
- */
-@Composable
-private fun PlayerOverlay(
-    title: String,
-    paused: Boolean,
-    onExit: () -> Unit,
-    onPauseToggle: () -> Unit,
-    onSaveState: () -> Unit,
-    onLoadState: () -> Unit,
-    onHoldL: (Boolean) -> Unit,
-    onHoldR: (Boolean) -> Unit,
-) {
-    Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            ShoulderTab(label = "L", onHold = onHoldL)
-            Spacer(Modifier.width(12.dp))
-            TextButton(onClick = onExit) {
-                Text("Back", color = AtomicColors.onBackground)
-            }
-            Spacer(Modifier.weight(1f))
-            Text(
-                title,
-                color = AtomicColors.onBackground,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = onSaveState) {
-                Text("Save state", color = AtomicColors.onBackground)
-            }
-            TextButton(onClick = onLoadState) {
-                Text("Load state", color = AtomicColors.onBackground)
-            }
-            TextButton(onClick = onPauseToggle) {
-                Text(if (paused) "Resume" else "Pause", color = AtomicColors.onBackground)
-            }
-            Spacer(Modifier.width(12.dp))
-            ShoulderTab(label = "R", onHold = onHoldR)
-        }
-    }
-}
-
-@Composable
-private fun ShoulderTab(label: String, onHold: (Boolean) -> Unit) {
-    Box(
-        modifier = Modifier
-            .size(width = 56.dp, height = 36.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(AtomicColors.surfaceHigh)
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onPress = {
-                        onHold(true)
-                        tryAwaitRelease()
-                        onHold(false)
-                    },
-                )
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(label, color = AtomicColors.onBackground, fontWeight = FontWeight.Bold)
-    }
-}
-
-/** Touch controls: D-pad on the left, A/B on the right, Start/Select
- *  in the middle. Buttons report press-and-hold to the session. */
-@Composable
-private fun ControlPad(
-    onHold: (Int, Boolean) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(20.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.Bottom,
-    ) {
-        DPad(onHold = onHold)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            SmallPill("Select") { held -> onHold(GbaInput.SELECT, held) }
-            Spacer(Modifier.width(8.dp))
-            SmallPill("Start") { held -> onHold(GbaInput.START, held) }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            HoldButton(label = "B", size = 56, onHold = { held -> onHold(GbaInput.B, held) })
-            Spacer(Modifier.width(12.dp))
-            HoldButton(label = "A", size = 64, onHold = { held -> onHold(GbaInput.A, held) })
-        }
-    }
-}
-
-@Composable
-private fun DPad(onHold: (Int, Boolean) -> Unit) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        HoldButton(label = "▲", size = 52, onHold = { held -> onHold(GbaInput.UP, held) })
-        Row {
-            HoldButton(label = "◀", size = 52, onHold = { held -> onHold(GbaInput.LEFT, held) })
-            Spacer(Modifier.width(52.dp))
-            HoldButton(label = "▶", size = 52, onHold = { held -> onHold(GbaInput.RIGHT, held) })
-        }
-        HoldButton(label = "▼", size = 52, onHold = { held -> onHold(GbaInput.DOWN, held) })
-    }
-}
-
-@Composable
-private fun HoldButton(label: String, size: Int, onHold: (Boolean) -> Unit) {
-    Box(
-        modifier = Modifier
-            .size(size.dp)
-            .clip(CircleShape)
-            .background(AtomicColors.surfaceHigh)
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onPress = {
-                        onHold(true)
-                        tryAwaitRelease()
-                        onHold(false)
-                    },
-                )
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(label, color = AtomicColors.onBackground, fontSize = 18.sp)
-    }
-}
-
-@Composable
-private fun SmallPill(label: String, onHold: (Boolean) -> Unit) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(AtomicColors.surfaceHigh)
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onPress = {
-                        onHold(true)
-                        tryAwaitRelease()
-                        onHold(false)
-                    },
-                )
-            }
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(label, color = AtomicColors.onBackground, fontSize = 13.sp)
-    }
-}
-
 @Composable
 private fun PlayerError(message: String, onExit: () -> Unit) {
     Box(
