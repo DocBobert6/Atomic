@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.52
+# Atomic 0.1.0-alpha.53
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -178,6 +178,12 @@ Alpha.52 adds a low-pass filter to the game audio, on by
 default: it softens the harsh top end the sound core's own
 authors identified. Turn it off in Settings → Audio if you
 prefer the raw sound. No picture change.
+Alpha.53 fixes back on the Settings, Licences, Developer and
+Trace screens: back used to close the app from those screens,
+because they had no back handler of their own. Back now always
+takes you to the previous screen — the only place it closes the
+app is the library, on a second press, as before. No picture
+change.
 
 ## New features
 

@@ -426,6 +426,14 @@ private fun AtomicApp(
         if (stack.size > 1) stack = stack.dropLast(1)
     }
 
+    // Alpha.53 (back-gap fix): a system back press on the
+    // Settings, Licences, Developer and Trace screens used to
+    // fall through to the activity default and finish the app —
+    // those branches had no BackHandler, even though each screen
+    // already receives onBack = { pop() } for its visible back
+    // affordance. Each branch now carries BackHandler { pop() },
+    // so back always goes to the previous screen; only the
+    // library can exit, on a second press inside the window.
     when (val screen = stack.last()) {
         AtomicScreen.Library -> {
             // Alpha.36 (back-gesture rule): the library is the
@@ -472,26 +480,38 @@ private fun AtomicApp(
             onExit = { pop() },
             modifier = Modifier.fillMaxSize(),
         )
-        AtomicScreen.Settings -> SettingsScreen(
-            store = store,
-            onOpenLicences = { push(AtomicScreen.Licences) },
-            onOpenDev = { push(AtomicScreen.Developer) },
-            onOpenTrace = { push(AtomicScreen.Trace) },
-            onBack = { pop() },
-            modifier = Modifier.fillMaxSize(),
-        )
-        AtomicScreen.Licences -> LicencesScreen(
-            onBack = { pop() },
-            modifier = Modifier.fillMaxSize(),
-        )
-        AtomicScreen.Developer -> DevScreen(
-            onBack = { pop() },
-            onOpenTrace = { push(AtomicScreen.Trace) },
-            modifier = Modifier.fillMaxSize(),
-        )
-        AtomicScreen.Trace -> TraceScreen(
-            onBack = { pop() },
-            modifier = Modifier.fillMaxSize(),
-        )
+        AtomicScreen.Settings -> {
+            BackHandler { pop() }
+            SettingsScreen(
+                store = store,
+                onOpenLicences = { push(AtomicScreen.Licences) },
+                onOpenDev = { push(AtomicScreen.Developer) },
+                onOpenTrace = { push(AtomicScreen.Trace) },
+                onBack = { pop() },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        AtomicScreen.Licences -> {
+            BackHandler { pop() }
+            LicencesScreen(
+                onBack = { pop() },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        AtomicScreen.Developer -> {
+            BackHandler { pop() }
+            DevScreen(
+                onBack = { pop() },
+                onOpenTrace = { push(AtomicScreen.Trace) },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        AtomicScreen.Trace -> {
+            BackHandler { pop() }
+            TraceScreen(
+                onBack = { pop() },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
     }
 }
