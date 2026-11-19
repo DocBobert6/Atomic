@@ -58,6 +58,14 @@ import kotlin.math.roundToInt
 // the previous pending thud before posting the new one, and
 // [cancelPendingThud] drops it when the session ends.
 //
+// Alpha.41 probe: play() now returns what happened (played /
+// rejected / threw) instead of a Boolean, and the public effect
+// methods return it too. The game ignores the return — it stays
+// silent and crash-proof, exactly as before. Only the probe
+// screen in Settings reports the outcome, next to the button that
+// fired the effect, alongside the phone's live support facts
+// ([probeFacts]).
+//
 // [enabled] is the Settings toggle (on by default). [strength]
 // is the Settings slider, 0–100 (100 by default); 0 means off,
 // the same as the toggle off. A null vibrator — a device without
@@ -126,16 +134,28 @@ class Haptics(
     }
 
     /** A/B: the full click — the alpha.12 press, no envelope. */
-    fun click() {
-        val v = vibrator ?: return
-        play(v) { buildEffect(strength, Build.VERSION.SDK_INT, primitivesSupported(v)) }
+    fun click(): HapticsFireOutcome {
+        val v = vibrator ?: return HapticsFireOutcome.REJECTED
+        return play(v) { buildEffect(strength, Build.VERSION.SDK_INT, primitivesSupported(v)) }
     }
 
     /** Start/Select: the same click, lighter — a smaller pill. */
-    fun lightClick() {
-        val v = vibrator ?: return
+    fun lightClick(): HapticsFireOutcome {
+        val v = vibrator ?: return HapticsFireOutcome.REJECTED
         val effectiveStrength = (strength * START_SELECT_SCALE).roundToInt()
-        play(v) { pressClickEffect(v, effectiveStrength) }
+        return play(v) { pressClickEffect(v, effectiveStrength) }
+    }
+
+    /**
+     * The probe's envelope click (alpha.41): the envelope press
+     * path at full strength — the same pressClickEffect
+     * Start/Select and the L/R click take, where the device
+     * supports envelopes. The game never calls this; only the
+     * probe screen does, so the game is untouched.
+     */
+    fun envelopeClick(): HapticsFireOutcome {
+        val v = vibrator ?: return HapticsFireOutcome.REJECTED
+        return play(v) { pressClickEffect(v, strength) }
     }
 
     /**
@@ -146,9 +166,9 @@ class Haptics(
      * lighter than the press. This is also the D-pad's fallback
      * where no routing is supplied (the editor preview).
      */
-    fun directionTick() {
-        val v = vibrator ?: return
-        play(v) { buildTickEffect(DIRECTION_TICK_SCALE, strength, Build.VERSION.SDK_INT, tickSupported(v)) }
+    fun directionTick(): HapticsFireOutcome {
+        val v = vibrator ?: return HapticsFireOutcome.REJECTED
+        return play(v) { buildTickEffect(DIRECTION_TICK_SCALE, strength, Build.VERSION.SDK_INT, tickSupported(v)) }
     }
 
     /**
@@ -164,9 +184,9 @@ class Haptics(
      * release. [newMask] is never 0 on this path: the D-pad only
      * calls it on a change to a non-empty set.
      */
-    fun directionTick(previousMask: Int, newMask: Int) {
-        val v = vibrator ?: return
-        when (directionEffectKind(previousMask, newMask)) {
+    fun directionTick(previousMask: Int, newMask: Int): HapticsFireOutcome {
+        val v = vibrator ?: return HapticsFireOutcome.REJECTED
+        return when (directionEffectKind(previousMask, newMask)) {
             DirectionEffectKind.ENVELOPE -> play(v) { directionTickEffect(v) }
             DirectionEffectKind.PLAIN_TICK ->
                 play(v) { buildTickEffect(DIRECTION_TICK_SCALE, strength, Build.VERSION.SDK_INT, tickSupported(v)) }
@@ -202,9 +222,9 @@ class Haptics(
     }
 
     /** A release: the dome springing back. Lighter than the press, always. */
-    fun releaseTick() {
-        val v = vibrator ?: return
-        play(v) { buildTickEffect(RELEASE_TICK_SCALE, strength, Build.VERSION.SDK_INT, tickSupported(v)) }
+    fun releaseTick(): HapticsFireOutcome {
+        val v = vibrator ?: return HapticsFireOutcome.REJECTED
+        return play(v) { buildTickEffect(RELEASE_TICK_SCALE, strength, Build.VERSION.SDK_INT, tickSupported(v)) }
     }
 
     /**
@@ -216,17 +236,22 @@ class Haptics(
      * just the (envelope) click; without primitives at all it is
      * the plain click effect.
      */
-    fun shoulderClick() {
-        val v = vibrator ?: return
+    fun shoulderClick(): HapticsFireOutcome {
+        val v = vibrator ?: return HapticsFireOutcome.REJECTED
         val kind = shoulderEffectKind(
             Build.VERSION.SDK_INT,
             primitivesSupported(v),
             thudSupported(v),
         )
-        when (shoulderClickRoute(Build.VERSION.SDK_INT, envelopeSupported(v), kind)) {
+        return when (shoulderClickRoute(Build.VERSION.SDK_INT, envelopeSupported(v), kind)) {
             ShoulderClickRoute.ENVELOPE_THEN_THUD -> {
-                if (!play(v) { pressClickEffect(v, strength) }) return
-                postShoulderThud(v)
+                val outcome = play(v) { pressClickEffect(v, strength) }
+                if (outcome != HapticsFireOutcome.PLAYED) {
+                    outcome
+                } else {
+                    postShoulderThud(v)
+                    HapticsFireOutcome.PLAYED
+                }
             }
             ShoulderClickRoute.ENVELOPE_ONLY -> {
                 play(v) { pressClickEffect(v, strength) }
@@ -377,19 +402,49 @@ class Haptics(
      * crash. The effect is built lazily, after the guard —
      * createOneShot rejects amplitude 0, so building it first
      * would throw at strength 0 before the guard ever ran.
-     * Returns true when an effect was actually played, so the
-     * shoulder knows whether to schedule its thud.
+     * Returns what happened: PLAYED when the vibrator took the
+     * effect, REJECTED when the guard stopped the fire before it
+     * reached the vibrator, THREW when the vibrator was asked and
+     * refused. The game ignores the return and stays silent; only
+     * the alpha.41 probe screen reports it.
      */
-    private fun play(v: Vibrator, effect: () -> VibrationEffect): Boolean {
-        if (!enabled || strength <= 0) return false
-        if (!v.hasVibrator()) return false
+    private fun play(v: Vibrator, effect: () -> VibrationEffect): HapticsFireOutcome {
+        if (!enabled || strength <= 0) return HapticsFireOutcome.REJECTED
+        if (!v.hasVibrator()) return HapticsFireOutcome.REJECTED
         return try {
             v.vibrate(effect())
-            true
+            HapticsFireOutcome.PLAYED
         } catch (_: Exception) {
             // A vibrator that rejects the effect: silent, never a crash.
-            false
+            HapticsFireOutcome.THREW
         }
+    }
+
+    /**
+     * The probe's live facts (alpha.41): the phone's reported
+     * vibrator support, read from the same vibrator the game
+     * uses, plus the effective settings this instance was built
+     * with — the same enabled + strength the game reads from the
+     * store. Every call is guarded: a vibrator that cannot answer
+     * reports "not supported", never a crash. A null vibrator
+     * reports no vibrator and no support.
+     */
+    fun probeFacts(): HapticsProbeFacts {
+        val v = vibrator
+        return HapticsProbeFacts(
+            apiLevel = Build.VERSION.SDK_INT,
+            hasVibrator = try {
+                v?.hasVibrator() == true
+            } catch (_: Exception) {
+                false
+            },
+            envelopeSupported = if (v == null) false else envelopeSupported(v),
+            clickSupported = if (v == null) false else primitivesSupported(v),
+            tickSupported = if (v == null) false else tickSupported(v),
+            thudSupported = if (v == null) false else thudSupported(v),
+            hapticsEnabled = enabled,
+            hapticStrength = strength,
+        )
     }
 
     companion object {

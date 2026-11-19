@@ -2,6 +2,7 @@ package app.atomic
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Vibrator
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -376,6 +377,18 @@ fun SettingsScreen(
     // store immediately and applies on the next game launch.
     var hapticsEnabled by remember { mutableStateOf(settings.hapticsEnabled) }
     var hapticStrength by remember { mutableFloatStateOf(settings.hapticStrength.toFloat()) }
+    // Alpha.41 haptics probe: the same construction the game uses
+    // (GameScreen.kt) — the same vibrator from context, the same
+    // enabled + strength read from the store — so a probe fire is
+    // the game's fire, reported. Rebuilt when the toggle or the
+    // slider moves, so the probe always uses the current settings;
+    // the facts are re-read with it.
+    val probeVibrator = remember { context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator }
+    val probeHaptics = remember(hapticsEnabled, hapticStrength) {
+        Haptics(probeVibrator, hapticsEnabled, hapticStrength.toInt())
+    }
+    val probeFacts = remember(probeHaptics) { probeHaptics.probeFacts() }
+    var probeOutcomes by remember { mutableStateOf<Map<String, HapticsFireOutcome>>(emptyMap()) }
     var leftControl by remember { mutableStateOf(settings.leftControl) }
     var stickDeadZone by remember { mutableFloatStateOf(settings.stickDeadZonePct.toFloat()) }
     var steering by remember { mutableStateOf(settings.proportionalSteering) }
@@ -558,6 +571,58 @@ fun SettingsScreen(
             fontSize = 13.sp,
             modifier = Modifier.padding(top = 8.dp),
         )
+        // Alpha.41 haptics probe (diagnostic, not a fix): one
+        // button per effect, each firing that exact Haptics method
+        // on the real vibrator through the probe engine above.
+        // The word next to each button is what happened the last
+        // time it fired. The game itself stays silent — only this
+        // screen reports.
+        Text(
+            "Test haptics",
+            color = AtomicColors.onBackground,
+            fontSize = 15.sp,
+            modifier = Modifier.padding(top = 12.dp, bottom = 8.dp),
+        )
+        Text(
+            "Tap a button to fire that effect on the real vibrator, through the haptics settings above. The word next to each button is what happened the last time it fired: Played, Rejected (haptics off, strength 0, or no vibrator), or Threw (the phone refused the effect). The lines below are what the phone itself reports.",
+            color = AtomicColors.muted,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+        HapticsProbeRow(
+            label = "Press click (A/B)",
+            outcome = probeOutcomes["click"],
+            onFire = { probeOutcomes = probeOutcomes + ("click" to probeHaptics.click()) },
+        )
+        HapticsProbeRow(
+            label = "Light click (Start/Select)",
+            outcome = probeOutcomes["light"],
+            onFire = { probeOutcomes = probeOutcomes + ("light" to probeHaptics.lightClick()) },
+        )
+        HapticsProbeRow(
+            label = "Roll tick (D-pad / stick)",
+            outcome = probeOutcomes["tick"],
+            onFire = { probeOutcomes = probeOutcomes + ("tick" to probeHaptics.directionTick()) },
+        )
+        HapticsProbeRow(
+            label = "Release tick",
+            outcome = probeOutcomes["release"],
+            onFire = { probeOutcomes = probeOutcomes + ("release" to probeHaptics.releaseTick()) },
+        )
+        HapticsProbeRow(
+            label = "Shoulder click + thud (L/R)",
+            outcome = probeOutcomes["shoulder"],
+            onFire = { probeOutcomes = probeOutcomes + ("shoulder" to probeHaptics.shoulderClick()) },
+        )
+        HapticsProbeRow(
+            label = "Envelope click",
+            outcome = probeOutcomes["envelope"],
+            onFire = { probeOutcomes = probeOutcomes + ("envelope" to probeHaptics.envelopeClick()) },
+        )
+        Spacer(Modifier.height(8.dp))
+        for (line in hapticsProbeFactsText(probeFacts)) {
+            Text(line, color = AtomicColors.muted, fontSize = 13.sp, style = AtomicMono)
+        }
         Text(
             "Left control",
             color = AtomicColors.onBackground,
@@ -1167,6 +1232,36 @@ private fun SliderRow(
                 thumbColor = AtomicColors.indigo,
                 activeTrackColor = AtomicColors.indigo,
             ),
+        )
+    }
+}
+
+/**
+ * One probe button (alpha.41): the button fires the effect, and
+ * the word beside it is the outcome of the last fire — or "Not
+ * fired yet" before the first tap. The shoulder thud follows its
+ * click 20ms later, so the word reports the click's fire.
+ */
+@Composable
+private fun HapticsProbeRow(label: String, outcome: HapticsFireOutcome?, onFire: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Button(
+            onClick = onFire,
+            colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.surfaceHigh),
+        ) {
+            Text(label, color = Color.White)
+        }
+        Text(
+            outcome?.let { hapticsFireOutcomeLabel(it) } ?: "Not fired yet",
+            color = AtomicColors.muted,
+            fontSize = 14.sp,
+            style = AtomicMono,
         )
     }
 }

@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.40
+# Atomic 0.1.0-alpha.41
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -106,7 +106,16 @@ Alpha.40 fixes the player's short messages staying on screen:
 "State saved", "State loaded", "No saved state yet", and the
 benchmark export notice now disappear after three seconds instead
 of lingering until another message replaces them. The picture is
-unchanged.
+unchanged. Alpha.41 adds a "Test haptics" section to Settings →
+Controls, next to the haptics toggle and strength slider: one
+button per effect — press click, light click, roll tick, release
+tick, shoulder click plus thud, and the envelope click — each
+firing that exact effect on the real vibrator, with the word next
+to it saying what happened (Played, Rejected, or Threw), and the
+phone's own reported facts below (API level, vibrator, envelope
+and primitive support, and the effective haptics settings). It is
+a diagnostic, not a fix: no haptics behaviour changes, and the
+picture is unchanged.
 
 ## New features
 
@@ -235,6 +244,19 @@ unchanged.
 
 ## Improvements
 
+- Settings → Controls now has a "Test haptics" section for finding
+  out why the haptics do not feel right on a phone: six buttons,
+  one per effect (press click, light click, roll tick, release
+  tick, shoulder click plus thud, envelope click), each firing
+  that exact effect on the real vibrator through the same
+  haptics settings above, with the outcome of the last fire
+  shown next to the button — Played, Rejected, or Threw — and
+  the phone's own reported facts underneath (Android API level,
+  whether it has a vibrator, whether envelope effects and the
+  CLICK, TICK, and THUD primitives are supported, and the
+  effective haptics enabled and strength). No haptics behaviour
+  changes: the game still plays exactly what it played, silently.
+  The picture is unchanged.
 - The player's short messages now disappear on their own after three
   seconds: "State saved", "State loaded", "No saved state yet", and
   the benchmark export notice used to stay on screen until another
