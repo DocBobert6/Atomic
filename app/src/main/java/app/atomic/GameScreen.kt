@@ -949,8 +949,6 @@ private fun LogoSweepBoot(onDone: () -> Unit) {
     }
 }
 
-/**
- * Minimal overlay: back, pause, save/load, and the L/R shoulder
 @Composable
 private fun PlayerError(message: String, onExit: () -> Unit) {
     Box(
