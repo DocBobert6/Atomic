@@ -88,12 +88,12 @@ class SettingsStore(context: Context) {
     /**
      * Per-layer framebuffers (Phase 2.1): composite the BG/OBJ layers
      * on the GPU at display resolution instead of upscaling the
-     * composited frame. Default OFF: the Phase 1 chain is the
+     * composited frame. Default ON (alpha.35): the layer chain is the
      * default picture. Applies on the next game launch, like the
      * other display settings. A per-game preset may override it.
      */
     var layersEnabled: Boolean
-        get() = prefs.getBoolean(KEY_LAYERS_ENABLED, false)
+        get() = prefs.getBoolean(KEY_LAYERS_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_LAYERS_ENABLED, value).apply()
 
     /**
@@ -272,7 +272,7 @@ fun SettingsScreen(
         Text(
             "Composites the BG and sprite layers on the GPU at display " +
                 "resolution, instead of upscaling the finished frame. " +
-                "Experimental — off by default. Applies on the next launch.",
+                "Experimental — on by default. Applies on the next launch.",
             color = AtomicColors.muted,
             fontSize = 13.sp,
             modifier = Modifier.padding(top = 8.dp),
