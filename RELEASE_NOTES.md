@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.55
+# Atomic 0.1.0-alpha.56
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -200,9 +200,34 @@ mixer, off by default. Games that support it show a small mark
 on their tile, and the switch lives in the pause menu — flip it
 on per game if you like what it does. It works with the
 low-pass filter. No picture change.
+Alpha.56 puts each game's real box art on its library tile:
+the tile shows the box art letterboxed in the same box — not
+stretched, not cropped, not a taller tile — fetched on Wi-Fi
+from the libretro-thumbnails collection, with a snapshot of the
+index bundled in the app so the first tile never waits on a
+download. Tap a tile's cover to set your own cover from the
+photo picker, and remove it to go back to the fetched art.
+Settings → Cover art holds the fetch toggle (on by default),
+the mobile-data toggle (off by default), and a manual index
+refresh. A game with no art in the index keeps the generated
+label. The picture in-game is unchanged, and the audio is
+unchanged.
 
 ## New features
 
+- Real box art on the library tiles: each game shows its box
+  art letterboxed in the same tile box — not stretched, not
+  cropped, not taller. Art downloads on unmetered Wi-Fi from
+  the libretro-thumbnails collection (a snapshot of the index
+  ships in the app, so the first tile never waits on a
+  download); a failed tile retries from the tile itself, and a
+  game with no art keeps the generated label. Tap a tile's
+  cover to set your own cover from the photo picker — it shows
+  instead of the fetched art, and removing the game removes its
+  custom cover too. Settings → Cover art holds the fetch toggle
+  (on by default), the mobile-data toggle (off by default), and
+  a manual index refresh. The picture in-game is unchanged, and
+  the audio is unchanged.
 - New per-game sound option, for games that use Nintendo's
   music mixer: a cleaner rebuild of the game's own mixer, off
   by default. Games that support it show a small mark on their

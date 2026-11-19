@@ -72,6 +72,16 @@ data class GamePreset(
      * when mp2kHookAddress is set.
      */
     val mp2kHleEnabled: Boolean? = null,
+    /**
+     * Cover art (alpha.56): the original filename at import
+     * ("Golden Sun (USA, Europe).gba"), preserved so the matcher
+     * can try the full filename stem first. "" = the game predates
+     * this build (or was imported without a name) — it keeps
+     * header-only matching until re-imported. Set once at import,
+     * never re-scanned; a re-import refreshes it from the same
+     * filename. Stored in the preset, like mp2kHookAddress.
+     */
+    val sourceName: String = "",
 )
 
 /** Global display defaults, as stored by Settings. */
@@ -173,6 +183,7 @@ object PresetStore {
         preset.debandingEnabled?.let { parts += "\"debandingEnabled\":$it" }
         preset.mp2kHookAddress?.let { parts += "\"mp2kHookAddress\":$it" }
         preset.mp2kHleEnabled?.let { parts += "\"mp2kHleEnabled\":$it" }
+        if (preset.sourceName.isNotEmpty()) parts += "\"sourceName\":${jsonString(preset.sourceName)}"
         return "{${parts.joinToString(",")}}"
     }
 
@@ -189,11 +200,12 @@ object PresetStore {
         val debandingEnabled = booleanValue(json, "debandingEnabled")
         val mp2kHookAddress = numberValue(json, "mp2kHookAddress")?.toLongOrNull()
         val mp2kHleEnabled = booleanValue(json, "mp2kHleEnabled")
+        val sourceName = stringValue(json, "sourceName") ?: ""
         return GamePreset(
             upscaler, colorCorrection, deDither, layersEnabled,
             tileDedupEnabled, temporalStabilisationEnabled,
             ditherInversionEnabled, debandingEnabled,
-            mp2kHookAddress, mp2kHleEnabled,
+            mp2kHookAddress, mp2kHleEnabled, sourceName,
         )
     }
 
@@ -264,6 +276,18 @@ class AtomicStore(private val root: File) {
     val presetsDir: File get() = File(root, "presets")
     val statesDir: File get() = File(root, "states")
     val savesDir: File get() = File(root, "saves")
+
+    /** Cover art (alpha.56): fetched box art, one PNG per game, keyed by SHA. */
+    val coversDir: File get() = File(root, "covers")
+
+    /** Cover art (alpha.56): the user's own covers, never read or written by the fetch pipeline. */
+    val customCoversDir: File get() = File(root, "custom-covers")
+
+    /** The fetched cover file for a game, whether it exists or not. */
+    fun coverFile(sha: String): File = File(coversDir, "$sha.png")
+
+    /** The custom cover file for a game, whether it exists or not. */
+    fun customCoverFile(sha: String): File = File(customCoversDir, "$sha.png")
 
     fun ensureDirs() {
         gamesDir.mkdirs()

@@ -342,7 +342,10 @@ class Mp2kHleTest {
     fun `import detects once and stores the hook in the preset`() {
         val text = librarySource()
         assertTrue(text.contains("detectMp2kHookAddress(bytes)"))
-        assertTrue(text.contains("preset.copy(mp2kHookAddress = mp2kHookAddress)"))
+        // Alpha.56: the same preset save also preserves the
+        // filename stem — the detection save is unchanged, only
+        // extended with sourceName.
+        assertTrue(text.contains("preset.copy(mp2kHookAddress = mp2kHookAddress, sourceName = fileName)"))
         assertTrue(text.contains("mp2kDetected = mp2kHookAddress != null"))
         assertTrue(text.contains("val mp2kDetected: Boolean = false"))
     }
@@ -354,7 +357,11 @@ class Mp2kHleTest {
         val mark = text.indexOf("if (game.mp2kDetected)")
         val dot = text.indexOf(".size(8.dp)", mark)
         assertTrue("no small dot inside the detected-only mark", dot > mark)
-        assertTrue(text.contains("mp2kDetected = store.loadPreset(sha).mp2kHookAddress != null"))
+        // Alpha.56: entryForFile reads the preset once into a
+        // local (it also reads sourceName now) — the mark still
+        // reads the detection from the preset, never a re-scan.
+        assertTrue(text.contains("val preset = store.loadPreset(sha)"))
+        assertTrue(text.contains("mp2kDetected = preset.mp2kHookAddress != null"))
     }
 
     @Test

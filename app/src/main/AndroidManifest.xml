@@ -1,23 +1,32 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   Atomic — Android manifest.
-  v1 declares NO permissions except one, added deliberately:
+  Permissions are declared deliberately, one at a time:
   android.permission.VIBRATE (alpha.48) — the haptics need it;
   without it every vibrator.vibrate() throws SecurityException
   and every button press fails silently (the alpha.39 failure:
   all six probe effects Threw, nothing felt, Poing declares it).
-  VIBRATE is a normal permission: auto-granted at install, no
-  runtime request. The app is otherwise local-only (no INTERNET),
-  ROM import uses the system document picker (no storage
-  permission), and there is no in-app updater (no
-  install-packages permission). A permission is added later
-  only deliberately, never by default — ManifestTest pins this.
+  android.permission.INTERNET + android.permission.ACCESS_NETWORK_STATE
+  (alpha.56) — the cover-art fetch needs them; without INTERNET
+  every socket open fails with a permission denial before the
+  request leaves the phone, and the tiles stay blank with green
+  host tests (the Poing 11-14 incident, audit §3 candidate 1).
+  All three are normal permissions: auto-granted at install, no
+  runtime request. ROM import uses the system document picker (no
+  storage permission), the custom-cover picker is the system photo
+  picker (no storage permission either), and there is no in-app
+  updater (no install-packages permission). A permission is added
+  later only deliberately, never by default — ManifestTest pins this.
   SPDX-License-Identifier: GPL-3.0-or-later
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- Alpha.48: required for haptics — see the header above. -->
     <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!-- Alpha.56: required for cover-art fetch — see the header above. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <application
         android:allowBackup="true"

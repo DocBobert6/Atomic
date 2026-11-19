@@ -2,6 +2,7 @@ package app.atomic
 
 import android.content.Context
 import android.net.Uri
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -24,21 +25,29 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.documentfile.provider.DocumentFile
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -266,6 +275,13 @@ data class GameEntry(
      * the ROM is never re-scanned.
      */
     val mp2kDetected: Boolean = false,
+    /**
+     * Alpha.56 — the original filename at import, preserved in
+     * the preset so the cover matcher can try the full filename
+     * stem first. "" = the game predates this build; it keeps
+     * header-only matching until re-imported.
+     */
+    val sourceName: String = "",
 ) {
     // No body: the fields above are the whole entry. The braces
     // exist so the pure-test runner's brace-matching extractor can
@@ -402,6 +418,7 @@ class LibraryRepository(private val store: AtomicStore) {
             val header = readHeader(file) ?: return null
             val title = RomHeader.parseTitle(header) ?: file.nameWithoutExtension
             val sha = hash(file)
+            val preset = store.loadPreset(sha)
             GameEntry(
                 sha = sha,
                 title = title,
@@ -410,7 +427,10 @@ class LibraryRepository(private val store: AtomicStore) {
                 // Alpha.55: the tile mark reads the detection the
                 // import stored in the preset — a small JSON read
                 // per game, never a ROM re-scan.
-                mp2kDetected = store.loadPreset(sha).mp2kHookAddress != null,
+                mp2kDetected = preset.mp2kHookAddress != null,
+                // Alpha.56: the cover matcher reads the preserved
+                // filename stem from the same preset.
+                sourceName = preset.sourceName,
             )
         }.onFailure { e ->
             ImportTrace.add(
@@ -502,7 +522,12 @@ class LibraryRepository(private val store: AtomicStore) {
         val preset = store.loadPreset(sha)
         val presetSaved = store.savePreset(
             sha,
-            preset.copy(mp2kHookAddress = mp2kHookAddress),
+            // Alpha.56: the original filename is preserved in the
+            // preset alongside the detection — a re-import keeps
+            // the user's other preset choices and only refreshes
+            // the detection + stem. A preset write failure never
+            // fails the import (same rule as alpha.55).
+            preset.copy(mp2kHookAddress = mp2kHookAddress, sourceName = fileName),
         )
         val mp2kNote = if (mp2kHookAddress != null) {
             "detected, hook=0x${mp2kHookAddress.toString(16)}"
@@ -518,6 +543,7 @@ class LibraryRepository(private val store: AtomicStore) {
                 fileName = target.name,
                 lastPlayedMillis = 0L,
                 mp2kDetected = mp2kHookAddress != null,
+                sourceName = fileName,
             ),
         )
     }
@@ -603,12 +629,17 @@ class LibraryRepository(private val store: AtomicStore) {
         return result
     }
 
-    /** Removes a game: its copy, its saves, its states, its preset. */
+    /** Removes a game: its copy, its saves, its states, its preset — and its covers. */
     fun remove(entry: GameEntry) {
         File(store.gamesDir, entry.fileName).delete()
         store.saveRamFile(entry.sha).delete()
         store.rtcFile(entry.sha).delete()
         store.presetFile(entry.sha).delete()
+        // Alpha.56 (decision 3): removing a game deletes its
+        // custom cover too — and its fetched cover with it, so
+        // nothing orphaned is left for a later re-import to inherit.
+        store.coverFile(entry.sha).delete()
+        store.customCoverFile(entry.sha).delete()
         for (slot in 0..3) store.stateFile(entry.sha, slot).delete()
         val played = readLastPlayed().toMutableMap()
         played.remove(entry.fileName)
@@ -620,6 +651,9 @@ class LibraryRepository(private val store: AtomicStore) {
         played[entry.fileName] = System.currentTimeMillis()
         writeLastPlayed(played)
     }
+
+    /** The store, for the cover tile's file paths (alpha.56). */
+    fun storeForCovers(): AtomicStore = store
 
     fun gameFile(entry: GameEntry): File = File(store.gamesDir, entry.fileName)
 
@@ -744,16 +778,98 @@ fun LibraryScreen(
     importMessage: String?,
     refreshTick: Int,
     modifier: Modifier = Modifier,
+    // Alpha.56 — cover art. The repository is app-scoped (created
+    // once in MainActivity); the library only observes it and tells
+    // it which games exist and what the gate is.
+    coverRepository: CoverRepository,
+    coverArtEnabled: Boolean = true,
+    allowMobileData: Boolean = false,
+    onPickCustomCover: (GameEntry) -> Unit = {},
 ) {
     var games by remember { mutableStateOf<List<GameEntry>>(emptyList()) }
     var pendingRemove by remember { mutableStateOf<GameEntry?>(null) }
+    var coverDialogGame by remember { mutableStateOf<GameEntry?>(null) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val covers by coverRepository.covers.collectAsState()
+    val coverIndex by coverRepository.index.collectAsState()
+    val coverGate by coverRepository.gate.collectAsState()
+    val customCovers by coverRepository.customCovers.collectAsState()
+    var gateOnMobileData by remember { mutableStateOf(false) }
 
     fun refresh() {
         games = repository.listGames()
         ImportTrace.add("LIB", "refresh: ${games.size} game(s) in library")
     }
 
+    // Alpha.56 — the gate, read from the platform and published to
+    // the repository. The fetch toggle closes it for fetching.
+    suspend fun publishGate() {
+        val reading = readCoverArtGate(context.applicationContext, allowMobileData)
+        gateOnMobileData = reading.onMobileData
+        coverRepository.setGate(reading.gate)
+    }
+
     LaunchedEffect(refreshTick) { refresh() }
+
+    // Alpha.56 — the game list drives the pipeline: only new games
+    // (Missing, or retryable Failed) ever start a fetch.
+    LaunchedEffect(games) {
+        coverRepository.setGames(
+            games.map { entry ->
+                CoverGame(
+                    sha = entry.sha,
+                    stem = entry.sourceName.substringBeforeLast('.', entry.sourceName),
+                    headerTitle = entry.title,
+                )
+            },
+        )
+    }
+    LaunchedEffect(Unit) { publishGate() }
+    LaunchedEffect(coverArtEnabled) { coverRepository.setFetchEnabled(coverArtEnabled) }
+    // Alpha.56 — the watcher fires only on a gate transition
+    // (debounced 3 s), so a network flap does not re-run the fetch.
+    DisposableEffect(allowMobileData) {
+        val watcher = CoverConnectivityWatcher(
+            context.applicationContext,
+            gateState = {
+                readCoverArtGate(context.applicationContext, allowMobileData).gate
+            },
+            onChanged = { scope.launch { publishGate() } },
+        )
+        watcher.start()
+        onDispose { watcher.stop() }
+    }
+
+    // Alpha.56 — the status line: a pure function of covers +
+    // index + gate + games. Auto-hides after 4 s unless fetching,
+    // a failure, or a Missing game.
+    val coverGames = games.map { entry ->
+        CoverGame(
+            sha = entry.sha,
+            stem = entry.sourceName.substringBeforeLast('.', entry.sourceName),
+            headerTitle = entry.title,
+        )
+    }
+    val statusText = coverArtStatusLine(covers, coverIndex, coverGate, gateOnMobileData, coverGames)
+    val statusSticky = statusLineSticky(
+        fetching = coverIndex is CoverIndexState.Loading ||
+            covers.values.any { it is CoverState.Loading },
+        hasFailure = covers.values.any { it is CoverState.Failed } ||
+            coverIndex is CoverIndexState.Failed,
+        hasMissing = covers.values.any { it is CoverState.Missing },
+    )
+    var statusVisible by remember { mutableStateOf(true) }
+    LaunchedEffect(statusText, statusSticky) {
+        if (statusSticky) {
+            statusVisible = true
+        } else {
+            delay(4000)
+            statusVisible = false
+        }
+    }
+    val hasFailure = covers.values.any { it is CoverState.Failed } ||
+        coverIndex is CoverIndexState.Failed
 
     Column(
         modifier = modifier
@@ -771,17 +887,39 @@ fun LibraryScreen(
             Spacer(Modifier.height(12.dp))
             Text(text, color = AtomicColors.onBackground, fontSize = 14.sp)
         }
+        if (games.isNotEmpty() && statusVisible) {
+            Spacer(Modifier.height(12.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    statusText,
+                    color = AtomicColors.muted,
+                    fontSize = 13.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                if (hasFailure) {
+                    TextButton(onClick = { scope.launch { coverRepository.retryFailed() } }) {
+                        Text("Retry", color = AtomicColors.onBackground, fontSize = 13.sp)
+                    }
+                }
+            }
+        }
         Spacer(Modifier.height(16.dp))
         if (games.isEmpty()) {
             LibraryEmptyState()
         } else {
             CartridgeTray(
                 games = games,
+                covers = covers,
+                customCovers = customCovers,
+                store = repository.storeForCovers(),
                 onPlay = { entry ->
                     repository.markPlayed(entry)
                     onPlay(entry)
                 },
                 onRemove = { entry -> pendingRemove = entry },
+                onCoverTap = { entry -> coverDialogGame = entry },
+                onRetryCover = { entry -> scope.launch { coverRepository.retryGame(entry.sha) } },
+                onCoverShown = { sha -> coverRepository.markShown(sha) },
             )
         }
     }
@@ -795,6 +933,48 @@ fun LibraryScreen(
                 refresh()
             },
             onDismiss = { pendingRemove = null },
+        )
+    }
+
+    // Alpha.56 — tapping a tile's cover area offers the custom
+    // cover: set one (photo picker), or remove it and fall back
+    // to the fetched art.
+    coverDialogGame?.let { entry ->
+        val hasCustom = customCovers.contains(entry.sha)
+        AlertDialog(
+            onDismissRequest = { coverDialogGame = null },
+            title = { Text("Cover for ${entry.title}", color = AtomicColors.onBackground) },
+            text = {
+                Text(
+                    if (hasCustom) "This game has a custom cover. Set a new one, or remove it to go back to the fetched box art."
+                    else "Set your own cover for this game, or keep the fetched box art.",
+                    color = AtomicColors.onSurface,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    coverDialogGame = null
+                    onPickCustomCover(entry)
+                }) {
+                    Text("Set custom cover", color = AtomicColors.indigo)
+                }
+            },
+            dismissButton = {
+                Row {
+                    if (hasCustom) {
+                        TextButton(onClick = {
+                            coverDialogGame = null
+                            scope.launch { coverRepository.removeCustomCover(entry.sha) }
+                        }) {
+                            Text("Remove custom cover", color = AtomicColors.onBackground)
+                        }
+                    }
+                    TextButton(onClick = { coverDialogGame = null }) {
+                        Text("Cancel", color = AtomicColors.onBackground)
+                    }
+                }
+            },
+            containerColor = AtomicColors.surface,
         )
     }
 }
@@ -874,27 +1054,72 @@ private fun LibraryEmptyState() {
 @Composable
 private fun CartridgeTray(
     games: List<GameEntry>,
+    covers: Map<String, CoverState>,
+    customCovers: Set<String>,
+    store: AtomicStore,
     onPlay: (GameEntry) -> Unit,
     onRemove: (GameEntry) -> Unit,
+    onCoverTap: (GameEntry) -> Unit,
+    onRetryCover: (GameEntry) -> Unit,
+    onCoverShown: (String) -> Unit,
 ) {
     LazyRow(
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
         items(games, key = { it.sha }) { game ->
-            CartridgeCard(game = game, onPlay = { onPlay(game) }, onRemove = { onRemove(game) })
+            CartridgeCard(
+                game = game,
+                coverState = covers[game.sha] ?: CoverState.Missing,
+                hasCustomCover = customCovers.contains(game.sha),
+                customCoverFile = store.customCoverFile(game.sha),
+                onPlay = { onPlay(game) },
+                onRemove = { onRemove(game) },
+                onCoverTap = { onCoverTap(game) },
+                onRetryCover = { onRetryCover(game) },
+                onCoverShown = onCoverShown,
+            )
         }
     }
 }
 
-/** One cartridge: a 3:2 art area with a generated label, title facing
- *  the user. v1 art is generated, never downloaded. */
+/**
+ * One cartridge: a 3:2 art area with a generated label, title facing
+ * the user. Alpha.56: when a cover is Ready (or a custom cover is
+ * set), the art area shows the real box art with ContentScale.Fit
+ * on the charcoal background — letterboxed, never cropped, never a
+ * taller box. The generated label stays as the placeholder while
+ * Loading / Missing / NoMatch / Failed. The MP2K dot stays exactly
+ * where it is. Tapping the cover area offers the custom cover;
+ * a Failed tile carries its own Retry on the tile.
+ */
 @Composable
 private fun CartridgeCard(
     game: GameEntry,
+    coverState: CoverState,
+    hasCustomCover: Boolean,
+    customCoverFile: File,
     onPlay: () -> Unit,
     onRemove: () -> Unit,
+    onCoverTap: () -> Unit,
+    onRetryCover: () -> Unit,
+    onCoverShown: (String) -> Unit,
 ) {
+    // A custom cover wins over fetched art; both are decoded on
+    // demand from disk (the disk file is the authority — no
+    // bitmap is retained for the session beyond the 8-entry tile
+    // cache). The remember key is the path string: a new File
+    // instance every recomposition would re-decode every time.
+    val fetchedFile = (coverState as? CoverState.Ready)?.file
+    val coverPath = if (hasCustomCover) customCoverFile.absolutePath else fetchedFile?.absolutePath
+    val coverBitmap = coverPath?.let { path ->
+        remember(path) { CoverBitmapCache.bitmapFor(File(path)) }?.asImageBitmap()
+    }
+    // The tile showed a fetched cover: touch the file so the LRU
+    // eviction order follows what was actually shown.
+    if (coverBitmap != null && !hasCustomCover && coverState is CoverState.Ready) {
+        LaunchedEffect(coverPath) { onCoverShown(game.sha) }
+    }
     Column(
         modifier = Modifier
             .width(216.dp)
@@ -908,33 +1133,54 @@ private fun CartridgeCard(
                 .fillMaxWidth()
                 .height(144.dp)
                 .clip(RoundedCornerShape(8.dp))
-                .background(AtomicColors.charcoal),
+                .background(AtomicColors.charcoal)
+                .clickable(onClick = onCoverTap),
             contentAlignment = Alignment.Center,
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(
-                    modifier = Modifier
-                        .size(width = 48.dp, height = 6.dp)
-                        .background(AtomicColors.indigo, RoundedCornerShape(3.dp)),
+            if (coverBitmap != null) {
+                Image(
+                    bitmap = coverBitmap,
+                    contentDescription = "Box art for ${game.title}",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
                 )
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    game.title,
-                    color = AtomicColors.onBackground,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 8.dp),
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "GAME BOY ADVANCE",
-                    color = AtomicColors.muted,
-                    fontSize = 10.sp,
-                    letterSpacing = 2.sp,
-                )
+            } else {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 48.dp, height = 6.dp)
+                            .background(AtomicColors.indigo, RoundedCornerShape(3.dp)),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        game.title,
+                        color = AtomicColors.onBackground,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "GAME BOY ADVANCE",
+                        color = AtomicColors.muted,
+                        fontSize = 10.sp,
+                        letterSpacing = 2.sp,
+                    )
+                }
+            }
+            // Alpha.56 (decision 4): a Failed tile carries its own
+            // retry affordance, on the tile — the status line's
+            // Retry text is not the only path.
+            if (coverState is CoverState.Failed) {
+                TextButton(
+                    onClick = onRetryCover,
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                ) {
+                    Text("Retry", color = AtomicColors.onBackground, fontSize = 13.sp)
+                }
             }
             // Alpha.55: a very small mark on the tile of a
             // detected MP2K game only — an 8 dp dot, top-right

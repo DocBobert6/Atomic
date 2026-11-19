@@ -24,11 +24,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 // Atomic — settings, licences, about, developer.
@@ -235,6 +238,25 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_FPS_COUNTER, FPS_COUNTER_DEFAULT_ENABLED)
         set(value) = prefs.edit().putBoolean(KEY_FPS_COUNTER, value).apply()
 
+    /**
+     * Cover art (alpha.56): fetch real box art for the library
+     * tiles. Default ON — with the bundled index and the Wi-Fi
+     * gate the cost is ~0 on first open. Off stops all fetching;
+     * tiles keep whatever art is already on disk.
+     */
+    var coverArtEnabled: Boolean
+        get() = prefs.getBoolean(KEY_COVER_ART_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_COVER_ART_ENABLED, value).apply()
+
+    /**
+     * Cover art (alpha.56): download box art over mobile data.
+     * Default OFF — unmetered Wi-Fi only. Robert's weekly data
+     * budget is the reason; the toggle is the opt-in.
+     */
+    var coverArtMobileData: Boolean
+        get() = prefs.getBoolean(KEY_COVER_ART_MOBILE_DATA, false)
+        set(value) = prefs.edit().putBoolean(KEY_COVER_ART_MOBILE_DATA, value).apply()
+
     // ---- Overlay controls (alpha.39) ----
     //
     // The touch overlay's global settings. Per-game overrides live
@@ -366,6 +388,8 @@ class SettingsStore(context: Context) {
         const val KEY_VOLUME = "volume"
         const val KEY_LOW_PASS_ENABLED = "low_pass_filter"
         const val KEY_FPS_COUNTER = "fps_counter"
+        const val KEY_COVER_ART_ENABLED = "cover_art_enabled"
+        const val KEY_COVER_ART_MOBILE_DATA = "cover_art_mobile_data"
     }
 }
 
@@ -384,6 +408,9 @@ fun SettingsScreen(
     onOpenTrace: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    // Alpha.56 — the app-scoped cover repository, for the Cover
+    // art section's index state and manual refresh.
+    coverRepository: CoverRepository,
 ) {
     val context = LocalContext.current
     val settings = remember { SettingsStore(context.applicationContext) }
@@ -399,6 +426,14 @@ fun SettingsScreen(
     var volume by remember { mutableFloatStateOf(settings.volumePercent.toFloat()) }
     var lowPassEnabled by remember { mutableStateOf(settings.lowPassEnabled) }
     var fpsCounterEnabled by remember { mutableStateOf(settings.fpsCounterEnabled) }
+    // Alpha.56 — cover art toggles, snapshot at screen open like
+    // the display settings above. A change writes through to the
+    // store immediately; the library re-reads them on entry.
+    var coverArtEnabled by remember { mutableStateOf(settings.coverArtEnabled) }
+    var coverArtMobileData by remember { mutableStateOf(settings.coverArtMobileData) }
+    val coverScope = rememberCoroutineScope()
+    val coverIndexInfo by coverRepository.indexInfo.collectAsState()
+    val coverGateReading = readCoverArtGate(context.applicationContext, coverArtMobileData)
     var notice by remember { mutableStateOf<String?>(null) }
     // Overlay controls (alpha.39): snapshot at screen open, like
     // the display settings above. A change writes through to the
@@ -579,6 +614,82 @@ fun SettingsScreen(
             fontSize = 13.sp,
             modifier = Modifier.padding(top = 8.dp),
         )
+
+        SectionTitle("Cover art")
+        ToggleRow(
+            label = "Fetch cover art",
+            checked = coverArtEnabled,
+            onChange = {
+                coverArtEnabled = it
+                settings.coverArtEnabled = it
+            },
+        )
+        Text(
+            "Shows each game's real box art on its library tile, " +
+                "fetched from the libretro-thumbnails collection. " +
+                "Off stops fetching; tiles keep the art already on disk.",
+            color = AtomicColors.muted,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        ToggleRow(
+            label = "Download over mobile data",
+            checked = coverArtMobileData,
+            onChange = {
+                coverArtMobileData = it
+                settings.coverArtMobileData = it
+            },
+        )
+        Text(
+            "Off by default: box art downloads on unmetered Wi-Fi " +
+                "only. The art comes from raw.githubusercontent.com; " +
+                "the index is a snapshot bundled with the app.",
+            color = AtomicColors.muted,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        val coverInfo = coverIndexInfo
+        Text(
+            if (coverInfo != null) {
+                "Index: ${coverInfo.entries} box arts, snapshot " +
+                    coverInfo.snapshotDate +
+                    if (coverInfo.fromCache) " (refreshed copy)" else " (bundled)"
+            } else {
+                "Index: not loaded yet"
+            },
+            color = AtomicColors.muted,
+            fontSize = 13.sp,
+            style = AtomicMono,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        coverInfo?.lastRefreshDetail?.let { detail ->
+            Text(
+                "Last refresh: $detail",
+                color = AtomicColors.muted,
+                fontSize = 13.sp,
+                style = AtomicMono,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+        Text(
+            if (coverGateReading.gate == CoverArtGate.OPEN) {
+                "Fetching over " +
+                    if (coverGateReading.onMobileData) "mobile data" else "Wi-Fi"
+            } else {
+                "Fetching paused: " +
+                    coverGateLabel(coverGateReading.gate, coverGateReading.onMobileData)
+            },
+            color = AtomicColors.muted,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+        Button(
+            onClick = { coverScope.launch { coverRepository.refreshIndex(manual = true) } },
+            colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.surfaceHigh),
+            modifier = Modifier.padding(top = 8.dp),
+        ) {
+            Text("Refresh index", color = AtomicColors.onBackground)
+        }
 
         SectionTitle("Audio")
         SliderRow(

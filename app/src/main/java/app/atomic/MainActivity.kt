@@ -13,6 +13,7 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
@@ -183,9 +184,19 @@ internal class DoubleBackExit(val windowMs: Long = 2000L) {
 /** Message shown on the first back press in the library. */
 internal const val DOUBLE_BACK_EXIT_PROMPT = "Press back again to exit"
 
+/**
+ * Alpha.56 — the bundled box-art index's snapshot date
+ * ("yyyy-MM-dd"), as fetched live from the libretro-thumbnails
+ * GBA repo when the asset was built. Shown in Settings → Cover art.
+ */
+internal const val BUNDLED_INDEX_DATE = "2026-11-19"
+
 class MainActivity : ComponentActivity() {
     private lateinit var store: AtomicStore
     private lateinit var repository: LibraryRepository
+
+    /** Alpha.56 — the app-scoped cover repository (created once, closed on root dispose). */
+    private lateinit var coverRepository: CoverRepository
 
     /** Latest import outcome, shown under the library header. */
     private val importMessage = mutableStateOf<String?>(null)
@@ -193,8 +204,12 @@ class MainActivity : ComponentActivity() {
     /** Bumped after every successful import so the library re-reads. */
     private val libraryRefreshTick = mutableIntStateOf(0)
 
+    /** Alpha.56 — the game a pending custom-cover pick belongs to. */
+    private val pendingCoverGame = mutableStateOf<GameEntry?>(null)
+
     private lateinit var pickGameLauncher: ActivityResultLauncher<Array<String>>
     private lateinit var pickFolderLauncher: ActivityResultLauncher<Uri?>
+    private lateinit var pickCoverLauncher: ActivityResultLauncher<String>
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -217,6 +232,26 @@ class MainActivity : ComponentActivity() {
         )
         store = AtomicStore(filesDir)
         repository = LibraryRepository(store)
+        // Alpha.56 — the cover repository, created once from the
+        // bundled index snapshot in the APK assets. The decode is
+        // the real Bitmap decode (never a magic-bytes-only check),
+        // and the re-encode is the real 512 px PNG path.
+        val bundledIndex = runCatching {
+            assets.open("art-index-gba.txt").bufferedReader().use { it.readLines() }
+                .map { line -> line.trim() }
+                .filter { it.endsWith(".png", ignoreCase = true) }
+        }.getOrElse {
+            ImportTrace.add("BOOT", "bundled art index unreadable: ${it::class.simpleName}")
+            emptyList()
+        }
+        ImportTrace.add("BOOT", "bundled art index: ${bundledIndex.size} entries")
+        coverRepository = CoverRepository(
+            root = filesDir,
+            bundledIndex = bundledIndex,
+            bundledIndexDate = BUNDLED_INDEX_DATE,
+            decode = { bytes -> decodeCoverBytes(bytes) != null },
+            reencodePng512 = ::reencodeCoverPng512,
+        )
         // Registered in onCreate, in a fixed order, so the keys are
         // stable across recreation and a pending picker result is
         // always delivered to these callbacks.
@@ -226,15 +261,19 @@ class MainActivity : ComponentActivity() {
         pickFolderLauncher = registerForActivityResult(
             ActivityResultContracts.OpenDocumentTree(),
         ) { uri -> onFolderPicked(uri) }
+        pickCoverLauncher = registerForActivityResult(
+            ActivityResultContracts.GetContent(),
+        ) { uri -> onCoverPicked(uri) }
         ImportTrace.add(
             "BOOT",
-            "launchers registered: pickGame=OpenDocument pickFolder=OpenDocumentTree",
+            "launchers registered: pickGame=OpenDocument pickFolder=OpenDocumentTree pickCover=GetContent",
         )
         setContent {
             AtomicTheme {
                 AtomicApp(
                     store = store,
                     repository = repository,
+                    coverRepository = coverRepository,
                     importMessage = importMessage.value,
                     libraryRefreshTick = libraryRefreshTick.intValue,
                     onExitApp = { finish() },
@@ -245,6 +284,11 @@ class MainActivity : ComponentActivity() {
                     onAddFolder = {
                         ImportTrace.add("TAP", "Add folder tapped -> launch OpenDocumentTree()")
                         pickFolderLauncher.launch(null)
+                    },
+                    onPickCustomCover = { entry ->
+                        pendingCoverGame.value = entry
+                        ImportTrace.add("TAP", "Set custom cover tapped for '${entry.title}' -> launch GetContent(image/*)")
+                        pickCoverLauncher.launch("image/*")
                     },
                 )
             }
@@ -344,6 +388,48 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Custom-cover pick (alpha.56): the photo picker result for
+     *  the game in [pendingCoverGame]. A null uri (picker
+     *  dismissed) is reported, never swallowed. The image bytes
+     *  are capped at 16 MB on read — a picked photo is a few MB
+     *  at most, and an uncapped readBytes() would trust the
+     *  provider. The repository decodes + re-encodes at 512 px;
+     *  an unusable image is a trace line, not a crash. */
+    private fun onCoverPicked(uri: Uri?) {
+        val game = pendingCoverGame.value
+        pendingCoverGame.value = null
+        try {
+            ImportTrace.add(
+                "PICK",
+                "Set custom cover result: ${uri?.toString() ?: "NULL (dismissed or no data)"} " +
+                    "game='${game?.title ?: "?"}'",
+            )
+            if (uri == null || game == null) return
+            val bytes = runCatching {
+                contentResolver.openInputStream(uri)?.use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(DEFAULT_BUFFER_SIZE)
+                    var total = 0
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read == -1) break
+                        if (total + read > MAX_COVER_PICK_BYTES) return@runCatching null
+                        out.write(buf, 0, read)
+                        total += read
+                    }
+                    out.toByteArray()
+                }
+            }.getOrNull() ?: run {
+                ImportTrace.add("PICK", "Set custom cover: could not read the picked image")
+                return
+            }
+            coverRepository.setCustomCoverAsync(game.sha, bytes)
+            ImportTrace.add("PICK", "Set custom cover: ${bytes.size} bytes read for '${game.title}'")
+        } catch (e: Exception) {
+            ImportTrace.add("ERROR", "onCoverPicked threw ${e::class.simpleName}: ${e.message}")
+        }
+    }
+
     /** Display name for a picked document. DocumentFile name lookup
      *  can throw for non-document URIs — never let a name lookup
      *  kill the import; fall back to the URI's last segment. */
@@ -370,15 +456,20 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/** Largest picked custom-cover image, in bytes (alpha.56). */
+internal const val MAX_COVER_PICK_BYTES: Int = 16 * 1024 * 1024
+
 @Composable
 private fun AtomicApp(
     store: AtomicStore,
     repository: LibraryRepository,
+    coverRepository: CoverRepository,
     importMessage: String?,
     libraryRefreshTick: Int,
     onExitApp: () -> Unit,
     onAddGame: () -> Unit,
     onAddFolder: () -> Unit,
+    onPickCustomCover: (GameEntry) -> Unit,
 ) {
     // F18 (alpha.33): the stack survives recreation (e.g. a
     // font-scale change, which is NOT in configChanges) via
@@ -405,6 +496,21 @@ private fun AtomicApp(
             },
         ),
     ) { mutableStateOf(listOf(AtomicScreen.Library)) }
+
+    // Alpha.56 — the cover repository is app-scoped: it is created
+    // once in onCreate and closed when the root composition leaves,
+    // so pipelines survive navigation to Settings or the player.
+    DisposableEffect(Unit) {
+        onDispose { coverRepository.close() }
+    }
+
+    // Alpha.56 — the cover toggles. The store object is remembered,
+    // but the values are read live at each call site (the getters
+    // read SharedPreferences on every access): a toggle flipped in
+    // Settings is picked up when the library recomposes on return.
+    // Never freeze them in a remember { mutableStateOf(...) } — the
+    // library would keep the value from the first composition.
+    val settings = remember { SettingsStore(LocalContext.current.applicationContext) }
 
     // Alpha.42 (immersive mode): the system bars follow the
     // screen — hidden in a game, shown everywhere else. A
@@ -472,6 +578,10 @@ private fun AtomicApp(
                 importMessage = exitPrompt ?: importMessage,
                 refreshTick = libraryRefreshTick,
                 modifier = Modifier.fillMaxSize(),
+                coverRepository = coverRepository,
+                coverArtEnabled = settings.coverArtEnabled,
+                allowMobileData = settings.coverArtMobileData,
+                onPickCustomCover = onPickCustomCover,
             )
         }
         is AtomicScreen.Player -> GameScreen(
@@ -489,6 +599,7 @@ private fun AtomicApp(
                 onOpenTrace = { push(AtomicScreen.Trace) },
                 onBack = { pop() },
                 modifier = Modifier.fillMaxSize(),
+                coverRepository = coverRepository,
             )
         }
         AtomicScreen.Licences -> {
