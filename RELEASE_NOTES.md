@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.46
+# Atomic 0.1.0-alpha.47
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -150,6 +150,10 @@ last — so real edges should look narrower and checkerboard detail
 stronger; the tradeoff is five extra graphics passes, so the frame
 rate is re-measured with this build. The picture is otherwise
 unchanged, and the audio is unchanged.
+Alpha.47 fixes a crash-on-launch in alpha.46: the new picture
+shaders wouldn't compile on this phone, so every game showed the
+graphics error instead of the game. Games run again. The picture
+is alpha.46's hybrid picture as designed — no other change.
 
 ## New features
 
