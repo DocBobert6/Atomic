@@ -670,3 +670,178 @@ Owner: Robert. Builder: subagent (parent agent owns the chat). "Begin" 2026-11-1
 - **CI:** fix commit `8c600df5a81b1ddf4a09cad56381bb74f83f693f` ("Remove the fps gate, add the fps counter, refine the release tick (alpha.54)", parent d89b2007) CI GREEN first try (run 44581782798, success, bounded poller `verify-alpha54/poll-fix-ci.py` run file-redirected, detached via nohup; the first poller died in a service restart mid-wait and was restarted from the run id — the run itself was unaffected). The fix commit's tree was verified from the remote BEFORE the CI wait (`verify-alpha54/tree-diff.py`): exactly 8 changed (RELEASE_NOTES.md, Benchmark.kt, GameScreen.kt, Haptics.kt, OverlayControls.kt, PhaseTiming.kt, Settings.kt, BenchmarkExportTest.kt) + 5 added (FpsCounter.kt, ReleaseHapticGate.kt, FpsCounterTest.kt, GateRemovalTest.kt, ReleaseTickTest.kt) + 1 deleted (BenchmarkPresentedGateTest.kt); the commit itself verified from the remote API (parent d89b2007, RELEASE_NOTES.md +27/-1, Benchmark.kt +0/-63, GameScreen.kt +38, Haptics.kt +85/-5, OverlayControls.kt +39/-14, PhaseTiming.kt +6/-5, Settings.kt +28/-8, BenchmarkExportTest.kt +1/-1). No version files.
 - **Version:** `app/build.gradle.kts` versionCode 54, versionName `0.1.0-alpha.54`; Settings.kt APP_VERSION → `0.1.0-alpha.54`; RELEASE_NOTES.md title alpha.54 (in fix commit, untouched in version commit). Version commit `38cc23d12036e291723556c6518aac4dd40db04a` ("Version 0.1.0-alpha.54", parent 8c600df5) pushed, TREES MATCH. Tag `v0.1.0-alpha.54` → 38cc23d1 created via git/refs API (201, verified on remote). Version diff verified from the remote tree before pushing: exactly the two version files.
 - **RELEASED — alpha.54 2026-11-19 ~18:10 UTC.** Tag run 44583325297 GREEN (build + release, bounded poller `verify-alpha54/poll-tag-ci.py`); main run on the version commit 44583306144 also GREEN. Release id 451732470, not draft, asset `atomic-v0.1.0-alpha.54.apk` 15,813,070 B (asset id 768730234), published 2026-11-19T18:10:33Z. Release body carries the alpha.54 title, the intro paragraph, and the vague Bug fixes / Maintenance rollups; Build section names commit 38cc23d1 and run 44583325297, SHA-256 `02f8447eabc61f2165aa8c076cb924c2555aeec44b8944a6f9659732862c7a5b`, Core pin `f705b5d69e88116326124ead0fa6bd2ecbd2aa41 (mgba fork)` unchanged. Release: https://github.com/DocBobert6/Atomic/releases/tag/v0.1.0-alpha.54. **VERIFIED by Pip from his own fresh download** (`release-verify-pip-alpha54-main/VERIFY-PIP.md`, download via the parameterized `download_asset.py` — API 302 → presigned URL, no auth): file type APK, exact byte size, SHA matches the body, apksigner v2 verifies, cert exact, code 54 / name 0.1.0-alpha.54, manifest keeps VIBRATE, screenOrientation=6, configChanges=0xda0. Dex: gate symbols (`passesGate`, `gateFailReason`, `gate_pass`, `gate_delivered_pass`, `gate_presented_pass`, `GATE_MIN_AVG_FPS`) ×0 in BOTH dex files; new symbols `shouldShowFpsCounter` / `fpsCounterText` / `fpsCounterEnabled` / "FPS counter" / `fps_counter` / `releaseEnvelopeDurations` / `releaseEnvelopeStrength` / `releaseEnvelopeSharpness` / `ReleaseHapticGate` ×2 / `releaseIfHeld` / `noteDirections` — all in classes2.dex; alpha.53/52/51 symbols still in (DoubleBackExit ×1, "Press back again to exit" ×1, `mgba_audio_low_pass_filter` ×1, "Low-pass filter" ×1, SaveSlots ×5, saveAutoState ×8). **Device gate OPEN:** Gate — run a benchmark capture and export it, file carries the same numbers, no gate verdict. Counter — turn it on in Settings → Display, open a game, live fps number shows and updates; turn it off, it goes away; run a benchmark capture with it on, the benchmark line shows instead. Release tick — probe first (Settings → Controls → Test haptics), Roll tick then Release feel clearly different in kind, release like a soft settle; in a game, press a direction and release without rolling (release tick once, at lift-off), roll across directions (roll ticks only, no release tick until lift-off), slide back to neutral while still touching (direction stops, no release tick); buttons feel exactly as before. Picture unchanged; benchmark sanity vs alpha.53.
+
+## Alpha.55 — MP2K HLE, per-game switch (2026-11-19)
+
+- **Source:** Robert 2026-11-19 12:11 ("Yes" — the MP2K build in the
+  shape presented 12:10: detection at import, a small tile mark, a
+  per-game switch OFF by default, gain trim in, works with the
+  low-pass). Proof passed 11:58 (audio-research/MP2K-PROOF.md).
+  Brief `~/workspace/atomic/mp2k-hle/ALPHA55-BRIEF.md`. Base tip
+  b535fe3b (the alpha.54 docs commit) — staging tree matched the
+  remote exactly before any edit (`verify-alpha55/tree-diff.py`:
+  0 changed/added/deleted). The queue continues under his
+  2026-11-18 20:33 "Keep building".
+- **Fork (already built, separate job):** DocBobert6/mgba branch
+  `atomic/mp2k-hle`, tip `1c27b01919c509c2d43b70b8534a047a63d66daa`
+  (parent = old pin f705b5d6…). API: atomic_mp2k_available() → 1,
+  atomic_mp2k_set_hook(uint32) (NBA r15 value, 0xFFFFFFFF disables),
+  atomic_mp2k_set_enabled(int) (default OFF), atomic_mp2k_reset(),
+  atomic_mp2k_is_engaged() (diagnostic). Gain trim
+  ATOMIC_MP2K_GAIN_TRIM 0.9333f in the fork; force_reverb not
+  implemented (always off). Ordering contract followed: after every
+  retro_load_game, set_hook then set_enabled before the first
+  retro_run — the fork clears both on load.
+- **HOST-CHECK HEADS-UP (2026-11-19, after the app work was
+  underway):** the host A/B check on the shipped fork build
+  (mp2k-hle/host-check/HOST-CHECK.md) found the hook engages
+  (is_engaged → 1 at frame 4), the music matches (envelope corr
+  0.900), the channel order is CORRECT (R→FIFO A / L→FIFO B), and
+  the trim is essentially right (post-trim residual +0.10 dB;
+  corrected constant 0.9222 is inside measurement variation and
+  was NOT applied — coordinator's call, and it is not a fix for
+  the issue below). BUT the noise-floor gain is REVERSED through
+  the shipped audio path (8–16 kHz floor −73.5 → −71.4, HLE 2.1 dB
+  worse; energy above 6 kHz 5.60% → 12.86%), traced to an HLE-only
+  image peak at 9472 Hz, prime suspect the fork's 65,536 → 32,768
+  decimation with no anti-alias filter. A fork fixup ran to fix
+  it and pushed a new tip (see the fixup note below). The pin
+  below is the FIXUP tip: the fix commit was prepared with the
+  provisional 1c27b019 pin, HELD unpushed, and the pin was
+  updated to the fixup tip on the go-ahead before pushing. The
+  app-side work is unaffected by the fixup: same API, same
+  detection, same switch.
+- **Fork fixup (2026-11-19, FORK-FIXUP-LOG.md):** the defect was
+  a rate error, not aliasing — Guranbo runs the core at 65,536 Hz
+  (SOUNDBIAS res 1) and the pair getter consumed 2 render samples
+  per output sample, playing the HLE at twice the pitch (the 9472
+  Hz peak was the song's ~4736 Hz note doubled). The fix consumes
+  render samples at the HLE's own 65,536 Hz, reading
+  sampleInterval live. Re-run numbers beat the proof: noise floor
+  −77.9 vs −73.5 (−4.4 dB), ultrasonic −4.8 dB, energy above 6 kHz
+  3.80% vs 5.60%, envelope corr 0.938, 9472 Hz peak gone. Trim is
+  now 0.8968f (was 0.9333f) with a +0.27 dB residual that trim
+  alone cannot zero — noted, not blocking; the device ear is the
+  gate. Res 0 / res 2 / res 3 games are untested (only Guranbo,
+  res 1, was run).
+- **PIN (final, on go-ahead 2026-11-19):** old
+  f705b5d69e88116326124ead0fa6bd2ecbd2aa41 → new
+  20924c492c03ca03b72c6765fe53fa1cb8189972 (fork fixup tip,
+  parent 1c27b019), in BOTH places:
+  src/.github/workflows/android.yml (env CORE_PIN) and
+  src/app/src/main/java/app/atomic/Settings.kt (CORE_PIN const,
+  line 51), plus the pin assertion in Mp2kHleTest.kt. The
+  provisional 1c27b019 pin was never pushed. Confirmed: the pushed fix commit carries 20924c49 in all three places (android.yml env CORE_PIN, Settings.kt CORE_PIN const, Mp2kHleTest pin assertion).
+- **The app work (all verified from the code, not assumed):**
+  (1) Detection at import — new pure `Mp2kHle.kt`: NBA's
+  SearchSoundMainRAM exactly (2-byte steps, CRC32 over 48 bytes
+  == 0x27EA7FCF, u32 at +0x74, Thumb odd → clear bit +4, ARM even
+  → align 4 +8). Speed: a naive CRC32 over every window costs
+  ~8 s on an 8 MiB ROM (measured on the host against Guranbo),
+  so the scan pre-filters on the first four bytes of the proven
+  SoundMainRAM prologue and CRC-verifies only the candidates —
+  the CRC decides, and the pre-filter cannot hide a true match
+  (any ROM NBA detects carries these exact 48 bytes). Validated
+  against the REAL ROMs, not just the fixture: Guranbo
+  (8 MiB) → hook 0x03003e3c in 75 ms; Madden 06 / 07 / 2005
+  (4 MiB each) → null in 21–69 ms
+  (`verify-alpha55/real-rom-check/`). Storage decided from the
+  code: the per-game preset file (Store.kt PresetStore, one JSON
+  per SHA; savePreset existed with zero callers) — two new
+  nullable fields on GamePreset, `mp2kHookAddress: Long?` (null
+  = not detected) and `mp2kHleEnabled: Boolean?` (null = OFF),
+  both through toJson/fromJson. importStream scans the imported
+  bytes once, loads the existing preset first (a re-import keeps
+  the user's switch choice), and saves the fresh detection; a
+  preset-write failure never fails the import. (2) Tile mark —
+  GameEntry gains `mp2kDetected: Boolean = false`, read from the
+  preset at list time (never a ROM re-scan); CartridgeCard draws
+  an 8 dp indigo dot, top-right of the art area, only when
+  detected. (3) Per-game switch, OFF by default — in the pause
+  menu (GameScreen.kt, verified: the pause menu is the per-game
+  surface), a "Cleaner music mix" Switch shown only when
+  `mp2kHookAddress != null`, inside the slotPicker == null
+  branch so it never covers the slot picker. Live-apply verified
+  from the fork log's own semantics: the hook is installed at
+  load and the HLE engages on the next SoundMainRAM call, and
+  the audio splice checks enabled per sample (stock path runs
+  exactly as before when not enabled) — so the pause-menu flip
+  takes effect at once, no relaunch; the choice is saved to the
+  preset first, so a later launch re-applies it. No switch on
+  non-MP2K games (Golden Sun never gets one). No Sound section,
+  no global MP2K toggle, no EQ/widening. (4) Bridge — Bridge.kt
+  declares nativeMp2kAvailable / nativeSetMp2kHook(Long) /
+  nativeSetMp2kEnabled(Boolean); bridge.cpp defines the three
+  JNI functions on the fork API (names verified against the
+  fork-work header at the pin: all five atomic_mp2k_* decls
+  present), each under g_coreMutex like every core call. No
+  reset wrapper: the fork resets HLE state itself on load, on
+  retro_reset, and on a successful state load (the header says
+  the bridge only needs reset if it drives state loads itself —
+  it doesn't; retro_unserialize does it internally). Session:
+  applyMp2kHle() right after applyLowPassFilter(), once per
+  launch, after the load and before the first frame, inside
+  runCatching (a failed call never stops a game from starting):
+  available-guard, then set_hook (stored address or
+  0xFFFFFFFF), then set_enabled (stored switch); plus
+  setMp2kHleEnabled(Boolean) for the live pause-menu flip.
+  (5) Scope guard held — MP2K HLE only: pin update + detection +
+  tile mark + per-game switch + bridge + tests + RELEASE_NOTES.
+  No picture-chain change, no overlay change beyond the
+  pause-menu switch row, no other settings changes. The fork was
+  NOT touched. (6) Games imported before alpha.55 carry no
+  detection in their presets, so they show no mark and no switch
+  until re-imported (import replaces the copy and recomputes);
+  noted plainly rather than papered over — a lazy backfill would
+  have meant scanning ROMs on the library path.
+- **Tests (pure JVM, `verify-alpha55/run-pure-tests.py`): 781/781**
+  (756 baseline + 25 new `Mp2kHleTest`: 10 detector model tests
+  — real-pattern match with the Thumb hook 0x03003e3c, ARM
+  adjust (aligned + unaligned), Thumb adjust, non-match, one
+  changed byte (first and last) breaks the match, odd-offset
+  pattern does not match (2-byte-step fidelity), truncated ROM
+  never matches — + 2 preset round-trip tests + 4 runtime import
+  tests (MP2K import detected + hook stored, non-MP2K not
+  detected, list reads the mark from the preset, re-import keeps
+  the switch choice) + 9 source tests (preset fields both ways,
+  import detection, tile mark, Bridge natives, bridge.cpp JNI on
+  the fork API, session apply ordering hook-then-switch after
+  load before first frame, live setter saves + applies, pause
+  menu switch only when detected, pin in both places). One
+  failure on the first run was the test's own fault, not the
+  code: a source assertion checked for `"mp2kHookAddress":$it`
+  but the .txt holds the literal `\"` escapes — fixed to match
+  the writer line directly, then 781/781 green. **Discrimination
+  proven** (`verify-alpha55/discrim-run.py`, log `discrim.log`):
+  the suite run against the PRE-FIX snapshots (taken BEFORE any
+  edit — the alpha.51 lesson) — **25 run / 9 fail, 16 pass**,
+  exactly the 9 source tests failing on the old sources. Only
+  the .txt sources were swapped, not the compiled files: the
+  suite references the new API surface, so compiling against
+  old Store.kt/Library.kt would fail at compile time instead of
+  failing tests (documented in the script).
+- **RELEASE_NOTES.md:** title → alpha.55, intro sentence + a New
+  features bullet with the brief's release notes, IN THE FIX
+  COMMIT. Bug fixes / Maintenance stay vague rollups.
+- **CI:** fix commit 73b52aaaba38b74583eecf8c86ed0ae64c6c9330
+  ("Add the per-game MP2K sound switch (alpha.55)", parent
+  b535fe3b) pushed, TREES MATCH, verified from the remote API
+  (parent, main tip, 11 files: android.yml +1/-1, RELEASE_NOTES
+  +12/-1, Bridge.kt +12, GameScreen.kt +41, Library.kt +47/-1,
+  Mp2kHle.kt +109, PlayerSession.kt +37, Settings.kt +1/-1,
+  Store.kt +19, Mp2kHleTest.kt +431, bridge.cpp +31). CI run
+  44595085012 (Android CI) in progress at push; bounded poller
+  `verify-alpha55/poll-fix-ci.py` run file-redirected, detached
+  via nohup. Outcome: GREEN (success).
+- **Version:** `app/build.gradle.kts` versionCode 55, versionName
+  `0.1.0-alpha.55`; Settings.kt APP_VERSION → `0.1.0-alpha.55`.
+  Version commit `bbdfbfb287008eefb2a7e877ac4219f0acae6a6c` pushed, TREES MATCH. Tag
+  `v0.1.0-alpha.55` → `bbdfbfb2` created via git/refs API.
+- **RELEASED — alpha.55 2026-11-19 ~20:33 UTC.** Tag run 44608568441 GREEN (build + release, bounded poller `verify-alpha55/poll-tag-ci.py`); main run on the version commit 44608114635 also GREEN. Release id 451896951, not draft, asset
+  `atomic-v0.1.0-alpha.55.apk` 15,878,606 B (asset id 769170620), published 2026-11-19T20:33:35Z. Release body carries the alpha.55 title, the intro
+  paragraph, and the vague Bug fixes / Maintenance rollups; Build
+  section names commit bbdfbfb2 and run 44608568441, SHA-256 `8d5804aa1f8ba13046675a4cea04d3bd35bd88f5415317e1f7c3dc957dd42671`, Core pin `20924c492c03ca03b72c6765fe53fa1cb8189972 (mgba fork). Release:
+  https://github.com/DocBobert6/Atomic/releases/tag/v0.1.0-alpha.55.
+  **VERIFIED by Pip from his own fresh download**
+  (`release-verify-pip-alpha55-main/VERIFY-PIP.md`): file type APK, exact byte size 15,878,606 B, SHA matches the body, apksigner v2 verifies, cert exact, code 55 / name 0.1.0-alpha.55, manifest keeps VIBRATE, screenOrientation=6, configChanges=0xda0. Dex: `Mp2kHle` ×5, `mp2kHle` ×3, `MP2K` ×5, new pin `20924c49` ×1, old pin `f705b5d6` ×0, version string ×2 — all in classes2.dex; native `libmgba_libretro.so` carries 92 mp2k hits, `libatomic-bridge.so` 18. Alpha.54/52/51 symbols still in (`shouldShowFpsCounter` ×1, `ReleaseHapticGate` ×2, `mgba_audio_low_pass_filter` ×1, `SaveSlots` ×5).
+  **Device gate OPEN:** open a game with the tile mark — the switch is there, off by default. Flip it on: music a touch cleaner, same tune, same level. Flip it off: original sound. A game without the mark has no switch. Low-pass still works with it on or off. Picture unchanged; benchmark sanity vs alpha.54.
