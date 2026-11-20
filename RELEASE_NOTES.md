@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.56
+# Atomic 0.1.0-alpha.57
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -215,6 +215,23 @@ unchanged.
 
 ## New features
 
+- Physical gamepad support: pair a Bluetooth or USB gamepad and
+  play with it — D-pad, left stick, A, B, Start, Select, L and R
+  all work in the game, alongside the touch controls (hold a
+  direction on the pad and tap A on the screen at the same time —
+  both reach the game). Nothing to turn on: a paired pad simply
+  works, and with no pad connected touch is exactly as before.
+  Back still pauses, and pausing while holding a pad button never
+  leaves it stuck. X, Y, L2 and R2 do nothing in this build —
+  the GBA has no X/Y and there is no turbo for them to drive.
+  The picture and audio are unchanged.
+- A "Default layout" picker in Settings → Controls: choose the
+  layout games with no saved layout of their own use — the factory
+  layout, or a layout you already saved for a game. Pick a game's
+  layout and every game without its own layout uses it; a game
+  with its own saved layout is unaffected. Editing the source
+  game's layout later flows through to every game using it as
+  the default.
 - Real box art on the library tiles: each game shows its box
   art letterboxed in the same tile box — not stretched, not
   cropped, not taller. Art downloads on unmetered Wi-Fi from

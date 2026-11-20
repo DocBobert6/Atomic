@@ -395,7 +395,10 @@ fun GameScreen(
     // so the overlay reflects a committed edit immediately.
     val settingsStore = remember { SettingsStore(context) }
     val layoutStore = remember { ControlLayoutStore(File(context.filesDir, "control-layouts")) }
-    var layout by remember(entry) { mutableStateOf(layoutStore.loadForGame(entry.sha)) }
+    // Alpha.57 — the default-layout key, resolved once per game
+    // with the other per-game snapshots above.
+    val defaultLayoutKey = remember(entry) { settingsStore.defaultLayout }
+    var layout by remember(entry) { mutableStateOf(layoutStore.loadForGame(entry.sha, defaultLayoutKey)) }
     var leftControl by remember(entry) {
         mutableStateOf(layoutStore.resolvedLeftControl(entry.sha, settingsStore.leftControl))
     }
@@ -531,7 +534,7 @@ fun GameScreen(
     // stale session behind — audit bug 23). Safe to remember: they
     // read and write remembered state objects at call time, and
     // the session and held mask are remember(entry)-stable.
-    val onInputChanged = remember(entry) { { session.setInput(held.mask) } }
+    val onInputChanged = remember(entry) { { session.setInput(held.mask or GamepadInput.state.mask) } }
     // Alpha.41: the haptics methods return the fire outcome
     // (played / rejected / threw) for the probe screen. The game
     // ignores it — these callbacks are declared () -> Unit, which
@@ -556,9 +559,29 @@ fun GameScreen(
     val clearHeldInputs = remember(entry) {
         {
             held.clear()
+            // Alpha.57 — a held pad button clears here too, so the
+            // pause paths below can never leave it stuck.
+            GamepadInput.state.clear()
             session.setStickState(0, 0f)
             session.setInput(0)
             haptics.cancelPendingThud()
+        }
+    }
+
+    // Alpha.57 — physical gamepad: while the player is showing,
+    // the pad is enabled and its mask changes re-push the merged
+    // (touch OR pad) mask to the session; on dispose the pad is
+    // disabled, its callback cleared, and any held pad button
+    // released, so a game change never leaves a stale pad behind
+    // (audit bug 23). The emu loop stays the single pusher of the
+    // mask to the core — this only re-stores the merged mask.
+    DisposableEffect(entry) {
+        GamepadInput.onMaskChanged = { session.setInput(held.mask or GamepadInput.state.mask) }
+        GamepadInput.enabled = true
+        onDispose {
+            GamepadInput.onMaskChanged = null
+            GamepadInput.enabled = false
+            GamepadInput.state.clear()
         }
     }
 
@@ -705,7 +728,12 @@ fun GameScreen(
     // session picks the new steering value up on resume.
     val onEditorDone = remember(entry) {
         { newLayout: ControlLayout, newLeft: LeftControl?, newDeadZone: Int?, newSteering: Boolean? ->
-            val defaultLayout = layoutStore.loadDefault()
+            // Alpha.57 — the draft is compared against the EFFECTIVE
+            // default (the chosen default layout), not the legacy
+            // default file, so a draft that lands exactly on it
+            // clears the per-game override and a later edit of the
+            // default flows through.
+            val defaultLayout = layoutStore.loadEffectiveDefault(defaultLayoutKey)
             if (layoutCommitFor(newLayout, defaultLayout) == LayoutCommit.CLEAR) {
                 layoutStore.clearOverride(entry.sha)
             } else {
@@ -1023,7 +1051,7 @@ fun GameScreen(
                     onTogetherChanged = { settingsStore.editorTogether = it },
                     onDone = onEditorDone,
                     onBack = { showEditor = false },
-                    resetLayout = layoutStore.loadDefault(),
+                    resetLayout = layoutStore.loadEffectiveDefault(defaultLayoutKey),
                     onDpadDirectionChange = onDpadDirectionChange,
                 )
             }

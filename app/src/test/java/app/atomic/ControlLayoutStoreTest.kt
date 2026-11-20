@@ -20,7 +20,7 @@ class ControlLayoutStoreTest {
     @Test
     fun `missing files resolve to the factory default`() {
         val (store, _) = freshStore()
-        assertEquals(ControlLayout.DEFAULT, store.loadForGame("abc"))
+        assertEquals(ControlLayout.DEFAULT, store.loadForGame("abc", ControlSettings.DEFAULT_LAYOUT_FACTORY))
         assertEquals(ControlLayout.DEFAULT, store.loadDefault())
         assertFalse(store.hasOverride("abc"))
         assertFalse(store.hasDefault())
@@ -57,18 +57,50 @@ class ControlLayoutStoreTest {
     }
 
     @Test
-    fun `three tier resolution - game wins, then default, then factory`() {
+    fun `three tier resolution - game wins, then key layout, then factory`() {
         val (store, _) = freshStore()
         val gameLayout = ControlLayout.DEFAULT.withOpacity(80)
-        val defaultLayout = ControlLayout.DEFAULT.withOpacity(60)
-        store.saveDefault(defaultLayout)
-        assertEquals(defaultLayout, store.loadForGame("abc"))
+        val keyLayout = ControlLayout.DEFAULT.withOpacity(60)
+        store.save("other", keyLayout)
+        assertEquals(keyLayout, store.loadForGame("abc", "other"))
         store.save("abc", gameLayout)
-        assertEquals(gameLayout, store.loadForGame("abc"))
+        assertEquals(gameLayout, store.loadForGame("abc", "other"))
         store.clearOverride("abc")
-        assertEquals(defaultLayout, store.loadForGame("abc"))
-        store.clearDefault()
-        assertEquals(ControlLayout.DEFAULT, store.loadForGame("abc"))
+        assertEquals(keyLayout, store.loadForGame("abc", "other"))
+        assertEquals(ControlLayout.DEFAULT, store.loadForGame("abc", ControlSettings.DEFAULT_LAYOUT_FACTORY))
+    }
+
+    // Alpha.57 — the default-layout key (Settings → Controls →
+    // "Default layout"): the effective default is the factory
+    // layout for "factory", the named game's saved layout for a
+    // SHA, and the factory layout again when that game is gone.
+    @Test
+    fun `loadEffectiveDefault factory is the factory layout`() {
+        val (store, _) = freshStore()
+        assertEquals(ControlLayout.DEFAULT, store.loadEffectiveDefault(ControlSettings.DEFAULT_LAYOUT_FACTORY))
+    }
+
+    @Test
+    fun `loadEffectiveDefault reads the named game layout`() {
+        val (store, _) = freshStore()
+        val layout = ControlLayout.DEFAULT.withOpacity(70)
+        store.save("other", layout)
+        assertEquals(layout, store.loadEffectiveDefault("other"))
+    }
+
+    @Test
+    fun `loadEffectiveDefault missing sha degrades to factory`() {
+        val (store, _) = freshStore()
+        assertEquals(ControlLayout.DEFAULT, store.loadEffectiveDefault("gone"))
+    }
+
+    @Test
+    fun `loadForGame without a per-game file uses the key layout`() {
+        val (store, _) = freshStore()
+        val keyLayout = ControlLayout.DEFAULT.withOpacity(60)
+        store.save("other", keyLayout)
+        assertEquals(keyLayout, store.loadForGame("abc", "other"))
+        assertEquals(ControlLayout.DEFAULT, store.loadForGame("abc", ControlSettings.DEFAULT_LAYOUT_FACTORY))
     }
 
     @Test
@@ -125,7 +157,7 @@ class ControlLayoutStoreTest {
         assertFalse(File(dir, "abc.leftcontrol").exists())
         assertFalse(File(dir, "abc.stickdeadzone").exists())
         assertFalse(File(dir, "abc.propsteering").exists())
-        assertEquals(ControlLayout.DEFAULT, store.loadForGame("abc"))
+        assertEquals(ControlLayout.DEFAULT, store.loadForGame("abc", ControlSettings.DEFAULT_LAYOUT_FACTORY))
         assertEquals(LeftControl.DPAD, store.resolvedLeftControl("abc", LeftControl.DPAD))
     }
 }

@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -80,6 +81,7 @@ object ControlSettings {
     const val KEY_RACING_GLOBAL = "racing_global"
     const val KEY_EDITOR_SNAP = "editor_snap"
     const val KEY_EDITOR_TOGETHER = "editor_together"
+    const val KEY_DEFAULT_LAYOUT = "default_layout"
 
     const val DEFAULT_HAPTICS_ENABLED = true
     const val DEFAULT_HAPTIC_STRENGTH = 100
@@ -93,6 +95,9 @@ object ControlSettings {
     const val DEFAULT_RACING_GLOBAL = false
     const val DEFAULT_EDITOR_SNAP = true
     const val DEFAULT_EDITOR_TOGETHER = true
+    /** The factory layout, as a default-layout key (alpha.57). */
+    const val DEFAULT_LAYOUT_FACTORY = "factory"
+    const val DEFAULT_DEFAULT_LAYOUT = "factory"
 
     /** Every control key, mapped to its factory default. The reset iterates this map. */
     val RESET_VALUES: Map<String, Any> = mapOf(
@@ -108,10 +113,36 @@ object ControlSettings {
         KEY_RACING_GLOBAL to DEFAULT_RACING_GLOBAL,
         KEY_EDITOR_SNAP to DEFAULT_EDITOR_SNAP,
         KEY_EDITOR_TOGETHER to DEFAULT_EDITOR_TOGETHER,
+        KEY_DEFAULT_LAYOUT to DEFAULT_DEFAULT_LAYOUT,
     )
 
     /** A stored FF speed (2, 3 or 4) as a PlaySpeed; anything else is normal speed. */
     fun ffSpeedFromStored(stored: Int): PlaySpeed = PlaySpeed.fromMultiplier(stored)
+}
+
+/** One entry of the Default layout picker (alpha.57): the stored key and its label. */
+internal data class DefaultLayoutOption(val key: String, val label: String) {}
+
+/**
+ * Alpha.57 — the Default layout picker options: "Factory default"
+ * first, then one entry per game that has a saved layout, in title
+ * order. The key is the value stored under KEY_DEFAULT_LAYOUT:
+ * "factory" or the game's SHA. Pure, so the picker behaviour pins
+ * in plain JVM tests.
+ */
+internal fun defaultLayoutOptions(
+    games: List<GameEntry>,
+    hasSavedLayout: (String) -> Boolean,
+): List<DefaultLayoutOption> {
+    val options = mutableListOf(
+        DefaultLayoutOption(ControlSettings.DEFAULT_LAYOUT_FACTORY, "Factory default"),
+    )
+    for (game in games.sortedBy { it.title.lowercase() }) {
+        if (hasSavedLayout(game.sha)) {
+            options.add(DefaultLayoutOption(game.sha, game.title))
+        }
+    }
+    return options
 }
 
 /** Global settings, backed by SharedPreferences. */
@@ -347,6 +378,19 @@ class SettingsStore(context: Context) {
         set(value) = prefs.edit().putBoolean(ControlSettings.KEY_EDITOR_TOGETHER, value).apply()
 
     /**
+     * The default overlay control layout (alpha.57): "factory" for
+     * the factory layout, or the SHA of a game whose saved layout
+     * is the default for games with no saved layout of their own.
+     * The layout itself is read from that game's file at game
+     * start, so a later edit to the source game flows through.
+     * Default "factory".
+     */
+    var defaultLayout: String
+        get() = prefs.getString(ControlSettings.KEY_DEFAULT_LAYOUT, ControlSettings.DEFAULT_DEFAULT_LAYOUT)
+            ?: ControlSettings.DEFAULT_DEFAULT_LAYOUT
+        set(value) = prefs.edit().putString(ControlSettings.KEY_DEFAULT_LAYOUT, value).apply()
+
+    /**
      * Reset every overlay control setting to its factory default
      * (audit bug 8). Iterates [ControlSettings.RESET_VALUES], so
      * no field can be silently omitted — the map is the reset.
@@ -411,6 +455,9 @@ fun SettingsScreen(
     // Alpha.56 — the app-scoped cover repository, for the Cover
     // art section's index state and manual refresh.
     coverRepository: CoverRepository,
+    // Alpha.57 — the library repository, for the Default layout
+    // picker: the games that have a saved layout to pick from.
+    repository: LibraryRepository,
 ) {
     val context = LocalContext.current
     val settings = remember { SettingsStore(context.applicationContext) }
@@ -460,6 +507,22 @@ fun SettingsScreen(
     var slowVisible by remember { mutableStateOf(settings.slowVisible) }
     var rewindVisible by remember { mutableStateOf(settings.rewindVisible) }
     var racingGlobal by remember { mutableStateOf(settings.racingGlobal) }
+    // Alpha.57 — the default overlay layout: snapshot at screen
+    // open, like the other control settings. The picker options
+    // come from the library (games with a saved layout) and the
+    // layout store; a pick writes through immediately and applies
+    // on the next game launch.
+    var defaultLayout by remember { mutableStateOf(settings.defaultLayout) }
+    val layoutStore = remember { ControlLayoutStore(File(context.applicationContext.filesDir, "control-layouts")) }
+    val games = remember { repository.listGames() }
+    val defaultLayoutOptionsList = remember(games) { defaultLayoutOptions(games, layoutStore::hasOverride) }
+    // The stored SHA may name a game that was deleted or whose
+    // layout was cleared since: the picker then shows "Factory
+    // default" as selected (the resolution degrades to factory
+    // too), and the key is overwritten on the next pick.
+    val selectedDefaultLayout =
+        if (defaultLayoutOptionsList.any { it.key == defaultLayout }) defaultLayout
+        else ControlSettings.DEFAULT_LAYOUT_FACTORY
 
     Column(
         modifier = modifier
@@ -944,6 +1007,34 @@ fun SettingsScreen(
             fontSize = 13.sp,
             modifier = Modifier.padding(top = 8.dp),
         )
+        Text(
+            "Default layout",
+            color = AtomicColors.onBackground,
+            fontSize = 15.sp,
+            modifier = Modifier.padding(top = 12.dp, bottom = 8.dp),
+        )
+        Text(
+            "The layout for games with no saved layout of their own. Pick the factory layout, or copy a layout you already saved for a game.",
+            color = AtomicColors.muted,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (option in defaultLayoutOptionsList) {
+                Button(
+                    onClick = {
+                        defaultLayout = option.key
+                        settings.defaultLayout = option.key
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (option.key == selectedDefaultLayout) AtomicColors.indigo else AtomicColors.surfaceHigh,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(option.label, color = Color.White, modifier = Modifier.fillMaxWidth())
+                }
+            }
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -966,6 +1057,7 @@ fun SettingsScreen(
                 slowVisible = settings.slowVisible
                 rewindVisible = settings.rewindVisible
                 racingGlobal = settings.racingGlobal
+                defaultLayout = settings.defaultLayout
                 notice = "Controls reset to defaults"
             }) {
                 Text("Reset controls", color = AtomicColors.indigo)

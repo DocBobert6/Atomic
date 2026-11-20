@@ -168,11 +168,25 @@ class ControlLayoutStore(private val layoutsDir: File) {
         proportionalSteeringOverride(base) ?: global
 
     /**
-     * The resolution order: a game's own file wins; otherwise
-     * its default; otherwise ControlLayout.DEFAULT.
+     * The effective default layout for the stored key: "factory"
+     * (alpha.57) is the factory layout; a game SHA is that game's
+     * saved layout, read from its file at call time — so a later
+     * edit to the source game's layout flows through to every game
+     * using it as the default instead of being shadowed by a stale
+     * copy. A missing file degrades to the factory layout
+     * ([load] returns ControlLayout.DEFAULT for it), so a deleted
+     * game or a cleared layout needs no extra handling here.
      */
-    fun loadForGame(base: String): ControlLayout =
-        if (exists(base)) load(base) else loadDefault()
+    fun loadEffectiveDefault(defaultKey: String): ControlLayout =
+        if (defaultKey == ControlSettings.DEFAULT_LAYOUT_FACTORY) ControlLayout.DEFAULT else load(defaultKey)
+
+    /**
+     * The resolution order: a game's own file wins; otherwise the
+     * effective default for [defaultKey]; otherwise
+     * ControlLayout.DEFAULT.
+     */
+    fun loadForGame(base: String, defaultKey: String): ControlLayout =
+        if (exists(base)) load(base) else loadEffectiveDefault(defaultKey)
 
     /**
      * Forget a game's override: its default layout applies again —

@@ -5,6 +5,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.Window
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -210,6 +212,21 @@ class MainActivity : ComponentActivity() {
     private lateinit var pickGameLauncher: ActivityResultLauncher<Array<String>>
     private lateinit var pickFolderLauncher: ActivityResultLauncher<Uri?>
     private lateinit var pickCoverLauncher: ActivityResultLauncher<String>
+
+    // Alpha.57 — physical gamepad: gamepad keys and stick/hat
+    // motion go to GamepadInput first; anything it does not
+    // consume (keyboard keys, unmapped pad keys, and every event
+    // while the player is not showing) falls through to the
+    // default dispatch — Back is never swallowed.
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (GamepadInput.handleKeyEvent(event)) return true
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (GamepadInput.handleMotionEvent(event)) return true
+        return super.dispatchGenericMotionEvent(event)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -604,6 +621,7 @@ private fun AtomicApp(
                 onBack = { pop() },
                 modifier = Modifier.fillMaxSize(),
                 coverRepository = coverRepository,
+                repository = repository,
             )
         }
         AtomicScreen.Licences -> {
