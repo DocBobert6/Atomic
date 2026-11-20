@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 
@@ -38,10 +39,18 @@ fun readCoverArtGate(context: Context, allowMobileData: Boolean): GateReading {
         val isWifi = when {
             caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> true
             caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ->
-                manager.getUnderlyingNetworks(network)?.any { underlying ->
-                    manager.getNetworkCapabilities(underlying)
-                        ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-                } == true
+                // getUnderlyingNetworks() is a no-arg API added in
+                // API 28 (minSdk 24): below 28 there is no way to
+                // see under the VPN, so the gate degrades safely —
+                // never claims Wi-Fi it cannot see.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    manager.underlyingNetworks?.any { underlying ->
+                        manager.getNetworkCapabilities(underlying)
+                            ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+                    } == true
+                } else {
+                    false
+                }
             else -> false
         }
         val isMetered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)

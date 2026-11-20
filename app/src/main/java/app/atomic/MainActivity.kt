@@ -510,7 +510,11 @@ private fun AtomicApp(
     // Settings is picked up when the library recomposes on return.
     // Never freeze them in a remember { mutableStateOf(...) } — the
     // library would keep the value from the first composition.
-    val settings = remember { SettingsStore(LocalContext.current.applicationContext) }
+    // LocalContext.current is a @Composable read: it must happen
+    // in the composable body, not inside remember's lambda (the
+    // lambda is not a @Composable scope — CI caught exactly that).
+    val appContext = LocalContext.current.applicationContext
+    val settings = remember { SettingsStore(appContext) }
 
     // Alpha.42 (immersive mode): the system bars follow the
     // screen — hidden in a game, shown everywhere else. A
