@@ -59,17 +59,62 @@ class StoreTest {
 
     @Test
     fun `preset resolves against global defaults`() {
+        // Alpha.58 lock-in: the display fields in a preset are
+        // inert — a preset carrying xBRZ / 0.75 / de-dither off
+        // still resolves to the locked values. Dedup still
+        // resolves preset → global.
         val resolved = PresetStore.resolve(
-            GamePreset(upscaler = PresetStore.UPSCALER_XBRZ),
+            GamePreset(
+                upscaler = PresetStore.UPSCALER_XBRZ,
+                colorCorrection = 0.75f,
+                deDither = false,
+                tileDedupEnabled = true,
+            ),
             GlobalDisplayDefaults(
                 upscaler = PresetStore.UPSCALER_SCALFX,
                 colorCorrection = 0.5f,
                 deDither = true,
             ),
         )
-        assertEquals(PresetStore.UPSCALER_XBRZ, resolved.upscaler)
+        assertEquals(PresetStore.UPSCALER_SCALFX, resolved.upscaler)
         assertEquals(0.5f, resolved.colorCorrection, 0.001f)
         assertTrue(resolved.deDither)
+        assertTrue(resolved.tileDedupEnabled)
+    }
+
+    @Test
+    fun `preset with every display field non-default still resolves to the locked values`() {
+        val resolved = PresetStore.resolve(
+            GamePreset(
+                upscaler = PresetStore.UPSCALER_MMPX,
+                colorCorrection = 0f,
+                deDither = false,
+                layersEnabled = false,
+                temporalStabilisationEnabled = false,
+                ditherInversionEnabled = false,
+                debandingEnabled = false,
+                tileDedupEnabled = false,
+            ),
+            GlobalDisplayDefaults(
+                upscaler = PresetStore.UPSCALER_MMPX,
+                colorCorrection = 0f,
+                deDither = false,
+                layersEnabled = false,
+                temporalStabilisationEnabled = false,
+                ditherInversionEnabled = false,
+                debandingEnabled = false,
+                tileDedupEnabled = true,
+            ),
+        )
+        assertEquals(PresetStore.UPSCALER_SCALFX, resolved.upscaler)
+        assertEquals(0.5f, resolved.colorCorrection, 0.001f)
+        assertTrue(resolved.deDither)
+        assertTrue(resolved.layersEnabled)
+        assertTrue(resolved.temporalStabilisationEnabled)
+        assertTrue(resolved.ditherInversionEnabled)
+        assertTrue(resolved.debandingEnabled)
+        // Dedup is NOT locked: the preset wins over the global.
+        assertFalse(resolved.tileDedupEnabled)
     }
 
     @Test

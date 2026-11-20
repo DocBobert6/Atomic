@@ -8,13 +8,14 @@ import org.junit.Test
 // Atomic — temporal-stabilisation toggle tests (Phase 3, item 5.5,
 // pure Kotlin).
 //
-// The toggle follows the layersEnabled pattern exactly: a global
-// default (ON — decided 2026-11-18, the host proof passed with
-// zero misfires and ON changes no pixel, only GPU work) in
-// GlobalDisplayDefaults, a per-game override in GamePreset,
-// resolved by PresetStore.resolve, persisted in the preset JSON.
-// The Android SharedPreferences half (SettingsStore) is not
-// unit-testable on the JVM; the pure half is pinned here.
+// Alpha.58 — graphics lock-in: temporal stabilisation is LOCKED
+// ON. It no longer follows a global default or a per-game
+// override — PresetStore.resolve returns the locked constant
+// regardless of either. The preset field is still parsed and
+// written (old files still parse); it never feeds the picture.
+// What still resolves: dedup (preset → global). The Android
+// SharedPreferences half (SettingsStore) is not unit-testable on
+// the JVM; the pure half is pinned here.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 class TemporalStabilisationToggleTest {
@@ -28,16 +29,16 @@ class TemporalStabilisationToggleTest {
     }
 
     @Test
-    fun perGamePresetCanDisable() {
+    fun perGamePresetCannotDisable() {
         val resolved = PresetStore.resolve(
             GamePreset(temporalStabilisationEnabled = false),
             GlobalDisplayDefaults(),
         )
-        assertFalse(resolved.temporalStabilisationEnabled)
+        assertTrue(resolved.temporalStabilisationEnabled)
     }
 
     @Test
-    fun perGamePresetCanEnableOverGlobalOff() {
+    fun perGamePresetCannotOverrideGlobalOff() {
         val resolved = PresetStore.resolve(
             GamePreset(temporalStabilisationEnabled = true),
             GlobalDisplayDefaults(temporalStabilisationEnabled = false),
@@ -46,12 +47,12 @@ class TemporalStabilisationToggleTest {
     }
 
     @Test
-    fun globalCanDisableWhenPresetIsSilent() {
+    fun globalCannotDisableWhenPresetIsSilent() {
         val resolved = PresetStore.resolve(
             GamePreset(),
             GlobalDisplayDefaults(temporalStabilisationEnabled = false),
         )
-        assertFalse(resolved.temporalStabilisationEnabled)
+        assertTrue(resolved.temporalStabilisationEnabled)
     }
 
     @Test
@@ -76,20 +77,21 @@ class TemporalStabilisationToggleTest {
     }
 
     @Test
-    fun temporalAndLayersResolveIndependently() {
-        // Temporal on + layers off is a legal (inert) combination:
-        // the renderer never runs the layer chain when layers are
-        // off, so no reuse can happen.
+    fun temporalAndLayersResolveLockedOn() {
+        // Temporal on + layers off in the preset is now locked ON
+        // for both: the renderer always runs the layer chain with
+        // temporal reuse.
         val resolved = PresetStore.resolve(
             GamePreset(temporalStabilisationEnabled = true, layersEnabled = false),
             GlobalDisplayDefaults(),
         )
         assertTrue(resolved.temporalStabilisationEnabled)
-        assertFalse(resolved.layersEnabled)
+        assertTrue(resolved.layersEnabled)
     }
 
     @Test
     fun temporalAndDedupResolveIndependently() {
+        // Temporal is locked on; dedup still follows the preset.
         // The two toggles are orthogonal: temporal reuse is a gate
         // over the whole layer chain, dedup is one producer inside
         // it. Either may be on while the other is off.

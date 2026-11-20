@@ -46,10 +46,21 @@ import kotlin.math.roundToInt
 
 // Atomic — settings, licences, about, developer.
 //
-// Display choices (upscaler, render resolution, colour correction,
-// de-dither) are stored here as global defaults and applied by the
-// renderer later; a per-game preset overrides them (see Store.kt) —
-// except render resolution, which is global only in this build.
+// Display choices are locked in alpha.58 (Robert 2026-11-19
+// 12:15: "all the graphics toggles will be on by default and the
+// toggles removed. The only choice is Auto, 1080, or 4k. This is
+// because the remastered look is the app."): the remastered
+// picture — ScaleFX, colour correction 50%, de-dither, per-layer
+// framebuffers, temporal stabilisation, dither inversion,
+// debanding, all on — is the app, and the only remaining picture
+// choice is the render resolution. The locked values live in
+// LockedDisplay (Store.kt), the single source of truth; the
+// getters below return those constants, and stored non-default
+// values are left in SharedPreferences, ignored. The low-pass
+// filter is likewise always on (Robert 12:17), with only a
+// strength slider. A per-game preset overrides nothing locked
+// (see Store.kt) — except render resolution, which is global
+// only in this build.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 const val CORE_PIN = "20924c492c03ca03b72c6765fe53fa1cb8189972"
@@ -145,31 +156,38 @@ internal fun defaultLayoutOptions(
     return options
 }
 
-/** Global settings, backed by SharedPreferences. */
+/** Global settings, backed by SharedPreferences.
+ *
+ *  Alpha.58 lock-in: the locked display properties below are
+ *  read-only `val`s returning [LockedDisplay] — no code path can
+ *  set a locked value to anything else. A stored non-default value
+ *  under the old keys is left in SharedPreferences, ignored. */
 class SettingsStore(context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("atomic-settings", Context.MODE_PRIVATE)
 
-    var upscaler: String
-        get() = prefs.getString(KEY_UPSCALER, PresetStore.UPSCALER_SCALFX)
-            ?: PresetStore.UPSCALER_SCALFX
-        set(value) = prefs.edit().putString(KEY_UPSCALER, value).apply()
+    /** Upscaler — LOCKED (alpha.58): ScaleFX. The picture he
+     *  praised was ScaleFX; the choice is gone, the value stays. */
+    val upscaler: String
+        get() = LockedDisplay.UPSCALER
 
-    /** Colour correction strength, 0..100 percent. */
-    var colorCorrectionPercent: Int
-        get() = prefs.getInt(KEY_COLOR_CORRECTION, 50).coerceIn(0, 100)
-        set(value) = prefs.edit().putInt(KEY_COLOR_CORRECTION, value.coerceIn(0, 100)).apply()
+    /** Colour correction strength — LOCKED (alpha.58): 50%.
+     *  The slider was binary (anything above 0 is the full
+     *  correction), so 50 keeps the full correction on. */
+    val colorCorrectionPercent: Int
+        get() = (LockedDisplay.COLOR_CORRECTION * 100).toInt()
 
-    var deDither: Boolean
-        get() = prefs.getBoolean(KEY_DE_DITHER, true)
-        set(value) = prefs.edit().putBoolean(KEY_DE_DITHER, value).apply()
+    /** De-dither — LOCKED ON (alpha.58). */
+    val deDither: Boolean
+        get() = LockedDisplay.DE_DITHER
 
     /**
      * Render resolution (alpha.7): "auto" (follows the display),
      * "1080p" (locks the 6.75x internal path) or "4k" (forces the
      * 13.5x internal render, downsampled to the panel on a 1080p
      * display). Default Auto. Applies on the next game launch, like
-     * the other display settings.
+     * the other display settings. KEPT (alpha.58): the only
+     * remaining picture choice.
      */
     var renderResolution: String
         get() = prefs.getString(KEY_RENDER_RESOLUTION, PresetStore.RESOLUTION_AUTO)
@@ -182,13 +200,11 @@ class SettingsStore(context: Context) {
     /**
      * Per-layer framebuffers (Phase 2.1): composite the BG/OBJ layers
      * on the GPU at display resolution instead of upscaling the
-     * composited frame. Default ON (alpha.35): the layer chain is the
-     * default picture. Applies on the next game launch, like the
-     * other display settings. A per-game preset may override it.
+     * composited frame. LOCKED ON (alpha.58): the layer chain is
+     * the default picture.
      */
-    var layersEnabled: Boolean
-        get() = prefs.getBoolean(KEY_LAYERS_ENABLED, true)
-        set(value) = prefs.edit().putBoolean(KEY_LAYERS_ENABLED, value).apply()
+    val layersEnabled: Boolean
+        get() = LockedDisplay.LAYERS_ENABLED
 
     /**
      * Tile dedup (Phase 2.2): upscale each unique 8x8 tile once and
@@ -196,7 +212,9 @@ class SettingsStore(context: Context) {
      * Pure performance win — the picture is pixel-identical to the
      * layer path. Default OFF. Inert when layers are off. Applies
      * on the next game launch, like the other display settings. A
-     * per-game preset may override it.
+     * per-game preset may override it. KEPT (alpha.58): the toggle
+     * stays until the fill-cap fix ships, since it is the only way
+     * to turn dedup on to test the fix.
      */
     var tileDedupEnabled: Boolean
         get() = prefs.getBoolean(KEY_TILE_DEDUP_ENABLED, false)
@@ -206,36 +224,27 @@ class SettingsStore(context: Context) {
      * Temporal stabilisation (Phase 3, 5.5): reuse the previous
      * frame's upscaled layer when nothing on it changed, instead
      * of re-upscaling it every frame. Same picture — less GPU
-     * work. Default ON. Inert when layers are off. Applies on the
-     * next game launch, like the other display settings. A per-game
-     * preset may override it.
+     * work. LOCKED ON (alpha.58).
      */
-    var temporalStabilisationEnabled: Boolean
-        get() = prefs.getBoolean(KEY_TEMPORAL_STABILISATION_ENABLED, true)
-        set(value) = prefs.edit().putBoolean(KEY_TEMPORAL_STABILISATION_ENABLED, value).apply()
+    val temporalStabilisationEnabled: Boolean
+        get() = LockedDisplay.TEMPORAL_STABILISATION_ENABLED
 
     /**
      * Dither inversion (Phase 3, 5.2): replace checkerboard dither
      * on background layers with the exact intended colour — smoother
-     * gradients on dithered games. Default ON. Inert when layers are
-     * off. Applies on the next game launch, like the other display
-     * settings. A per-game preset may override it.
+     * gradients on dithered games. LOCKED ON (alpha.58).
      */
-    var ditherInversionEnabled: Boolean
-        get() = prefs.getBoolean(KEY_DITHER_INVERSION_ENABLED, true)
-        set(value) = prefs.edit().putBoolean(KEY_DITHER_INVERSION_ENABLED, value).apply()
+    val ditherInversionEnabled: Boolean
+        get() = LockedDisplay.DITHER_INVERSION_ENABLED
 
     /**
      * Debanding (Phase 3, gated): smooth the visible steps in large
      * gradients (skies, fades) that come from only 32 levels per
      * channel — detected in palette space, applied only to true
-     * gradients, never blindly. Default ON. Inert when layers are
-     * off. Applies on the next game launch, like the other display
-     * settings. A per-game preset may override it.
+     * gradients, never blindly. LOCKED ON (alpha.58).
      */
-    var debandingEnabled: Boolean
-        get() = prefs.getBoolean(KEY_DEBANDING_ENABLED, true)
-        set(value) = prefs.edit().putBoolean(KEY_DEBANDING_ENABLED, value).apply()
+    val debandingEnabled: Boolean
+        get() = LockedDisplay.DEBANDING_ENABLED
 
     /** Audio volume, 0..100 percent. Wired in alpha.33 (F17): the
      *  session reads this when it builds its AudioTrack and calls
@@ -245,19 +254,22 @@ class SettingsStore(context: Context) {
         get() = prefs.getInt(KEY_VOLUME, 80).coerceIn(0, 100)
         set(value) = prefs.edit().putInt(KEY_VOLUME, value.coerceIn(0, 100)).apply()
 
-    /** Low-pass audio filter (alpha.52): the core's own filter for
-     *  the "harsh" top end its authors identified. Default ON —
-     *  the recommendation Robert approved — with a toggle to switch
-     *  it off. A plain on/off switch at the fixed 60% strength
-     *  (Robert 2026-11-19 11:49): no slider, no range setting —
-     *  the core's seeded 60% is the strength whenever the filter
-     *  is on. The session applies it once per game launch, after
-     *  the core is initialised and before the first frame runs.
-     *  Off is exactly today's sound: the core seeds the filter
-     *  disabled, so nothing changes for anyone who turns it off. */
-    var lowPassEnabled: Boolean
-        get() = prefs.getBoolean(KEY_LOW_PASS_ENABLED, DEFAULT_LOW_PASS_ENABLED)
-        set(value) = prefs.edit().putBoolean(KEY_LOW_PASS_ENABLED, value).apply()
+    /** Low-pass audio filter strength (alpha.58 — sound lock-in):
+     *  the filter itself is always on (Robert 2026-11-19 12:17:
+     *  "Low pass will be on and no toggle to turn off with only
+     *  the strength slider"), and this slider — 5–95 in 5% steps,
+     *  the core's own declared values — sets how strongly it
+     *  softens the harsh top end. Default 60, the core's seeded
+     *  value, so the sound is identical to alpha.57 with the
+     *  filter on. The session applies it once per game launch,
+     *  after the core is initialised and before the first frame
+     *  runs. A stored value outside the range, or off the 5%
+     *  steps, is coerced on read. The old on/off toggle's stored
+     *  value (KEY_LOW_PASS_ENABLED) is left in SharedPreferences,
+     *  ignored. */
+    var lowPassRangePercent: Int
+        get() = coerceLowPassRange(prefs.getInt(KEY_LOW_PASS_RANGE, DEFAULT_LOW_PASS_RANGE))
+        set(value) = prefs.edit().putInt(KEY_LOW_PASS_RANGE, coerceLowPassRange(value)).apply()
 
     /** Live fps counter in the player overlay (alpha.54): a small
      *  delivered-fps readout at the top of the screen while playing.
@@ -420,6 +432,10 @@ class SettingsStore(context: Context) {
     )
 
     companion object {
+        // Alpha.58 lock-in: the stored values under the locked
+        // keys below are IGNORED — the getters return LockedDisplay
+        // instead. The keys stay so the stored values are named,
+        // not silently forgotten.
         const val KEY_UPSCALER = "upscaler"
         const val KEY_COLOR_CORRECTION = "color_correction"
         const val KEY_DE_DITHER = "de_dither"
@@ -430,7 +446,11 @@ class SettingsStore(context: Context) {
         const val KEY_DITHER_INVERSION_ENABLED = "dither_inversion_enabled"
         const val KEY_DEBANDING_ENABLED = "debanding_enabled"
         const val KEY_VOLUME = "volume"
+        // Alpha.52 on/off toggle, superseded alpha.58 by the
+        // strength slider: the stored value is ignored, the filter
+        // is always on.
         const val KEY_LOW_PASS_ENABLED = "low_pass_filter"
+        const val KEY_LOW_PASS_RANGE = "low_pass_range"
         const val KEY_FPS_COUNTER = "fps_counter"
         const val KEY_COVER_ART_ENABLED = "cover_art_enabled"
         const val KEY_COVER_ART_MOBILE_DATA = "cover_art_mobile_data"
@@ -461,17 +481,15 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val settings = remember { SettingsStore(context.applicationContext) }
-    var upscaler by remember { mutableStateOf(settings.upscaler) }
+    // Alpha.58 lock-in: the only remaining picture choice is the
+    // render resolution. The locked display values (upscaler,
+    // colour correction, de-dither, layers, temporal, dither
+    // inversion, debanding) have no state here — the store returns
+    // the locked constants, and the rows are gone.
     var renderResolution by remember { mutableStateOf(settings.renderResolution) }
-    var colorCorrection by remember { mutableFloatStateOf(settings.colorCorrectionPercent.toFloat()) }
-    var deDither by remember { mutableStateOf(settings.deDither) }
-    var layersEnabled by remember { mutableStateOf(settings.layersEnabled) }
     var tileDedupEnabled by remember { mutableStateOf(settings.tileDedupEnabled) }
-    var temporalStabilisationEnabled by remember { mutableStateOf(settings.temporalStabilisationEnabled) }
-    var ditherInversionEnabled by remember { mutableStateOf(settings.ditherInversionEnabled) }
-    var debandingEnabled by remember { mutableStateOf(settings.debandingEnabled) }
     var volume by remember { mutableFloatStateOf(settings.volumePercent.toFloat()) }
-    var lowPassEnabled by remember { mutableStateOf(settings.lowPassEnabled) }
+    var lowPassRange by remember { mutableFloatStateOf(settings.lowPassRangePercent.toFloat()) }
     var fpsCounterEnabled by remember { mutableStateOf(settings.fpsCounterEnabled) }
     // Alpha.56 — cover art toggles, snapshot at screen open like
     // the display settings above. A change writes through to the
@@ -535,13 +553,11 @@ fun SettingsScreen(
         Spacer(Modifier.height(16.dp))
 
         SectionTitle("Display")
-        ChainSelector(
-            selected = upscaler,
-            onSelect = { choice ->
-                upscaler = choice
-                settings.upscaler = choice
-            },
-        )
+        // Alpha.58 lock-in: the remastered look is the app — the
+        // upscaler choice, colour slider, de-dither, per-layer
+        // framebuffers, temporal stabilisation, dither inversion
+        // and debanding rows are gone. The only picture choice
+        // left is the render resolution.
         Text(
             "Render resolution",
             color = AtomicColors.onBackground,
@@ -563,37 +579,6 @@ fun SettingsScreen(
             fontSize = 13.sp,
             modifier = Modifier.padding(top = 8.dp),
         )
-        SliderRow(
-            label = "Colour correction",
-            value = colorCorrection,
-            valueText = "${colorCorrection.toInt()}%",
-            onChange = { colorCorrection = it },
-            onDone = { settings.colorCorrectionPercent = colorCorrection.toInt() },
-        )
-        ToggleRow(
-            label = "De-dither",
-            checked = deDither,
-            onChange = {
-                deDither = it
-                settings.deDither = it
-            },
-        )
-        ToggleRow(
-            label = "Per-layer framebuffers",
-            checked = layersEnabled,
-            onChange = {
-                layersEnabled = it
-                settings.layersEnabled = it
-            },
-        )
-        Text(
-            "Composites the BG and sprite layers on the GPU at display " +
-                "resolution, instead of upscaling the finished frame. " +
-                "Experimental — on by default. Applies on the next launch.",
-            color = AtomicColors.muted,
-            fontSize = 13.sp,
-            modifier = Modifier.padding(top = 8.dp),
-        )
         ToggleRow(
             label = "Tile dedup",
             checked = tileDedupEnabled,
@@ -607,56 +592,6 @@ fun SettingsScreen(
                 "instead of upscaling whole layers. Same picture — faster. " +
                 "Needs per-layer framebuffers on. Experimental — off by " +
                 "default. Applies on the next launch.",
-            color = AtomicColors.muted,
-            fontSize = 13.sp,
-            modifier = Modifier.padding(top = 8.dp),
-        )
-        ToggleRow(
-            label = "Temporal stabilisation",
-            checked = temporalStabilisationEnabled,
-            onChange = {
-                temporalStabilisationEnabled = it
-                settings.temporalStabilisationEnabled = it
-            },
-        )
-        Text(
-            "Reuses the previous frame's upscaled layer when nothing " +
-                "on it changed — same picture, less GPU work. Needs " +
-                "per-layer framebuffers on. Applies on the next launch.",
-            color = AtomicColors.muted,
-            fontSize = 13.sp,
-            modifier = Modifier.padding(top = 8.dp),
-        )
-        ToggleRow(
-            label = "Dither inversion",
-            checked = ditherInversionEnabled,
-            onChange = {
-                ditherInversionEnabled = it
-                settings.ditherInversionEnabled = it
-            },
-        )
-        Text(
-            "Replaces checkerboard dither on background layers with " +
-                "the exact intended colour — smoother gradients on " +
-                "dithered games. Needs per-layer framebuffers on. " +
-                "Applies on the next launch.",
-            color = AtomicColors.muted,
-            fontSize = 13.sp,
-            modifier = Modifier.padding(top = 8.dp),
-        )
-        ToggleRow(
-            label = "Debanding",
-            checked = debandingEnabled,
-            onChange = {
-                debandingEnabled = it
-                settings.debandingEnabled = it
-            },
-        )
-        Text(
-            "Smooths visible steps in large gradients (skies, fades) " +
-                "— only where the picture is a true gradient, never " +
-                "on flat art. Needs per-layer framebuffers on. " +
-                "Applies on the next launch.",
             color = AtomicColors.muted,
             fontSize = 13.sp,
             modifier = Modifier.padding(top = 8.dp),
@@ -762,18 +697,24 @@ fun SettingsScreen(
             onChange = { volume = it },
             onDone = { settings.volumePercent = volume.toInt() },
         )
-        ToggleRow(
-            label = "Low-pass filter",
-            checked = lowPassEnabled,
-            onChange = {
-                lowPassEnabled = it
-                settings.lowPassEnabled = it
+        SliderRow(
+            label = "Low-pass strength",
+            value = lowPassRange,
+            valueText = "${lowPassRange.toInt()}%",
+            valueRange = LOW_PASS_RANGE_MIN.toFloat()..LOW_PASS_RANGE_MAX.toFloat(),
+            onChange = { lowPassRange = it },
+            onDone = {
+                val stepped = coerceLowPassRange(lowPassRange.toInt())
+                lowPassRange = stepped.toFloat()
+                settings.lowPassRangePercent = stepped
             },
         )
         Text(
-            "Softens the harsh top end the sound core's own authors " +
-                "identified — on by default at 60%. Turn it off if " +
-                "you prefer the raw sound. Applies on the next launch.",
+            "The low-pass filter is always on — it softens the " +
+                "harsh top end the sound core's own authors " +
+                "identified. This slider sets how strongly: a higher " +
+                "value softens more. 60% is the core's own default. " +
+                "Applies on the next launch.",
             color = AtomicColors.muted,
             fontSize = 13.sp,
             modifier = Modifier.padding(top = 8.dp),
@@ -1428,15 +1369,6 @@ private fun SectionTitle(text: String) {
         letterSpacing = 2.sp,
         modifier = Modifier.padding(top = 20.dp, bottom = 8.dp),
     )
-}
-
-@Composable
-private fun ChainSelector(selected: String, onSelect: (String) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        ChainOption(label = "ScaleFX", value = PresetStore.UPSCALER_SCALFX, selected = selected, onSelect = onSelect)
-        ChainOption(label = "MMPX", value = PresetStore.UPSCALER_MMPX, selected = selected, onSelect = onSelect)
-        ChainOption(label = "xBRZ", value = PresetStore.UPSCALER_XBRZ, selected = selected, onSelect = onSelect)
-    }
 }
 
 /** Render resolution choice: Auto / 1080p / 4K (alpha.7). */

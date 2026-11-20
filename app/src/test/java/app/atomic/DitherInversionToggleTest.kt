@@ -7,14 +7,14 @@ import org.junit.Test
 
 // Atomic — dither-inversion toggle tests (Phase 3, item 5.2, pure Kotlin).
 //
-// The toggle follows the temporal-stabilisation pattern exactly: a
-// global default (ON — decided 2026-11-18, the host proof passed
-// every row: gradients invert, chessboard/brick/text do not, and no
-// real-dump layer inverts over 5%) in GlobalDisplayDefaults, a
-// per-game override in GamePreset, resolved by PresetStore.resolve,
-// persisted in the preset JSON. The Android SharedPreferences half
-// (SettingsStore) is not unit-testable on the JVM; the pure half is
-// pinned here.
+// Alpha.58 — graphics lock-in: dither inversion is LOCKED ON. It
+// no longer follows a global default or a per-game override —
+// PresetStore.resolve returns the locked constant regardless of
+// either. The preset field is still parsed and written (old files
+// still parse); it never feeds the picture. What still resolves:
+// dedup (preset → global). The Android SharedPreferences half
+// (SettingsStore) is not unit-testable on the JVM; the pure half
+// is pinned here.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 class DitherInversionToggleTest {
@@ -28,16 +28,16 @@ class DitherInversionToggleTest {
     }
 
     @Test
-    fun perGamePresetCanDisable() {
+    fun perGamePresetCannotDisable() {
         val resolved = PresetStore.resolve(
             GamePreset(ditherInversionEnabled = false),
             GlobalDisplayDefaults(),
         )
-        assertFalse(resolved.ditherInversionEnabled)
+        assertTrue(resolved.ditherInversionEnabled)
     }
 
     @Test
-    fun perGamePresetCanEnableOverGlobalOff() {
+    fun perGamePresetCannotOverrideGlobalOff() {
         val resolved = PresetStore.resolve(
             GamePreset(ditherInversionEnabled = true),
             GlobalDisplayDefaults(ditherInversionEnabled = false),
@@ -46,12 +46,12 @@ class DitherInversionToggleTest {
     }
 
     @Test
-    fun globalCanDisableWhenPresetIsSilent() {
+    fun globalCannotDisableWhenPresetIsSilent() {
         val resolved = PresetStore.resolve(
             GamePreset(),
             GlobalDisplayDefaults(ditherInversionEnabled = false),
         )
-        assertFalse(resolved.ditherInversionEnabled)
+        assertTrue(resolved.ditherInversionEnabled)
     }
 
     @Test
@@ -76,23 +76,24 @@ class DitherInversionToggleTest {
     }
 
     @Test
-    fun ditherAndLayersResolveIndependently() {
-        // Dither on + layers off is a legal (inert) combination:
-        // the renderer never runs the layer chain when layers are
-        // off, so no inversion can happen.
+    fun ditherAndLayersResolveLockedOn() {
+        // Dither on + layers off in the preset is now locked ON
+        // for both: the renderer always runs the layer chain with
+        // dither inversion.
         val resolved = PresetStore.resolve(
             GamePreset(ditherInversionEnabled = true, layersEnabled = false),
             GlobalDisplayDefaults(),
         )
         assertTrue(resolved.ditherInversionEnabled)
-        assertFalse(resolved.layersEnabled)
+        assertTrue(resolved.layersEnabled)
     }
 
     @Test
     fun ditherAndDedupResolveIndependently() {
-        // The two toggles are orthogonal: dedup is one producer
-        // inside the layer chain, dither inversion is a pass before
-        // MMPX. Either may be on while the other is off.
+        // Dither inversion is locked on; dedup still follows the
+        // preset. The two toggles are orthogonal: dedup is one
+        // producer inside the layer chain, dither inversion is a
+        // pass before MMPX. Either may be on while the other is off.
         val resolved = PresetStore.resolve(
             GamePreset(ditherInversionEnabled = true, tileDedupEnabled = false),
             GlobalDisplayDefaults(tileDedupEnabled = true),
@@ -102,16 +103,15 @@ class DitherInversionToggleTest {
     }
 
     @Test
-    fun ditherAndTemporalResolveIndependently() {
+    fun ditherAndTemporalBothResolveLockedOn() {
         // Dither inversion changes pixels deliberately; temporal
-        // reuse is pixel-identical. They compose through the
-        // producer mechanism (MMPX_DITHER vs MMPX), not through
-        // each other's toggles.
+        // reuse is pixel-identical. Both are now locked ON, so a
+        // preset turning temporal off still resolves both on.
         val resolved = PresetStore.resolve(
             GamePreset(ditherInversionEnabled = true, temporalStabilisationEnabled = false),
             GlobalDisplayDefaults(temporalStabilisationEnabled = true),
         )
         assertTrue(resolved.ditherInversionEnabled)
-        assertFalse(resolved.temporalStabilisationEnabled)
+        assertTrue(resolved.temporalStabilisationEnabled)
     }
 }

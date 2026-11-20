@@ -7,14 +7,13 @@ import org.junit.Test
 
 // Atomic — debanding toggle tests (Phase 3, gated, pure Kotlin).
 //
-// The toggle follows the dither-inversion pattern exactly: a global
-// default (ON — decided 2026-11-18, the host proof passed every
-// row: skies fire, cel/brick/text/cylinder do not, the chain fix is
-// measured, and the verdicts are warp-identical under gamma 0.9/1.1)
-// in GlobalDisplayDefaults, a per-game override in GamePreset,
-// resolved by PresetStore.resolve, persisted in the preset JSON.
-// The Android SharedPreferences half (SettingsStore) is not
-// unit-testable on the JVM; the pure half is pinned here.
+// Alpha.58 — graphics lock-in: debanding is LOCKED ON. It no
+// longer follows a global default or a per-game override —
+// PresetStore.resolve returns the locked constant regardless of
+// either. The preset field is still parsed and written (old files
+// still parse); it never feeds the picture. The Android
+// SharedPreferences half (SettingsStore) is not unit-testable on
+// the JVM; the pure half is pinned here.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 class DebandingToggleTest {
@@ -28,16 +27,16 @@ class DebandingToggleTest {
     }
 
     @Test
-    fun perGamePresetCanDisable() {
+    fun perGamePresetCannotDisable() {
         val resolved = PresetStore.resolve(
             GamePreset(debandingEnabled = false),
             GlobalDisplayDefaults(),
         )
-        assertFalse(resolved.debandingEnabled)
+        assertTrue(resolved.debandingEnabled)
     }
 
     @Test
-    fun perGamePresetCanEnableOverGlobalOff() {
+    fun perGamePresetCannotOverrideGlobalOff() {
         val resolved = PresetStore.resolve(
             GamePreset(debandingEnabled = true),
             GlobalDisplayDefaults(debandingEnabled = false),
@@ -46,12 +45,12 @@ class DebandingToggleTest {
     }
 
     @Test
-    fun globalCanDisableWhenPresetIsSilent() {
+    fun globalCannotDisableWhenPresetIsSilent() {
         val resolved = PresetStore.resolve(
             GamePreset(),
             GlobalDisplayDefaults(debandingEnabled = false),
         )
-        assertFalse(resolved.debandingEnabled)
+        assertTrue(resolved.debandingEnabled)
     }
 
     @Test
@@ -76,28 +75,28 @@ class DebandingToggleTest {
     }
 
     @Test
-    fun debandingAndLayersResolveIndependently() {
-        // Debanding on + layers off is a legal (inert) combination:
-        // the renderer never runs the layer chain when layers are
-        // off, so no debanding can happen.
+    fun debandingAndLayersResolveLockedOn() {
+        // Debanding on + layers off in the preset is now locked ON
+        // for both: the renderer always runs the layer chain with
+        // debanding.
         val resolved = PresetStore.resolve(
             GamePreset(debandingEnabled = true, layersEnabled = false),
             GlobalDisplayDefaults(),
         )
         assertTrue(resolved.debandingEnabled)
-        assertFalse(resolved.layersEnabled)
+        assertTrue(resolved.layersEnabled)
     }
 
     @Test
-    fun debandingAndDitherResolveIndependently() {
-        // Debanding off + dither on (and vice versa) are legal: the
-        // two passes are disjoint by construction and compose
-        // sequentially when both are on.
+    fun debandingAndDitherBothResolveLockedOn() {
+        // Debanding off + dither on (and vice versa) used to be
+        // independent combinations; both passes are now locked ON,
+        // so either preset still resolves both on.
         val ditherOnly = PresetStore.resolve(
             GamePreset(debandingEnabled = false, ditherInversionEnabled = true),
             GlobalDisplayDefaults(),
         )
-        assertFalse(ditherOnly.debandingEnabled)
+        assertTrue(ditherOnly.debandingEnabled)
         assertTrue(ditherOnly.ditherInversionEnabled)
 
         val debandOnly = PresetStore.resolve(
@@ -105,6 +104,6 @@ class DebandingToggleTest {
             GlobalDisplayDefaults(),
         )
         assertTrue(debandOnly.debandingEnabled)
-        assertFalse(debandOnly.ditherInversionEnabled)
+        assertTrue(debandOnly.ditherInversionEnabled)
     }
 }

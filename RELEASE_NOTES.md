@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.57
+# Atomic 0.1.0-alpha.58
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -212,9 +212,38 @@ the mobile-data toggle (off by default), and a manual index
 refresh. A game with no art in the index keeps the generated
 label. The picture in-game is unchanged, and the audio is
 unchanged.
+Alpha.58 locks in the remastered look: the graphics toggles are
+gone — the picture is now always ScaleFX with colour correction,
+de-dither, per-layer framebuffers, temporal stabilisation, dither
+inversion, and debanding all on, exactly as a fresh install
+played in alpha.57 — and the only picture choice left in
+Settings → Display is the render resolution (Auto, 1080p, or 4K).
+The Tile dedup toggle stays, off by default, until the fill-cap
+fix it exists to test ships. The low-pass filter is likewise
+always on, with only a strength slider in Settings → Audio (60%
+is the same sound as alpha.57 with the filter on); moving the
+slider changes how strongly it softens the harsh top end, and it
+applies on the next launch. The picture is identical to alpha.57
+with everything on or at its default, and the sound at 60% is
+identical to alpha.57 with the filter on.
 
 ## New features
 
+- The remastered look is now the app: the graphics toggles are
+  gone from Settings → Display, and the picture is always the
+  full remaster — ScaleFX upscaling, colour correction, de-dither,
+  per-layer framebuffers, temporal stabilisation, dither inversion,
+  and debanding, all on — exactly as a fresh install played in
+  alpha.57. The only picture choice left is the render resolution:
+  Auto, 1080p, or 4K. If you had picked a different upscaler or
+  turned any of those off, the locked picture applies now — the
+  old settings are ignored, not deleted. The Tile dedup toggle
+  stays, off by default. The low-pass filter in Settings → Audio
+  is likewise always on, with only a strength slider (5–95%, at
+  60% by default — the same sound as alpha.57 with the filter on):
+  a higher value softens the harsh top end more, and it applies
+  on the next launch. The picture is unchanged from alpha.57 with
+  everything on or at its default.
 - Physical gamepad support: pair a Bluetooth or USB gamepad and
   play with it — D-pad, left stick, A, B, Start, Select, L and R
   all work in the game, alongside the touch controls (hold a

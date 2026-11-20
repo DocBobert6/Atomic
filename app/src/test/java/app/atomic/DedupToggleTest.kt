@@ -70,13 +70,15 @@ class DedupToggleTest {
 
     @Test
     fun dedupAndLayersResolveIndependently() {
-        // Dedup on + layers off is a legal (inert) combination:
-        // the session never fetches tiles when layers are off.
+        // Dedup on + layers off in the preset: dedup still follows
+        // the preset, while layers is LOCKED ON (alpha.58) — the
+        // session always fetches tiles now that layers cannot be
+        // turned off.
         val resolved = PresetStore.resolve(
             GamePreset(tileDedupEnabled = true, layersEnabled = false),
             GlobalDisplayDefaults(),
         )
         assertTrue(resolved.tileDedupEnabled)
-        assertFalse(resolved.layersEnabled)
+        assertTrue(resolved.layersEnabled)
     }
 }

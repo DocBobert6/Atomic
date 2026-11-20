@@ -16,7 +16,17 @@ import java.security.MessageDigest
 // dependency, which keeps it unit-testable on the JVM.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/** Per-game display preset. Null fields mean "use the global default". */
+/** Per-game display preset. Null fields mean "use the global default".
+ *
+ *  Alpha.58 lock-in: the display fields (upscaler,
+ *  colorCorrection, deDither, layersEnabled,
+ *  temporalStabilisationEnabled, ditherInversionEnabled,
+ *  debandingEnabled) are INERT — [PresetStore.resolve] returns the
+ *  locked constants regardless of what a preset file carries. The
+ *  fields are still parsed and written so old files keep parsing;
+ *  they never feed the picture. Only tileDedupEnabled still
+ *  resolves preset → global, and mp2kHookAddress / mp2kHleEnabled /
+ *  sourceName are untouched (they are not display fields). */
 data class GamePreset(
     val upscaler: String? = null,
     val colorCorrection: Float? = null,
@@ -84,36 +94,67 @@ data class GamePreset(
     val sourceName: String = "",
 )
 
+/**
+ * Alpha.58 — graphics + sound lock-in: the locked picture, defined
+ * ONCE. Every locked value is the value alpha.57 already shipped as
+ * its default, so a fresh install's picture is identical — the
+ * lock-in removes the CHOICE, not the picture. Every reader uses
+ * these constants: [PresetStore.resolve], [GlobalDisplayDefaults]'s
+ * own defaults, and [SettingsStore]'s locked getters (Settings.kt).
+ * Stored non-default values (a user who picked MMPX, or turned
+ * layers off) are left in SharedPreferences / preset files,
+ * ignored — that IS the lock-in, decided. The per-game preset's
+ * display fields are still parsed and written (old files still
+ * parse); the reader never feeds the picture for the locked fields.
+ * Dedup is NOT locked (kept toggle, default OFF) and still resolves
+ * preset → global.
+ */
+object LockedDisplay {
+    const val UPSCALER: String = PresetStore.UPSCALER_SCALFX
+    const val COLOR_CORRECTION: Float = 0.5f
+    const val DE_DITHER: Boolean = true
+    const val LAYERS_ENABLED: Boolean = true
+    const val TEMPORAL_STABILISATION_ENABLED: Boolean = true
+    const val DITHER_INVERSION_ENABLED: Boolean = true
+    const val DEBANDING_ENABLED: Boolean = true
+}
+
 /** Global display defaults, as stored by Settings. */
 data class GlobalDisplayDefaults(
-    val upscaler: String = PresetStore.UPSCALER_SCALFX,
-    val colorCorrection: Float = 0.5f,
-    val deDither: Boolean = true,
+    val upscaler: String = LockedDisplay.UPSCALER,
+    val colorCorrection: Float = LockedDisplay.COLOR_CORRECTION,
+    val deDither: Boolean = LockedDisplay.DE_DITHER,
     /** Render resolution setting (auto / 1080p / 4k); see PresetStore. */
     val renderResolution: String = PresetStore.RESOLUTION_AUTO,
-    /** Per-layer framebuffers (Phase 2.1). Default OFF: the Phase 1
-     *  chain is the default picture, exactly as in alpha.7. */
-    val layersEnabled: Boolean = false,
+    /** Per-layer framebuffers (Phase 2.1). Default ON (alpha.35,
+     *  locked alpha.58): the layer chain is the default picture.
+     *  NOTE: this data-class default said OFF until alpha.58 while
+     *  the shipped default was ON — the lock fixes it, or the
+     *  renderer's initial preset (before GameScreen's LaunchedEffect
+     *  overwrites it) would briefly carry the Phase 1 chain. */
+    val layersEnabled: Boolean = LockedDisplay.LAYERS_ENABLED,
     /** Tile dedup (Phase 2.2). Default OFF. Inert when layers are
      *  off: the picture is pixel-identical to the layer path
-     *  either way. */
+     *  either way. NOT locked (alpha.58): the toggle stays, so the
+     *  fill-cap fix can be tested against it. */
     val tileDedupEnabled: Boolean = false,
     /** Temporal stabilisation (Phase 3, 5.5). Default ON (decided
      *  2026-11-18: the host proof passed with zero misfires, and
      *  ON changes no pixel, only GPU work). Inert when layers are
-     *  off. */
-    val temporalStabilisationEnabled: Boolean = true,
+     *  off. Locked ON (alpha.58). */
+    val temporalStabilisationEnabled: Boolean = LockedDisplay.TEMPORAL_STABILISATION_ENABLED,
     /** Dither inversion (Phase 3, 5.2). Default ON (decided
      *  2026-11-18: the host proof passed every row — gradients
      *  invert, chessboard/brick/text do not, and no real-dump layer
-     *  inverts over 5%). Inert when layers are off. */
-    val ditherInversionEnabled: Boolean = true,
+     *  inverts over 5%). Inert when layers are off.
+     *  Locked ON (alpha.58). */
+    val ditherInversionEnabled: Boolean = LockedDisplay.DITHER_INVERSION_ENABLED,
     /** Debanding (Phase 3, gated). Default ON (decided 2026-11-18:
      *  the host proof passed every row — skies fire, cel/brick/text/
      *  cylinder do not, the chain fix is measured, and the verdicts
      *  are warp-identical under gamma 0.9/1.1). Inert when layers
-     *  are off. */
-    val debandingEnabled: Boolean = true,
+     *  are off. Locked ON (alpha.58). */
+    val debandingEnabled: Boolean = LockedDisplay.DEBANDING_ENABLED,
 )
 
 object PresetStore {
@@ -139,35 +180,43 @@ object PresetStore {
 
     fun defaultPreset(): GamePreset = GamePreset()
 
-    /** Resolves a per-game preset against the global defaults. */
+    /** Resolves a per-game preset against the global defaults.
+     *
+     *  Alpha.58 lock-in: the LOCKED fields (upscaler,
+     *  colorCorrection, deDither, layersEnabled,
+     *  temporalStabilisationEnabled, ditherInversionEnabled,
+     *  debandingEnabled) resolve to [LockedDisplay] regardless of
+     *  the stored preset AND regardless of the passed defaults —
+     *  a preset carrying `layersEnabled=false` or `upscaler=mmpx`
+     *  still resolves to the locked values. The preset fields are
+     *  still parsed and written (old files still parse); the
+     *  reader never feeds the picture. Dedup still resolves
+     *  preset → global, and renderResolution is global-only, as
+     *  before. */
     fun resolve(preset: GamePreset, defaults: GlobalDisplayDefaults): ResolvedPreset =
         ResolvedPreset(
-            upscaler = preset.upscaler?.takeIf { it in UPSCALERS } ?: defaults.upscaler,
-            colorCorrection = (preset.colorCorrection ?: defaults.colorCorrection)
-                .coerceIn(0f, 1f),
-            deDither = preset.deDither ?: defaults.deDither,
+            upscaler = LockedDisplay.UPSCALER,
+            colorCorrection = LockedDisplay.COLOR_CORRECTION,
+            deDither = LockedDisplay.DE_DITHER,
             renderResolution = defaults.renderResolution
                 .takeIf { it in RESOLUTIONS } ?: RESOLUTION_AUTO,
-            layersEnabled = preset.layersEnabled ?: defaults.layersEnabled,
+            layersEnabled = LockedDisplay.LAYERS_ENABLED,
             tileDedupEnabled = preset.tileDedupEnabled ?: defaults.tileDedupEnabled,
-            temporalStabilisationEnabled = preset.temporalStabilisationEnabled
-                ?: defaults.temporalStabilisationEnabled,
-            ditherInversionEnabled = preset.ditherInversionEnabled
-                ?: defaults.ditherInversionEnabled,
-            debandingEnabled = preset.debandingEnabled
-                ?: defaults.debandingEnabled,
+            temporalStabilisationEnabled = LockedDisplay.TEMPORAL_STABILISATION_ENABLED,
+            ditherInversionEnabled = LockedDisplay.DITHER_INVERSION_ENABLED,
+            debandingEnabled = LockedDisplay.DEBANDING_ENABLED,
         )
 
     data class ResolvedPreset(
-        val upscaler: String,
-        val colorCorrection: Float,
-        val deDither: Boolean,
+        val upscaler: String = LockedDisplay.UPSCALER,
+        val colorCorrection: Float = LockedDisplay.COLOR_CORRECTION,
+        val deDither: Boolean = LockedDisplay.DE_DITHER,
         val renderResolution: String = RESOLUTION_AUTO,
-        val layersEnabled: Boolean = false,
+        val layersEnabled: Boolean = LockedDisplay.LAYERS_ENABLED,
         val tileDedupEnabled: Boolean = false,
-        val temporalStabilisationEnabled: Boolean = true,
-        val ditherInversionEnabled: Boolean = true,
-        val debandingEnabled: Boolean = true,
+        val temporalStabilisationEnabled: Boolean = LockedDisplay.TEMPORAL_STABILISATION_ENABLED,
+        val ditherInversionEnabled: Boolean = LockedDisplay.DITHER_INVERSION_ENABLED,
+        val debandingEnabled: Boolean = LockedDisplay.DEBANDING_ENABLED,
     )
 
     /** Minimal JSON writer for the known keys. */
