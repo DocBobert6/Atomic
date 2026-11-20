@@ -5,7 +5,6 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 
@@ -39,17 +38,23 @@ fun readCoverArtGate(context: Context, allowMobileData: Boolean): GateReading {
         val isWifi = when {
             caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> true
             caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ->
-                // getUnderlyingNetworks() is a no-arg API added in
-                // API 28 (minSdk 24): below 28 there is no way to
-                // see under the VPN, so the gate degrades safely —
-                // never claims Wi-Fi it cannot see.
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    manager.underlyingNetworks?.any { underlying ->
-                        manager.getNetworkCapabilities(underlying)
-                            ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+                // There is NO public getUnderlyingNetworks() — it
+                // is a hidden system API, absent from the API 36
+                // SDK stubs (verified with javap: only
+                // getAllNetworks / getNetworkCapabilities exist),
+                // so the reader inspects the other
+                // currently-available networks instead. The Wi-Fi
+                // network a VPN rides stays connected and listed
+                // in allNetworks; a remembered-but-disconnected
+                // Wi-Fi never appears here. The candidate must be
+                // validated too, so captive-portal Wi-Fi under a
+                // VPN that actually rides cellular is never
+                // claimed as Wi-Fi.
+                manager.allNetworks.any { other ->
+                    other != network && manager.getNetworkCapabilities(other)?.let { otherCaps ->
+                        otherCaps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                            otherCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                     } == true
-                } else {
-                    false
                 }
             else -> false
         }
