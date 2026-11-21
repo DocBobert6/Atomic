@@ -21,8 +21,8 @@ android {
         applicationId = "app.atomic"
         minSdk = 24
         targetSdk = 36
-        versionCode = 65
-        versionName = "0.1.0-alpha.65"
+        versionCode = 66
+        versionName = "0.1.0-alpha.66"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
