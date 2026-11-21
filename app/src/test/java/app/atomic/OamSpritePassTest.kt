@@ -148,7 +148,12 @@ class OamSpritePassTest {
         assertTrue(text.contains("private fun drawOamAffinePass(layer: Int, sourceTex: Int, target: GlTarget)"))
         assertTrue(text.contains("getProgram(\"common.vert\", \"oam-affine-upscale-2x.frag\")"))
         assertTrue(text.contains("drawOamAffinePass(i, intermediate.texture, target)"))
-        assertTrue(text.contains("actualProducer = PRODUCER_OAM_AFFINE"))
+        // Alpha.65: the producer now comes from the TEMPORARY
+        // fallback decision — OAM_AFFINE when the pass runs,
+        // SCALEFX when the program lookup threw (the old direct
+        // `actualProducer = PRODUCER_OAM_AFFINE` is gone).
+        assertTrue(text.contains("actualProducer = decision.producer"))
+        assertTrue(text.contains("decideOamFallback(oamOutcome.isFailure, oamFallbackEngaged)"))
         assertTrue(text.contains("i == LayerFrame.LAYER_COUNT - 1 && oamApplies -> PRODUCER_OAM_AFFINE"))
         assertTrue(text.contains("oamVersion = oamVersion,"))
         // The sprite pass reads the same VRAM + palette textures as

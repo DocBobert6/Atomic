@@ -1086,6 +1086,77 @@ fun SettingsScreen(
             modifier = Modifier.padding(top = 8.dp),
         )
 
+        SectionTitle("Graphics failure report")
+        // Alpha.65: the latest *caught* graphics-layer failure,
+        // if one was recorded — the failure the crash report
+        // correctly shows nothing for. Reading it can never
+        // crash this screen — GlFailureReport.load returns null
+        // for a missing, corrupt, or unreadable file, and the
+        // page then says "No graphics failure recorded".
+        var glFailureReport by remember { mutableStateOf(GlFailureReport.load(context.filesDir)) }
+        val glReport = glFailureReport
+        if (glReport == null) {
+            Text("No graphics failure recorded", color = AtomicColors.onBackground, fontSize = 15.sp)
+            Text(
+                "A failure is recorded the moment the graphics layer " +
+                    "fails — including one the temporary fallback caught.",
+                color = AtomicColors.muted,
+                fontSize = 14.sp,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Last failure: ${glReport.time}",
+                    color = AtomicColors.onBackground,
+                    fontSize = 15.sp,
+                )
+                TextButton(onClick = {
+                    GlFailureReport.clear(context.filesDir)
+                    glFailureReport = null
+                    notice = "Graphics failure report cleared"
+                }) {
+                    Text("Clear", color = AtomicColors.indigo)
+                }
+            }
+            Text(
+                GlFailureReport.formatReport(glReport),
+                color = AtomicColors.onBackground,
+                fontSize = 13.sp,
+                style = AtomicMono,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+            Button(
+                onClick = {
+                    notice = glFailureExportNoticeText(
+                        exportGlFailureReport(
+                            context,
+                            GlFailureReport.formatReport(glReport),
+                        ),
+                    )
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.surfaceHigh),
+                modifier = Modifier.padding(top = 8.dp),
+            ) {
+                Text("Export failure report", color = Color.White)
+            }
+        }
+        Text(
+            "Covers caught graphics-layer failures — including " +
+                "ones the temporary fallback caught, so the game " +
+                "kept playing. NOT the same as the crash report " +
+                "above: a caught GL exception never reaches the " +
+                "crash handler, so the crash report correctly " +
+                "shows nothing for it.",
+            color = AtomicColors.muted,
+            fontSize = 14.sp,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+
         SectionTitle("Developer")
         Row(
             modifier = Modifier.fillMaxWidth(),

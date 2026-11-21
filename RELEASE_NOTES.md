@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.64
+# Atomic 0.1.0-alpha.65
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -654,6 +654,19 @@ are untouched.
   the pause menu. And the tile's background is now a blurred,
   darkened copy of the same box art, instead of blank space around
   a narrower cover.
+- If a game's affine sprites stop the graphics layer, the game now
+  keeps playing instead of showing a black screen: the sprite layer
+  falls back to the plain upscale for the session, and the exact
+  failure is recorded — which shader failed, the compiler's own
+  message, the game, the device and the GPU — ready to export as
+  a text file in Downloads from a button on the error screen or
+  from the new Settings → Graphics failure report section. The
+  fallback is TEMPORARY and goes away once the exported evidence
+  names the root cause. The shader fault itself is also corrected
+  in this build: its own comment closed early and left stray text
+  where the compiler did not expect it, so the three games that
+  stopped on alpha.63 should play again with their sprites
+  upscaled.
 
 ## Bug fixes
 

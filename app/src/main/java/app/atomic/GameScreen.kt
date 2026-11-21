@@ -619,6 +619,10 @@ fun GameScreen(
 
     DisposableEffect(session) {
         Benchmark.setCurrentGame(entry.title)
+        // Alpha.65: the graphics-failure report records the game
+        // running, set alongside the benchmark's game (same
+        // lifetime — the session's game, not the boot sweep).
+        GlFailureReport.setCurrentGame(entry.title)
         // Alpha.28 (S3): pause when the activity backgrounds — Home,
         // lock, incoming call, recents. No auto-resume: the user
         // resumes deliberately with the Resume button. The observer
@@ -1101,10 +1105,40 @@ fun GameScreen(
                     onDpadDirectionChange = onDpadDirectionChange,
                 )
             }
+            // Alpha.65: the error screen offers the recorded
+            // graphics failure for export — but only when one is
+            // actually recorded. A VIEW_CREATION failure shows
+            // this screen too and may have no GL failure on file
+            // (the view never started), so the button is hidden
+            // then, never a dead button. The report is re-read
+            // when the error state changes, so a failure recorded
+            // on the GL thread just before the error posted is
+            // already on file when this composes.
+            val glFailureReport = remember(sessionState) {
+                if (sessionState is SessionState.Error) {
+                    GlFailureReport.load(context.filesDir)
+                } else {
+                    null
+                }
+            }
             if (sessionState is SessionState.Error) {
                 PlayerError(
                     message = (sessionState as SessionState.Error).message,
                     onExit = onExit,
+                    showExportButton = glFailureReport != null,
+                    onExportFailureReport = {
+                        glFailureReport?.let { report ->
+                            transientMessage = TransientMessage(
+                                glFailureExportNoticeText(
+                                    exportGlFailureReport(
+                                        context,
+                                        GlFailureReport.formatReport(report),
+                                    ),
+                                ),
+                                SystemClock.uptimeMillis(),
+                            )
+                        }
+                    },
                 )
             }
             transientMessage?.let { shown ->
@@ -1304,7 +1338,17 @@ private fun LogoSweepBoot(onDone: () -> Unit) {
 }
 
 @Composable
-private fun PlayerError(message: String, onExit: () -> Unit) {
+private fun PlayerError(
+    message: String,
+    onExit: () -> Unit,
+    // Alpha.65: the recorded graphics failure can be exported
+    // from the error screen itself — but only when one is
+    // actually recorded (showExportButton false hides the button
+    // entirely, never a dead button: a view-creation failure
+    // shows this screen with no GL failure on file).
+    showExportButton: Boolean = false,
+    onExportFailureReport: () -> Unit = {},
+) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1314,11 +1358,21 @@ private fun PlayerError(message: String, onExit: () -> Unit) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(message, color = AtomicColors.onBackground, fontSize = 16.sp)
             Spacer(Modifier.height(16.dp))
-            Button(
-                onClick = onExit,
-                colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.indigo),
-            ) {
-                Text("Back", color = Color.White)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = onExit,
+                    colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.indigo),
+                ) {
+                    Text("Back", color = Color.White)
+                }
+                if (showExportButton) {
+                    Button(
+                        onClick = onExportFailureReport,
+                        colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.surfaceHigh),
+                    ) {
+                        Text("Export failure report", color = Color.White)
+                    }
+                }
             }
         }
     }

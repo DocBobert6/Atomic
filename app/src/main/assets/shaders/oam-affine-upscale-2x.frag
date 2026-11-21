@@ -154,7 +154,7 @@ ivec2 spriteSize(int shape, int size) {
  * another tile — never fetched). [charBase]/[maskLo]/[maskHi]/
  * [stride] are the sprite's fetch parameters (see main); the OBJ
  * tile area starts at VRAM+0x10000. Mirrors the core's
- * SPRITE_XBASE_*/SPRITE_YBASE_* + LOAD_16 path and the proof's
+ * sprite-base fetch + LOAD_16 path and the proof's
  * fetch_texel.
  */
 int fetchTexel(int tx, int ty, int charBase, int maskLo, int maskHi,
