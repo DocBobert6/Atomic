@@ -151,6 +151,21 @@ internal class GlFailureLatch {
 }
 
 /**
+ * Alpha.66 — REVERT of the alpha.63 affine-sprite pass. The pass's
+ * shader compiles now (alpha.65 fixed the early-closing comment),
+ * but its output is wrong on device: affine sprites render
+ * upside-down/mirrored (Robert 2026-11-21, Mario Kart screenshots
+ * + benchmark — the alpha.65 device gate FAILED on the picture).
+ * The pass is OFF until the real fix lands — a host GL run of the
+ * real shader, re-proven on real frames — so the OBJ layer renders
+ * ScaleFX-only, the alpha.62 picture. The OAM branch, the
+ * TEMPORARY fallback and the failure export stay in the tree,
+ * unreachable while this is false; the revert is a gate, not a
+ * deletion.
+ */
+internal const val OAM_AFFINE_PASS_ENABLED = false
+
+/**
  * Alpha.65 — TEMPORARY OAM fallback decision (pure, so the
  * latch + producer contract is unit-testable without GL).
  *
@@ -1481,7 +1496,10 @@ class AtomicGlRenderer(
         // latched, the OAM branch is skipped entirely — the
         // prediction below and the branch agree, so the temporal
         // gate sees SCALEFX predicted and SCALEFX actual.
-        val oamApplies = oamHasAffineSprite && vramTextureAllocated &&
+        // Alpha.66 — REVERT: OAM_AFFINE_PASS_ENABLED is false, so
+        // the pass never applies and the OBJ layer renders
+        // ScaleFX-only, the alpha.62 picture.
+        val oamApplies = OAM_AFFINE_PASS_ENABLED && oamHasAffineSprite && vramTextureAllocated &&
             paletteTextureAllocated && !oamFallbackEngaged
         val predictedProducers = IntArray(LayerFrame.LAYER_COUNT) { i ->
             when {

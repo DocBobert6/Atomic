@@ -158,7 +158,9 @@ class OamSpritePassTest {
         assertTrue(text.contains("oamVersion = oamVersion,"))
         // The sprite pass reads the same VRAM + palette textures as
         // the affine BG pass — it only runs once those are allocated.
-        assertTrue(text.contains("val oamApplies = oamHasAffineSprite && vramTextureAllocated &&"))
+        // Alpha.66: the pass is gated off (the revert) — the gate
+        // is the first term of oamApplies.
+        assertTrue(text.contains("val oamApplies = OAM_AFFINE_PASS_ENABLED && oamHasAffineSprite && vramTextureAllocated &&"))
         assertTrue(text.contains("paletteTextureAllocated"))
     }
 

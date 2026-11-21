@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.65
+# Atomic 0.1.0-alpha.66
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -667,6 +667,11 @@ are untouched.
   where the compiler did not expect it, so the three games that
   stopped on alpha.63 should play again with their sprites
   upscaled.
+- The affine-sprite pass is off in this build: on alpha.65 it drew
+  rotated and scaled sprites upside-down and mirrored, so the
+  sprite layer is back to the plain upscale — the same picture as
+  alpha.62 — while the pass itself is fixed properly. The failure
+  export and the temporary fallback stay in place.
 
 ## Bug fixes
 
