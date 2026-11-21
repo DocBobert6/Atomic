@@ -24,6 +24,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -39,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -48,8 +50,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.documentfile.provider.DocumentFile
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -291,6 +295,12 @@ data class GameEntry(
      * "" = not a zip, or the game predates this build.
      */
     val innerName: String = "",
+    /**
+     * Alpha.64 — the user's own name for the game, from the tile
+     * hold menu's Rename. "" = no rename. Read from the preset
+     * at list time, like sourceName — the ROM is never re-scanned.
+     */
+    val customName: String = "",
 ) {
     // No body: the fields above are the whole entry. The braces
     // exist so the pure-test runner's brace-matching extractor can
@@ -310,6 +320,52 @@ internal fun coverStems(entry: GameEntry): Pair<String, String?> {
         .takeIf { it.isNotEmpty() && it != stem }
     return stem to inner
 }
+
+/**
+ * Alpha.64 — the name a tile (and the pause-menu header) shows
+ * for a game, in priority order: (1) the user's rename, (2) the
+ * cover-art index title the matcher already found for this game,
+ * (3) the filename stem — the outer name, then the name inside
+ * the zip — (4) the 12-character header title. A blank value at
+ * any step falls through to the next; the header title is never
+ * blank (listGames falls back to the filename when the header
+ * has none). Pure, so the order pins in plain JVM tests.
+ */
+internal fun resolveDisplayName(
+    customName: String,
+    indexTitle: String?,
+    stem: String,
+    innerStem: String?,
+    headerTitle: String,
+): String {
+    val custom = customName.trim()
+    if (custom.isNotEmpty()) return custom
+    val index = indexTitle?.trim().orEmpty()
+    if (index.isNotEmpty()) return index
+    val outer = stem.trim()
+    if (outer.isNotEmpty()) return outer
+    val inner = innerStem?.trim().orEmpty()
+    if (inner.isNotEmpty()) return inner
+    return headerTitle
+}
+
+/**
+ * Alpha.64 — the index title for a matched box-art file: the
+ * filename without its ".png" ("Pokémon Sapphire Version.png" →
+ * "Pokémon Sapphire Version"). Null when there is no match, or
+ * the name is blank — the tile then falls through to the stem.
+ */
+internal fun indexTitleForFile(fileName: String?): String? =
+    fileName?.removeSuffix(".png")?.trim()?.takeIf { it.isNotEmpty() }
+
+/**
+ * Alpha.64 — the tile name's font size in sp: 15sp up to 28
+ * characters, 13sp past that, so a long full name still fits its
+ * two lines instead of shrinking to nothing or clipping early.
+ * The ellipsis stays as the last resort for names longer still.
+ */
+internal fun tileNameFontSizeSp(displayName: String): Int =
+    if (displayName.length > 28) 13 else 15
 
 /** Why an import was rejected — every failure path reports one of
  *  these, so a failed import can always say why. */
@@ -462,6 +518,9 @@ class LibraryRepository(
                 // Alpha.60: the matcher also tries the name inside
                 // the zip, when the zip itself is named after the set.
                 innerName = preset.innerName,
+                // Alpha.64: the tile shows the user's rename when
+                // there is one (see resolveDisplayName).
+                customName = preset.customName,
             )
         }.onFailure { e ->
             ImportTrace.add(
@@ -588,6 +647,10 @@ class LibraryRepository(
                 mp2kDetected = mp2kHookAddress != null,
                 sourceName = fileName,
                 innerName = innerName,
+                // Alpha.64: a re-import keeps the user's rename —
+                // the preset was loaded first and only refreshed
+                // above, so its customName carries over.
+                customName = preset.customName,
             ),
         )
     }
@@ -684,10 +747,28 @@ class LibraryRepository(
         // nothing orphaned is left for a later re-import to inherit.
         store.coverFile(entry.sha).delete()
         store.customCoverFile(entry.sha).delete()
+        // Alpha.64: the blurred wash goes too — it was made from
+        // this game's cover, and a later re-import must generate
+        // a fresh one from the new art, never inherit the old wash.
+        store.blurFile(entry.sha).delete()
         for (slot in 0..3) store.stateFile(entry.sha, slot).delete()
         val played = readLastPlayed().toMutableMap()
         played.remove(entry.fileName)
         writeLastPlayed(played)
+    }
+
+    /**
+     * Alpha.64 — rename a game: the name is stored in the game's
+     * preset, keyed by SHA, so it survives a re-import (import
+     * keeps the preset) and a restart. The name is trimmed; an
+     * empty save clears the rename and the tile falls back to the
+     * index title / stem / header title. True when the preset
+     * write succeeded — the screen re-lists on success, so a
+     * failed write simply leaves the old name showing.
+     */
+    fun rename(entry: GameEntry, name: String): Boolean {
+        val preset = store.loadPreset(entry.sha)
+        return store.savePreset(entry.sha, preset.copy(customName = name.trim()))
     }
 
     fun markPlayed(entry: GameEntry) {
@@ -836,12 +917,19 @@ fun LibraryScreen(
 ) {
     var games by remember { mutableStateOf<List<GameEntry>>(emptyList()) }
     var pendingRemove by remember { mutableStateOf<GameEntry?>(null) }
+    // Alpha.64 — the rename dialog's target, plus the text being
+    // edited (pre-filled with the name the tile shows now).
+    var renameTarget by remember { mutableStateOf<GameEntry?>(null) }
+    var renameText by remember { mutableStateOf("") }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val covers by coverRepository.covers.collectAsState()
     val coverIndex by coverRepository.index.collectAsState()
     val coverGate by coverRepository.gate.collectAsState()
     val customCovers by coverRepository.customCovers.collectAsState()
+    // Alpha.64 — the cover-art title per game, for the tile name
+    // (priority 2 in resolveDisplayName, after the user's rename).
+    val indexTitles by coverRepository.indexTitles.collectAsState()
     var gateOnMobileData by remember { mutableStateOf(false) }
 
     fun refresh() {
@@ -962,6 +1050,10 @@ fun LibraryScreen(
                 games = games,
                 covers = covers,
                 customCovers = customCovers,
+                // Alpha.64 — the index titles ride the tray so each
+                // tile can resolve its full name (see
+                // resolveDisplayName).
+                indexTitles = indexTitles,
                 store = repository.storeForCovers(),
                 onPlay = { entry ->
                     repository.markPlayed(entry)
@@ -973,6 +1065,19 @@ fun LibraryScreen(
                 onMoveControls = { entry -> onMoveControls(entry) },
                 onRetryCover = { entry -> scope.launch { coverRepository.retryGame(entry.sha) } },
                 onCoverShown = { sha -> coverRepository.markShown(sha) },
+                // Alpha.64 — Rename opens the dialog pre-filled
+                // with the name the tile shows now.
+                onRename = { entry ->
+                    val (stem, innerStem) = coverStems(entry)
+                    renameText = resolveDisplayName(
+                        entry.customName,
+                        indexTitles[entry.sha],
+                        stem,
+                        innerStem,
+                        entry.title,
+                    )
+                    renameTarget = entry
+                },
             )
         }
     }
@@ -986,6 +1091,20 @@ fun LibraryScreen(
                 refresh()
             },
             onDismiss = { pendingRemove = null },
+        )
+    }
+
+    // Alpha.64 — the rename dialog. Saving stores the name in the
+    // preset (empty clears it) and re-lists, so the tile and the
+    // pause-menu header show the new name at once.
+    renameTarget?.let { entry ->
+        RenameGameDialog(
+            initialName = renameText,
+            onConfirm = { name ->
+                if (repository.rename(entry, name)) refresh()
+                renameTarget = null
+            },
+            onDismiss = { renameTarget = null },
         )
     }
 }
@@ -1067,6 +1186,7 @@ private fun CartridgeTray(
     games: List<GameEntry>,
     covers: Map<String, CoverState>,
     customCovers: Set<String>,
+    indexTitles: Map<String, String>,
     store: AtomicStore,
     onPlay: (GameEntry) -> Unit,
     onRemove: (GameEntry) -> Unit,
@@ -1075,6 +1195,7 @@ private fun CartridgeTray(
     onMoveControls: (GameEntry) -> Unit,
     onRetryCover: (GameEntry) -> Unit,
     onCoverShown: (String) -> Unit,
+    onRename: (GameEntry) -> Unit,
 ) {
     LazyRow(
         horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -1086,6 +1207,10 @@ private fun CartridgeTray(
                 coverState = covers[game.sha] ?: CoverState.Missing,
                 hasCustomCover = customCovers.contains(game.sha),
                 customCoverFile = store.customCoverFile(game.sha),
+                // Alpha.64 — the tile's full name and its blurred
+                // wash, both resolved here from the store.
+                indexTitle = indexTitles[game.sha],
+                blurFile = store.blurFile(game.sha),
                 onPlay = { onPlay(game) },
                 onRemove = { onRemove(game) },
                 onSetCustomCover = { onSetCustomCover(game) },
@@ -1093,6 +1218,7 @@ private fun CartridgeTray(
                 onMoveControls = { onMoveControls(game) },
                 onRetryCover = { onRetryCover(game) },
                 onCoverShown = onCoverShown,
+                onRename = { onRename(game) },
             )
         }
     }
@@ -1108,6 +1234,12 @@ private fun CartridgeTray(
  * on the tile launches the game; a long-press pops the menu (set /
  * remove custom cover, retry a failed download, move controls).
  * The MP2K mark is a tiny music note, top-right of the art area.
+ * Alpha.64: the name under the art is the full name — the user's
+ * rename, the cover-art title, the filename stem, then the header
+ * title — on two lines; the art area's background is a blurred,
+ * darkened copy of the same art (generated once at import, cached
+ * on disk), so the tile is wider than the art no longer reads as
+ * blank. No-art tiles keep the charcoal fallback.
  */
 @Composable
 private fun CartridgeCard(
@@ -1115,6 +1247,10 @@ private fun CartridgeCard(
     coverState: CoverState,
     hasCustomCover: Boolean,
     customCoverFile: File,
+    // Alpha.64 — the cover-art title for this game (null when the
+    // matcher found nothing) and the cached wash file.
+    indexTitle: String?,
+    blurFile: File,
     onPlay: () -> Unit,
     onRemove: () -> Unit,
     onSetCustomCover: () -> Unit,
@@ -1122,6 +1258,7 @@ private fun CartridgeCard(
     onMoveControls: () -> Unit,
     onRetryCover: () -> Unit,
     onCoverShown: (String) -> Unit,
+    onRename: () -> Unit,
 ) {
     // A custom cover wins over fetched art; both are decoded on
     // demand from disk (the disk file is the authority — no
@@ -1132,6 +1269,30 @@ private fun CartridgeCard(
     val coverPath = if (hasCustomCover) customCoverFile.absolutePath else fetchedFile?.absolutePath
     val coverBitmap = coverPath?.let { path ->
         remember(path) { CoverBitmapCache.bitmapFor(File(path)) }?.asImageBitmap()
+    }
+    // Alpha.64 — the tile's full name (see resolveDisplayName).
+    // The stems come from the entry; the index title from the
+    // cover matcher; the rename from the preset.
+    val (stem, innerStem) = coverStems(game)
+    val displayName = resolveDisplayName(game.customName, indexTitle, stem, innerStem, game.title)
+    // Alpha.64 — the blurred wash behind the art: generated once
+    // from the cover and cached on disk, never per frame. A wash
+    // is fresh only when it is newer than the cover it was made
+    // from — a replaced cover (custom cover set, re-download)
+    // regenerates it instead of showing the old wash. The
+    // generation runs on IO; the cached file just decodes.
+    val blurPath = blurFile.absolutePath
+    var blurBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(coverPath, blurPath) {
+        val cover = coverPath?.let { File(it) } ?: return@LaunchedEffect
+        if (blurFile.isFile && cover.lastModified() <= blurFile.lastModified()) {
+            blurBitmap = CoverBitmapCache.bitmapFor(blurFile)?.asImageBitmap()
+            return@LaunchedEffect
+        }
+        val generated = withContext(Dispatchers.IO) { generateBlurredCover(cover, blurFile) }
+        if (generated) {
+            blurBitmap = CoverBitmapCache.bitmapFor(blurFile)?.asImageBitmap()
+        }
     }
     // The tile showed a fetched cover: touch the file so the LRU
     // eviction order follows what was actually shown.
@@ -1160,6 +1321,19 @@ private fun CartridgeCard(
             contentAlignment = Alignment.Center,
         ) {
             if (coverBitmap != null) {
+                // Alpha.64 — the blurred wash fills the art area
+                // behind the sharp art, so a cover narrower than
+                // the tile no longer sits on blank charcoal. The
+                // wash is cropped to fill; the art itself is still
+                // Fit, letterboxed, never cropped.
+                blurBitmap?.let { wash ->
+                    Image(
+                        bitmap = wash,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
                 Image(
                     bitmap = coverBitmap,
                     contentDescription = "Box art for ${game.title}",
@@ -1175,7 +1349,7 @@ private fun CartridgeCard(
                     )
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        game.title,
+                        displayName,
                         color = AtomicColors.onBackground,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
@@ -1216,12 +1390,15 @@ private fun CartridgeCard(
             }
         }
         Spacer(Modifier.height(10.dp))
+        // Alpha.64 — the full name on two lines, slightly smaller
+        // past 28 characters; the ellipsis is the last resort for
+        // names longer still (Rename covers those).
         Text(
-            game.title,
+            displayName,
             color = AtomicColors.onBackground,
-            fontSize = 15.sp,
+            fontSize = tileNameFontSizeSp(displayName).sp,
             fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
         Text(
@@ -1287,8 +1464,57 @@ private fun CartridgeCard(
                     onMoveControls()
                 },
             )
+            // Alpha.64 — Rename opens the rename dialog (the
+            // screen owns it); the name is stored per game and
+            // shows on the tile and in the pause-menu header.
+            DropdownMenuItem(
+                text = { Text("Rename", color = AtomicColors.onBackground) },
+                onClick = {
+                    menuExpanded = false
+                    onRename()
+                },
+            )
         }
     }
+}
+
+@Composable
+private fun RenameGameDialog(
+    initialName: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var name by remember { mutableStateOf(initialName) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Rename game", color = AtomicColors.onBackground) },
+        text = {
+            Column {
+                Text(
+                    "The name shows on the tile and in the pause menu. Leave it empty to go back to the game's own name.",
+                    color = AtomicColors.onSurface,
+                )
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    singleLine = true,
+                    label = { Text("Name", color = AtomicColors.muted) },
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(name) }) {
+                Text("Save", color = AtomicColors.indigo)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = AtomicColors.onBackground)
+            }
+        },
+        containerColor = AtomicColors.surface,
+    )
 }
 
 @Composable

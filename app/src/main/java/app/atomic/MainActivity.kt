@@ -622,6 +622,8 @@ private fun AtomicApp(
             store = store,
             onExit = { pop() },
             startInEditor = screen.startInEditor,
+            // Alpha.64 — the pause-menu header's full name.
+            coverRepository = coverRepository,
             modifier = Modifier.fillMaxSize(),
         )
         AtomicScreen.Settings -> {

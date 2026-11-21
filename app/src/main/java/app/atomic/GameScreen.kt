@@ -32,6 +32,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -354,6 +355,10 @@ fun GameScreen(
     // long-press menu's "Move controls"). Transient: a restored
     // stack reopens the game without the editor.
     startInEditor: Boolean = false,
+    // Alpha.64 — the cover repository, for the pause-menu header's
+    // full name (the cover-art title is priority 2 in
+    // resolveDisplayName). MainActivity always passes its own.
+    coverRepository: CoverRepository,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current.applicationContext
@@ -362,6 +367,16 @@ fun GameScreen(
     // content); the safe cast keeps previews and tests working.
     val activity = LocalContext.current as? ComponentActivity
     val repository = remember(store) { LibraryRepository(store) }
+    // Alpha.64 — the pause-menu header shows the same full name
+    // the tile shows (rename > cover-art title > stem > header
+    // title), not the 12-character header title alone. The titles
+    // flow is collected here, at the top level, so the Paused
+    // branch below never calls a composable conditionally.
+    val indexTitles by coverRepository.indexTitles.collectAsState()
+    val (pauseStem, pauseInnerStem) = coverStems(entry)
+    val pauseDisplayName = resolveDisplayName(
+        entry.customName, indexTitles[entry.sha], pauseStem, pauseInnerStem, entry.title,
+    )
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     // Alpha.27 (P5): the per-frame picture lives in the view-level
@@ -904,8 +919,10 @@ fun GameScreen(
                     Spacer(Modifier.height(8.dp))
                     // Alpha.50: the game name heads the pause menu —
                     // the top bar that used to carry it is gone.
+                    // Alpha.64: the full name, same as the tile —
+                    // a rename shows here too.
                     Text(
-                        entry.title,
+                        pauseDisplayName,
                         color = AtomicColors.onBackground,
                         fontSize = 15.sp,
                     )

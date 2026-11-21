@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.63
+# Atomic 0.1.0-alpha.64
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -647,6 +647,13 @@ are untouched.
 - Affine sprites — rotated and scaled sprites in games like Mario
   Kart now render smoothly — and the cleaner-music glyph is bigger,
   with its switch in the pause menu where it belongs.
+- Library tiles now show the game's full name — the cover-art title
+  when there is one, otherwise the filename, instead of the
+  12-character header title — on two lines. A long-press menu's
+  Rename lets you give a game your own name, which also shows in
+  the pause menu. And the tile's background is now a blurred,
+  darkened copy of the same box art, instead of blank space around
+  a narrower cover.
 
 ## Bug fixes
 

@@ -2,6 +2,7 @@ package app.atomic
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import java.io.ByteArrayOutputStream
 import java.io.File
 
@@ -46,6 +47,34 @@ fun decodeCoverFile(file: File, maxDim: Int = 512): Bitmap? {
         BitmapFactory.decodeFile(file.absolutePath, opts)
     } catch (_: Exception) {
         null
+    }
+}
+
+/**
+ * Alpha.64 — the tile's blurred wash: the cover downscaled hard
+ * (24x16, which is the blur — a filtered upscale back to the
+ * tile's 216x144 smears every edge) and darkened ~45% black, so
+ * the sharp art in front stays the focus and the wash reads as
+ * background, not a second picture. Written atomically to
+ * [blurFile]; false, never throwing, when the source does not
+ * decode or the write fails. The caller caches the file and
+ * regenerates only when the cover is newer than the wash.
+ */
+fun generateBlurredCover(sourceFile: File, blurFile: File): Boolean {
+    return try {
+        val src = decodeCoverFile(sourceFile, maxDim = 256) ?: return false
+        val tiny = Bitmap.createScaledBitmap(src, 24, 16, true)
+        src.recycle()
+        val big = Bitmap.createScaledBitmap(tiny, 216, 144, true)
+        tiny.recycle()
+        Canvas(big).drawColor(0x73000000)
+        val out = ByteArrayOutputStream()
+        val encoded = big.compress(Bitmap.CompressFormat.PNG, 100, out)
+        big.recycle()
+        if (!encoded) return false
+        writeFileAtomically(blurFile, out.toByteArray())
+    } catch (_: Exception) {
+        false
     }
 }
 

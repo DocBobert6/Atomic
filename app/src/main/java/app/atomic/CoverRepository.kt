@@ -185,6 +185,18 @@ class CoverRepository(
     val customCovers: StateFlow<Set<String>> get() = _customCovers.asStateFlow()
     private val _customCovers = MutableStateFlow<Set<String>>(emptySet())
 
+    /**
+     * Alpha.64 — the cover-art title per game (SHA → the index
+     * file's name without ".png"), for the tile's full name. It
+     * is the SAME match the art pipeline makes
+     * (Thumbnails.resolveArtFile), so the name a tile shows and
+     * the art it shows can never disagree about which game this
+     * is. A game with no match is simply absent here — the tile
+     * falls through to the filename stem.
+     */
+    val indexTitles: StateFlow<Map<String, String>> get() = _indexTitles.asStateFlow()
+    private val _indexTitles = MutableStateFlow<Map<String, String>>(emptyMap())
+
     /** The fetch toggle (Settings → Cover art). Off closes the gate for fetching. */
     @Volatile
     var fetchEnabled: Boolean = true
@@ -312,7 +324,27 @@ class CoverRepository(
                 null -> publish(game.sha, CoverState.Missing)
             }
         }
+        // Alpha.64 — the game list changed, so the index titles
+        // recompute from the same matcher the art uses.
+        refreshMatchedTitles()
         if (gateOpen()) ensurePipeline()
+    }
+
+    /**
+     * Alpha.64 — rebuild the index-title map from the games this
+     * repository knows and the index in memory, using the same
+     * matcher the art pipeline uses (Thumbnails.resolveArtFile).
+     * Called when the game list changes and when a new index
+     * loads; a game with no match is absent, never a stale title.
+     */
+    private fun refreshMatchedTitles() {
+        val index = indexCache ?: return
+        val titles = HashMap<String, String>()
+        for (game in knownGames.values) {
+            val file = Thumbnails.resolveArtFile(game.stem, game.innerStem, game.headerTitle, index)
+            indexTitleForFile(file)?.let { titles[game.sha] = it }
+        }
+        _indexTitles.value = titles
     }
 
     /**
@@ -487,6 +519,10 @@ class CoverRepository(
         val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMs))
         publishIndex(CoverIndexState.Ready(loaded.size, fromCache = false, date))
         _indexInfo.value = CoverIndexInfo(loaded.size, fromCache = false, date, "refreshed — ${loaded.size} entries")
+        // Alpha.64 — a new index can rename what the old one
+        // could not (or rename it differently): the titles
+        // recompute before the re-queue runs.
+        refreshMatchedTitles()
         // A new index can match what the old one could not:
         // NoMatch games re-queue (their records clear).
         requeueNoMatch()
@@ -569,6 +605,10 @@ class CoverRepository(
             }
             verifiedCustom.add(sha)
             _customCovers.update { it + sha }
+            // Alpha.64 — the cover changed, so the wash made from
+            // the old one goes: the tile regenerates it from the
+            // new art instead of showing a stale blur.
+            runCatching { coverBlurFile(root, sha).delete() }
             true
         } catch (_: Exception) {
             false
@@ -585,6 +625,10 @@ class CoverRepository(
         runCatching { customCoverFile(sha).delete() }
         verifiedCustom.remove(sha)
         _customCovers.update { it - sha }
+        // Alpha.64 — the tile falls back to fetched art, whose
+        // wash is a different image: drop the old wash so it
+        // regenerates from the fetched art.
+        runCatching { coverBlurFile(root, sha).delete() }
     }
 
     /** True when the user has set their own cover for this game. */
@@ -893,6 +937,9 @@ class CoverRepository(
             runCatching { coverFile(sha).delete() }
             verifiedFiles.remove(sha)
             evictedThisSession.add(sha)
+            // Alpha.64 — the evicted cover's wash goes with it: a
+            // re-downloaded cover regenerates a fresh wash.
+            runCatching { coverBlurFile(root, sha).delete() }
             if (knownGames.containsKey(sha)) {
                 publish(sha, CoverState.Missing)
             }

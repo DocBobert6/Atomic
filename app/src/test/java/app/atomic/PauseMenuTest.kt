@@ -216,8 +216,15 @@ class PauseMenuTest {
         assertTrue("paused block not found in GameScreen.kt", paused >= 0)
         val menu = text.indexOf("for (action in pauseMenuActions(", paused)
         assertTrue("pause menu not found after the paused block", menu > paused)
-        val title = text.indexOf("entry.title", paused)
+        // Alpha.64: the header shows the same full name as the
+        // tile (rename > cover-art title > stem > header title),
+        // not the raw 12-character header title.
+        val title = text.indexOf("pauseDisplayName,", paused)
         assertTrue("game name not shown in the pause menu", title in paused until menu)
+        assertTrue(
+            "pause header is not the resolved name",
+            text.contains("val pauseDisplayName = resolveDisplayName("),
+        )
     }
 
     @Test

@@ -101,6 +101,15 @@ data class GamePreset(
      * re-imported. Set once at import, like sourceName.
      */
     val innerName: String = "",
+    /**
+     * Tile redesign (alpha.64): the user's own name for the game,
+     * set from the tile hold menu's Rename. "" = no rename — the
+     * tile shows the cover-art title, the filename stem, or the
+     * header title instead (see resolveDisplayName). Survives
+     * re-import (import keeps the preset); an empty save clears
+     * it. Stored in the preset, like sourceName.
+     */
+    val customName: String = "",
 )
 
 /**
@@ -244,6 +253,7 @@ object PresetStore {
         preset.mp2kHleEnabled?.let { parts += "\"mp2kHleEnabled\":$it" }
         if (preset.sourceName.isNotEmpty()) parts += "\"sourceName\":${jsonString(preset.sourceName)}"
         if (preset.innerName.isNotEmpty()) parts += "\"innerName\":${jsonString(preset.innerName)}"
+        if (preset.customName.isNotEmpty()) parts += "\"customName\":${jsonString(preset.customName)}"
         return "{${parts.joinToString(",")}}"
     }
 
@@ -262,11 +272,13 @@ object PresetStore {
         val mp2kHleEnabled = booleanValue(json, "mp2kHleEnabled")
         val sourceName = stringValue(json, "sourceName") ?: ""
         val innerName = stringValue(json, "innerName") ?: ""
+        val customName = stringValue(json, "customName") ?: ""
         return GamePreset(
             upscaler, colorCorrection, deDither, layersEnabled,
             tileDedupEnabled, temporalStabilisationEnabled,
             ditherInversionEnabled, debandingEnabled,
             mp2kHookAddress, mp2kHleEnabled, sourceName, innerName,
+            customName,
         )
     }
 
@@ -328,6 +340,15 @@ fun writeTextAtomically(file: File, text: String): Boolean =
     writeFileAtomically(file, text.toByteArray(Charsets.UTF_8))
 
 /**
+ * Tile redesign (alpha.64): the blurred-wash file for a game,
+ * under the app's files root. One shared path for the store and
+ * the cover repository, so a wash deleted in one place is gone
+ * in the other — the two must never disagree about where it lives.
+ */
+fun coverBlurFile(root: File, sha: String): File =
+    File(File(root, "cover-blurs"), "$sha.png")
+
+/**
  * File access for games, presets, states, and saves, rooted at the
  * app's files directory. Plain java.io.File throughout: no Android
  * classes, so this is unit-testable on the JVM with a temp directory.
@@ -349,6 +370,16 @@ class AtomicStore(private val root: File) {
 
     /** The custom cover file for a game, whether it exists or not. */
     fun customCoverFile(sha: String): File = File(customCoversDir, "$sha.png")
+
+    /** Tile redesign (alpha.64): the blurred wash behind a tile's
+     *  box art, one PNG per game, keyed by SHA. Generated once
+     *  from the cover (fetched or custom) and cached — never
+     *  per frame. Deleted when the cover is replaced or the game
+     *  is removed, so a stale wash can never outlive its art. */
+    val coverBlursDir: File get() = File(root, "cover-blurs")
+
+    /** The blurred-wash file for a game, whether it exists or not. */
+    fun blurFile(sha: String): File = coverBlurFile(root, sha)
 
     fun ensureDirs() {
         gamesDir.mkdirs()
