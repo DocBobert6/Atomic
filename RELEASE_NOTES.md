@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.61
+# Atomic 0.1.0-alpha.62
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -255,6 +255,12 @@ re-measured colours, brighter in the mids and shadows. The profile
 flips instantly while you play, from Settings or the pause menu.
 Tile dedup is now on by default — the fill-cap fix proved it safe,
 and the picture is identical with it on.
+Alpha.62 fixes screen fades: the composite used to fade in linear
+light, but the hardware fades the encoded colour, so transitions
+ran too bright in the mids and on dark blues. Fades now track the
+original hardware; the Madden 06 wash is the game's own flash and
+stays, slightly reduced. Nothing else changes — non-fade frames
+are untouched.
 
 ## New features
 
@@ -633,6 +639,11 @@ and the picture is identical with it on.
   each unique 8x8 tile once and reuses it everywhere, instead of
   upscaling whole layers — the same picture, less work. A game with
   its own setting keeps it.
+- Screen fades (transitions between scenes) now track the original
+  hardware more closely: the fade used to run in linear light,
+  which over-brightened mid colours and dark blues; it now fades
+  the encoded colour first, as the hardware does. The picture is
+  otherwise unchanged.
 
 ## Bug fixes
 

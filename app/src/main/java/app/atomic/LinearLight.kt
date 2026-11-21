@@ -9,7 +9,11 @@ import kotlin.math.pow
 // (srgbDecode / srgbEncode) mirrors these formulas exactly; the host
 // proof (verify-alpha14/palette_proof.py) is the authority for the
 // numbers — it grid-searched the theoretical maximum blend delta
-// (73.21 LSB) and measured the shipped delta against it.
+// (73.21 LSB) and measured the shipped delta against it. From
+// alpha.62 the composite's fadeF mirrors hardwareFade (fade the
+// encoded value, then decode); linearFade is the retired
+// pre-alpha.62 reading, kept so IntegerFadeTest can pin how far it
+// sat from the hardware fade.
 //
 // Why sRGB and not the CC LUT's gamma 2.2: the display pipeline
 // presents the game target as sRGB (Android SurfaceFlinger, sRGB
@@ -55,8 +59,13 @@ object LinearLight {
     /**
      * Linear-light fade of one sRGB-encoded colour toward white
      * (brighten) or black (darken) by [y]/16, as the composite's
-     * BLDY fade does it. [effect] is CompositeRules.BLEND_BRIGHTEN
-     * or BLEND_DARKEN; anything else returns [c] unchanged.
+     * BLDY fade did it before alpha.62 — decode, fade in linear
+     * light, encode back. Retired reading: the hardware fades the
+     * encoded value, so this sat up to 83 LSB from the integer fade
+     * on the full RGB565 grid (see IntegerFadeTest). Kept so the
+     * test can pin the old divergence; the shader no longer uses
+     * it. [effect] is CompositeRules.BLEND_BRIGHTEN or BLEND_DARKEN;
+     * anything else returns [c] unchanged.
      */
     fun linearFade(c: Double, effect: Int, y: Int): Double {
         val lin = srgbDecode(c)
@@ -66,5 +75,21 @@ object LinearLight {
             else -> return c
         }
         return srgbEncode(out)
+    }
+
+    /**
+     * Hardware fade of one sRGB-encoded colour toward white
+     * (brighten) or black (darken) by [y]/16, as mGBA's integer
+     * _brighten/_darken do it on the RGB565 value: the fade is
+     * applied to the encoded value, and the result is decoded to
+     * linear only afterwards. This is what the composite shader's
+     * fadeF does from alpha.62 (srgbEncode, fade, srgbDecode).
+     * [effect] is CompositeRules.BLEND_BRIGHTEN or BLEND_DARKEN;
+     * anything else returns [c] unchanged.
+     */
+    fun hardwareFade(c: Double, effect: Int, y: Int): Double = when (effect) {
+        CompositeRules.BLEND_BRIGHTEN -> c + (1.0 - c) * (y / 16.0)
+        CompositeRules.BLEND_DARKEN -> c * (1.0 - y / 16.0)
+        else -> c
     }
 }

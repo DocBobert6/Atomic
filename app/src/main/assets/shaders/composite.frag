@@ -10,9 +10,10 @@ precision highp int;
 // literal port of mGBA 0.11.0's software-renderer composite rules
 // (video-software.c, software-private.h, software-obj.c). The
 // integer mColorMix5Bit / _brighten / _darken are approximated in
-// float here (linear mix and fade per channel); the result is within
-// a few LSB of the core's integer composite — the device A/B is the
-// gate, not bit-exactness.
+// float here (linear mix per channel; the fade in sRGB space since
+// alpha.62 — the hardware fades the encoded value, see fadeF);
+// the result is within a few LSB of the core's integer composite —
+// the device A/B is the gate, not bit-exactness.
 //
 // Inputs: five 2x layer textures (colour in RGB, the core's flag
 // byte in A, normalised) and one metadata texture (RGBA8, 36 texels
@@ -173,9 +174,21 @@ vec3 darkenF(vec3 c, int y) {
     return c * (1.0 - f);
 }
 
+// Alpha.62 — integer-fade fidelity: the hardware fades the
+// sRGB/RGB565 value (mGBA's integer _brighten/_darken operate on
+// the 5-bit channels), and the faded value is then decoded to
+// linear. Fading in linear light (as before) over-brightens fades:
+// the host proof (verify-alpha14/palette_proof.py E3b) measures
+// integer fade vs linear-light fade at mean 23.53 LSB, max 77 LSB
+// over 540 samples. So fadeF encodes to sRGB, fades there with the
+// unchanged brightenF/darkenF shape, and decodes back. All five
+// fade sites (backdrop, sprite variant, BG variant, postprocess
+// (a) backdrop, postprocess (b) row) go through fadeF, so this one
+// change fixes them all. Non-fade frames are untouched, and the
+// alpha blend (mix5f) is deliberately unchanged — fades only.
 vec3 fadeF(vec3 c, int effect, int y) {
-    if (effect == BLEND_BRIGHTEN) return brightenF(c, y);
-    if (effect == BLEND_DARKEN) return darkenF(c, y);
+    if (effect == BLEND_BRIGHTEN) return srgbDecode(brightenF(srgbEncode(c), y));
+    if (effect == BLEND_DARKEN) return srgbDecode(darkenF(srgbEncode(c), y));
     return c;
 }
 
