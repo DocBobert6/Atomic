@@ -156,6 +156,13 @@ constexpr int kAffinePaletteEntries =
 constexpr int kAffineVersionsBytes = ATOMIC_AFFINE_VERSIONS_COUNT * 4;
 uint16_t g_affinePaletteHistory[kAffinePaletteEntries];
 
+// Affine sprites (alpha.63, item 17). The OAM export needs no temp
+// buffer: the snapshot, the sprite-index plane and the generations
+// copy straight into the caller's direct ByteBuffers.
+constexpr int kOamBytes = ATOMIC_OAM_SIZE;
+constexpr int kOamSpriteIndexBytes = ATOMIC_OAM_INDEX_SIZE;
+constexpr int kOamGenerationsBytes = ATOMIC_OAM_GENERATIONS_COUNT * 4;
+
 // Audio ring: 65536 stereo frames (~1 s at the core's 65536 Hz).
 // Written by the core's audio callback (emu thread), drained by
 // nativeReadAudio (audio thread).
@@ -1222,6 +1229,67 @@ JNIEXPORT jboolean JNICALL
 Java_app_atomic_Bridge_nativeAffineAvailable(JNIEnv* /* env */, jobject /* thiz */) {
     std::lock_guard<std::mutex> lock(g_coreMutex);
     return atomic_affine_available() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_app_atomic_Bridge_nativeOamAvailable(JNIEnv* /* env */, jobject /* thiz */) {
+    std::lock_guard<std::mutex> lock(g_coreMutex);
+    return atomic_oam_available() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_app_atomic_Bridge_nativeGetOam(JNIEnv* env, jobject /* thiz */,
+                                    jobject oam, jobject spriteIndex,
+                                    jobject generations) {
+    // One direct ByteBuffer with the raw OAM snapshot (1024 bytes),
+    // one with the per-pixel winning sprite index plane (240*160
+    // bytes), one with the per-scanline OAM generations (160 u32s,
+    // 640 bytes). Fills them from the core for the frame retro_run
+    // just produced. Returns false when OAM data is unavailable
+    // (caller falls back to the ScaleFX pass for the frame) or the
+    // buffers are too small / not direct.
+    if (oam == nullptr || spriteIndex == nullptr ||
+        generations == nullptr) {
+        return JNI_FALSE;
+    }
+    uint8_t* oamDst =
+        static_cast<uint8_t*>(env->GetDirectBufferAddress(oam));
+    if (oamDst == nullptr) return JNI_FALSE;
+    uint8_t* indexDst =
+        static_cast<uint8_t*>(env->GetDirectBufferAddress(spriteIndex));
+    if (indexDst == nullptr) return JNI_FALSE;
+    uint8_t* generationsDst =
+        static_cast<uint8_t*>(env->GetDirectBufferAddress(generations));
+    if (generationsDst == nullptr) return JNI_FALSE;
+
+    std::lock_guard<std::mutex> lock(g_coreMutex);
+    clearError();
+    // The sizes are a core contract: if the core ever changes one,
+    // refuse rather than write a mismatched layout into the caller's
+    // buffer.
+    if (atomic_oam_snapshot_size() != static_cast<size_t>(kOamBytes) ||
+        atomic_oam_sprite_index_size() !=
+            static_cast<size_t>(kOamSpriteIndexBytes) ||
+        atomic_oam_generations_size() !=
+            static_cast<size_t>(kOamGenerationsBytes)) {
+        setError("OAM data size changed in the core.");
+        return JNI_FALSE;
+    }
+    if (env->GetDirectBufferCapacity(oam) <
+            static_cast<jlong>(kOamBytes) ||
+        env->GetDirectBufferCapacity(spriteIndex) <
+            static_cast<jlong>(kOamSpriteIndexBytes) ||
+        env->GetDirectBufferCapacity(generations) <
+            static_cast<jlong>(kOamGenerationsBytes)) {
+        return JNI_FALSE;
+    }
+    if (!atomic_oam_get_snapshot(oamDst)) return JNI_FALSE;
+    if (!atomic_oam_get_sprite_index(indexDst)) return JNI_FALSE;
+    if (!atomic_oam_get_generations(
+            reinterpret_cast<uint32_t*>(generationsDst))) {
+        return JNI_FALSE;
+    }
+    return JNI_TRUE;
 }
 
 JNIEXPORT jboolean JNICALL

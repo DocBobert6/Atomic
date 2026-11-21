@@ -315,6 +315,12 @@ class Mp2kHleTest {
         "app/src/main/java/app/atomic/GameScreen.kt",
     ).readText()
 
+    private fun pauseMenuSource(): String = sourceFile(
+        "PauseMenu.kt",
+        "src/main/java/app/atomic/PauseMenu.kt",
+        "app/src/main/java/app/atomic/PauseMenu.kt",
+    ).readText()
+
     private fun settingsSource(): String = sourceFile(
         "Settings.kt.txt",
         "src/main/java/app/atomic/Settings.kt",
@@ -414,11 +420,15 @@ class Mp2kHleTest {
     @Test
     fun `pause menu shows the switch only for detected games`() {
         val text = gameScreen()
-        val gate = text.indexOf("if (mp2kHookAddress != null)")
+        // Alpha.63: the switch is a proper pause-menu row now — the
+        // detected-only gate is the action list the loop iterates.
+        val gate = text.indexOf("for (action in pauseMenuActions(mp2kHookAddress != null))")
         assertTrue("no detected-only gate in GameScreen.kt", gate >= 0)
-        val label = text.indexOf("\"Cleaner music mix\"", gate)
-        assertTrue("switch label is not inside the detected-only gate", label > gate)
-        assertTrue(text.contains("session.setMp2kHleEnabled(it)"))
+        assertTrue(text.contains("PauseMenuAction.MP2K_MIX -> ({"))
+        assertTrue(text.contains("session.setMp2kHleEnabled(mp2kHleEnabled)"))
+        val menu = pauseMenuSource()
+        assertTrue(menu.contains("\"♪ Cleaner music mix: On\""))
+        assertTrue(menu.contains("\"♪ Cleaner music mix: Off\""))
         assertFalse(
             "a global MP2K toggle — the switch is per game only",
             text.contains("mp2kHleEnabled = it") && text.contains("settings.mp2k"),
@@ -426,19 +436,21 @@ class Mp2kHleTest {
     }
 
     @Test
-    fun `core pin is the colour-profile fork tip in both places`() {
-        // Alpha.61 tip (branch atomic/alpha61-colour, 2026-11-21):
-        // the colour profile — the 2019 constants kept, the April
-        // 2026 re-scan added as a second set, picked by the
-        // bridge-seeded mgba_gb_color_profile key. The old pins
-        // must be gone from both places either way.
-        val pin = "ba72ce1f5497fc9ecb605514208ffff136fffeda"
+    fun `core pin is the OAM fork tip in both places`() {
+        // Alpha.63 tip (branch atomic/alpha63-oam, 2026-11-21):
+        // the OAM export — atomic_oam_* (raw OAM snapshot,
+        // winning-sprite-index plane, per-scanline generations)
+        // for the affine-sprite 2x pass. The old pins must be
+        // gone from both places either way.
+        val pin = "6ce6b0bc9c9c33fc024cbdbfbcbb9db139c028e8"
         val settings = settingsSource()
         assertTrue(settings.contains("const val CORE_PIN = \"$pin\""))
+        assertFalse(settings.contains("ba72ce1f5497fc9ecb605514208ffff136fffeda"))
         assertFalse(settings.contains("f705b5d69e88116326124ead0fa6bd2ecbd2aa41"))
         assertFalse(settings.contains("20924c492c03ca03b72c6765fe53fa1cb8189972"))
         val workflow = workflowSource()
         assertTrue(workflow.contains("CORE_PIN: $pin"))
+        assertFalse(workflow.contains("ba72ce1f5497fc9ecb605514208ffff136fffeda"))
         assertFalse(workflow.contains("f705b5d69e88116326124ead0fa6bd2ecbd2aa41"))
         assertFalse(workflow.contains("20924c492c03ca03b72c6765fe53fa1cb8189972"))
     }

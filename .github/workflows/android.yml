@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 env:
-  CORE_PIN: ba72ce1f5497fc9ecb605514208ffff136fffeda
+  CORE_PIN: 6ce6b0bc9c9c33fc024cbdbfbcbb9db139c028e8
   CORE_FORK: https://github.com/DocBobert6/mgba.git
   CORE_VERSION: 0.11.0
 

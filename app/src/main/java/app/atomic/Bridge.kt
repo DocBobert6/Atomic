@@ -86,6 +86,22 @@ object Bridge {
         paletteHistory: java.nio.ByteBuffer,
         versions: java.nio.ByteBuffer,
     ): Boolean
+    // Affine sprites (alpha.63, item 17). nativeGetOam fills one
+    // direct ByteBuffer with the raw OAM snapshot (1024 bytes: 128
+    // sprites x attr0/1/2 + fill), one with the per-pixel winning
+    // sprite index plane (240x160 bytes, 0-127 is the winning
+    // sprite's OAM index, 0xFF is none), and one with the
+    // per-scanline OAM generations (160 u32s, one per scanline).
+    // Returns false when OAM data is unavailable (the caller falls
+    // back to the ScaleFX pass for the frame — affine sprites just
+    // take the 1x plane). Call after nativeGetLayers, on the
+    // emulation thread, when layers are on.
+    external fun nativeOamAvailable(): Boolean
+    external fun nativeGetOam(
+        oam: java.nio.ByteBuffer,
+        spriteIndex: java.nio.ByteBuffer,
+        generations: java.nio.ByteBuffer,
+    ): Boolean
     external fun nativeReadAudio(samples: ShortArray, maxFrames: Int): Int
     external fun nativeSetAudioDiscard(discard: Boolean)
     external fun nativeSetInput(mask: Int)

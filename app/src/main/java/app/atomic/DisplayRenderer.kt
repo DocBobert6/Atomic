@@ -198,6 +198,39 @@ class AffineFrame(
 }
 
 /**
+ * Alpha.63 (item 17): the per-frame affine-sprite (OAM) data for the
+ * GL thread. The fork's atomic_oam_* export carries the raw OAM
+ * snapshot (1024 bytes: 128 sprites x attr0/1/2 + fill), the
+ * per-pixel winning-sprite-index plane (240x160 bytes, 0-127 is the
+ * winning sprite's OAM index, 0xFF is none — written by the core's
+ * _atomicObjStore alongside the OBJ colour plane), and the
+ * per-scanline OAM generations (160 u32s, one per scanline). The
+ * buffers are owned by the session and double-buffered there; the
+ * GL thread uploads them on the frame they arrive, before the
+ * session reuses that set. Layout of [generations] (u32s, native
+ * order): one generation per scanline [0..159]; [GENERATIONS_INDEX]
+ * is scanline 0's, the reference the shader compares each scanline
+ * against. [hasAffineSprite] is decided on the session thread from
+ * the decoded OAM (see OamDecode.hasRenderableAffineSprite): when
+ * false the GL thread skips the sprite pass entirely.
+ */
+class OamFrame(
+    val oam: ByteBuffer,
+    val spriteIndex: ByteBuffer,
+    val generations: ByteBuffer,
+    val hasAffineSprite: Boolean,
+) {
+    companion object {
+        const val OAM_BYTES = 1024
+        const val SPRITE_INDEX_BYTES = 240 * 160 // 38400
+        const val GENERATIONS_U32 = 160
+        const val GENERATIONS_BYTES = GENERATIONS_U32 * 4 // 640
+        const val GENERATIONS_INDEX = 0
+        const val SPRITE_INDEX_NONE = 0xFF
+    }
+}
+
+/**
  * Alpha.27 (P4): the per-frame bitmap-copy skip decision. Pure, so the
  * rule is unit-testable (see BitmapCopySkipTest).
  *
@@ -419,6 +452,31 @@ class DisplayRenderer {
      *  arrived. */
     fun clearPendingAffine(frame: AffineFrame) {
         if (pendingAffine === frame) pendingAffine = null
+    }
+
+    /** The next OAM frame for the GL thread, or null. Set by the
+     *  session when layers are on and the core delivered OAM data;
+     *  the GL thread uploads it alongside [pendingLayers] and
+     *  clears the slot. Null means "no OAM data for this frame" —
+     *  affine sprites just take the ScaleFX pass for the frame. */
+    @Volatile
+    var pendingOam: OamFrame? = null
+        private set
+
+    /** Hands an OAM frame to the GL thread (alpha.63). The OAM frame
+     *  rides alongside its layer frame; the GL thread uploads it on
+     *  the frame it arrives. Slot assignment only — no
+     *  requestRender() (alpha.22: the gate requests once per frame,
+     *  via [commitFrame]). */
+    fun setOam(frame: OamFrame) {
+        pendingOam = frame
+    }
+
+    /** Called by the GL thread once it has uploaded [frame]. Only
+     *  clears the pending slot if no newer OAM frame has
+     *  arrived. */
+    fun clearPendingOam(frame: OamFrame) {
+        if (pendingOam === frame) pendingOam = null
     }
 
     /**

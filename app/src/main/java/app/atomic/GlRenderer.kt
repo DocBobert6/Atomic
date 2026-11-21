@@ -504,6 +504,27 @@ class AtomicGlRenderer(
     private var paletteTextureAllocated = false
     private var paletteGens: IntArray? = null
     private var affineEpoch: Int? = null
+    /** Affine sprites (alpha.63, item 17): the OAM snapshot texture
+     *  (256x4 R8UI — the raw 1024-byte OAM, byte-addressed), the
+     *  winning-sprite-index plane (240x160 R8UI), and the
+     *  per-scanline OAM generations (160x1 R32UI). Created in
+     *  onSurfaceCreated like the VRAM/palette textures; storage is
+     *  allocated on the first upload, then updated with
+     *  texSubImage2D. NEAREST + CLAMP_TO_EDGE (the shader fetches
+     *  exact bytes with texelFetch). The OAM version for this frame
+     *  (the generation at the last scanline — null when no OAM
+     *  frame arrived) and whether the frame holds a renderable
+     *  affine sprite (decided on the session thread from the
+     *  decoded OAM); recorded by uploadOam, reset each frame in
+     *  onDrawFrame. */
+    private var oamTexture = 0
+    private var oamTextureAllocated = false
+    private var spriteIndexTexture = 0
+    private var spriteIndexTextureAllocated = false
+    private var oamGenTexture = 0
+    private var oamGenTextureAllocated = false
+    private var oamVersion: Int? = null
+    private var oamHasAffineSprite = false
     /** Dither inversion (Phase 3, 5.2): one R8UI 240x160 palette
      *  plane per BG layer (the 2.3 SS2.1 derivation, computed on the
      *  GL thread from the tile frame's grid + flags + per-scanline
@@ -746,6 +767,17 @@ class AtomicGlRenderer(
         paletteTextureAllocated = false
         paletteGens = null
         affineEpoch = null
+        // Affine sprites (alpha.63): a fresh context means empty
+        // OAM/index/generation textures, so the allocation state
+        // resets with them — the next OAM upload re-fills all three.
+        oamTexture = createSourceTexture()
+        oamTextureAllocated = false
+        spriteIndexTexture = createSourceTexture()
+        spriteIndexTextureAllocated = false
+        oamGenTexture = createSourceTexture()
+        oamGenTextureAllocated = false
+        oamVersion = null
+        oamHasAffineSprite = false
         // Dither inversion (Phase 3, 5.2): a fresh context means
         // empty palette-plane textures, so the per-layer allocation
         // state resets with them — the next dither upload re-fills
@@ -958,6 +990,7 @@ class AtomicGlRenderer(
             null
         }
         val affine = if (host.preset.layersEnabled) host.pendingAffine else null
+        val oam = if (host.preset.layersEnabled) host.pendingOam else null
         // Layers off: the atlas holds entries from before the toggle.
         // They would be unreachable anyway (the key carries the
         // palette/VRAM versions and the epoch), but §3.4 requires a
@@ -998,6 +1031,11 @@ class AtomicGlRenderer(
             // reset here, set by uploadAffine below).
             affineVramVersion = null
             affineFrameEpoch = null
+            // The OAM frame's version + affine flag are this
+            // frame's only (null/false when no OAM frame arrives —
+            // reset here, set by uploadOam below).
+            oamVersion = null
+            oamHasAffineSprite = false
             val tileData = tiles?.let {
                 host.clearPendingTiles(it)
                 runCatching { TileFrameData.from(it, layers, tileFrameScratch) }.getOrNull()
@@ -1032,6 +1070,17 @@ class AtomicGlRenderer(
                 // reuses the affine frame's textures, so it is
                 // only eligible when an affine frame arrived.
                 bitmapEligible = bitmapEligibleLayers(metaBytes)
+            }
+            // Affine sprites (alpha.63): upload the OAM snapshot +
+            // sprite-index plane + generations. The sprite pass
+            // reads the same VRAM + palette textures as the affine
+            // BG pass, so it also needs those allocated — the
+            // chain checks that itself (see runLayerChain).
+            if (oam != null) {
+                host.clearPendingOam(oam)
+                uploadOam(oam)
+            }
+            if (affine != null) {
                 affine.paletteHistory.duplicate().get(paletteScratch)
                 paletteBytes = paletteScratch
             }
@@ -1280,7 +1329,8 @@ class AtomicGlRenderer(
         // Temporal reuse (Phase 3, 5.5): predict each layer's
         // producer for this frame — stamp iff dedup-eligible, else
         // affine iff affine-eligible, else bitmap iff
-        // bitmap-eligible, else ScaleFX (OBJ is always ScaleFX) — then
+        // bitmap-eligible, else OAM-affine for the OBJ layer when
+        // the sprite pass applies, else ScaleFX — then
         // ask the tracker which layers may reuse their previous
         // 2x output. A toggle flip clears reuseValid here (the
         // tracker clears its own retained state on the flip), so
@@ -1329,11 +1379,23 @@ class AtomicGlRenderer(
             reuseValid.fill(false)
             lastTemporalEnabled = preset.temporalStabilisationEnabled
         }
+        // Affine sprites (alpha.63): the OBJ layer takes the sprite
+        // pass after its ScaleFX pass when this frame holds a
+        // renderable affine sprite and the VRAM + palette textures
+        // the pass reads are allocated. Decided here, before the
+        // producer prediction, so the temporal gate sees the same
+        // producer the layer actually renders with.
+        val oamApplies = oamHasAffineSprite && vramTextureAllocated &&
+            paletteTextureAllocated
         val predictedProducers = IntArray(LayerFrame.LAYER_COUNT) { i ->
             when {
                 i < TileKey.LAYERS && eligible[i] && dedupData != null -> PRODUCER_STAMP
                 i < TileKey.LAYERS && affineEligible[i] -> PRODUCER_AFFINE
                 i < TileKey.LAYERS && bitmapEligible[i] -> PRODUCER_BITMAP
+                // Affine sprites (alpha.63): the OBJ layer (index 4)
+                // renders through the sprite pass after ScaleFX when
+                // this frame holds a renderable affine sprite.
+                i == LayerFrame.LAYER_COUNT - 1 && oamApplies -> PRODUCER_OAM_AFFINE
                 // Dither inversion (Phase 3, 5.2): an eligible text
                 // BG layer is inverted at 1x before its ScaleFX pass.
                 // Inversion state is part of the producer identity,
@@ -1358,6 +1420,7 @@ class AtomicGlRenderer(
                 lastMotionField, hashes, predictedProducers,
                 affineVramVersion, affineFrameEpoch,
                 preset.temporalStabilisationEnabled,
+                oamVersion = oamVersion,
             )
         } else {
             // No hashes this frame (cannot happen on the layer path
@@ -1469,6 +1532,25 @@ class AtomicGlRenderer(
                     val debandTex = drawDebandPass(i, layers, debandRegions[i]!!)
                     drawScalefx2xLayer(debandTex, target)
                     actualProducer = PRODUCER_SCALEFX_DEBAND
+                } else if (i == LayerFrame.LAYER_COUNT - 1 && oamApplies) {
+                    // Affine sprites (alpha.63): the OBJ layer takes
+                    // the ScaleFX pass first, into a pool
+                    // intermediate, then the sprite pass
+                    // re-evaluates the affine winners from the
+                    // ScaleFX output into the layer's target. The
+                    // intermediate must be a different target from
+                    // `target` — a pass cannot read and write the
+                    // same FBO attachment — and the FrameTargetPool
+                    // guarantees it is not handed out twice in one
+                    // frame. Non-affine sprites pass through the
+                    // sprite pass untouched (same pixels as today).
+                    val intermediate = getTarget(
+                        GAME_WIDTH * 2, GAME_HEIGHT * 2,
+                        layerTextures[i], linearFilter = true,
+                    )
+                    drawScalefx2xLayer(layerTextures[i], intermediate)
+                    drawOamAffinePass(i, intermediate.texture, target)
+                    actualProducer = PRODUCER_OAM_AFFINE
                 } else {
                     drawScalefx2xLayer(layerTextures[i], target)
                     actualProducer = PRODUCER_SCALEFX
@@ -1741,6 +1823,82 @@ class AtomicGlRenderer(
     }
 
     /**
+     * Uploads one OAM frame (alpha.63): the raw OAM snapshot (256x4
+     * R8UI), the winning-sprite-index plane (240x160 R8UI) and the
+     * per-scanline OAM generations (160x1 R32UI). Mirrors
+     * [uploadAffine]: storage is allocated once, then updated with
+     * texSubImage2D. The snapshot and generations change only when
+     * OAM is written; the index plane is re-uploaded every frame
+     * (sprites move every frame, and 38 KB is trivial next to the
+     * five 153 KB layer planes). Also records this frame's OAM
+     * version (the generation at the last scanline — it changes
+     * whenever OAM was written at any point up to the end of the
+     * frame) and whether the frame holds a renderable affine sprite,
+     * for the temporal gate and the chain's producer prediction.
+     */
+    private fun uploadOam(oam: OamFrame) {
+        val generations = IntArray(OamFrame.GENERATIONS_U32)
+        oam.generations.duplicate().order(ByteOrder.nativeOrder())
+            .asIntBuffer().get(generations)
+        oamVersion = generations[OamFrame.GENERATIONS_U32 - 1]
+        oamHasAffineSprite = oam.hasAffineSprite
+        val snapshot = oam.oam
+        snapshot.position(0)
+        snapshot.limit(snapshot.capacity())
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, oamTexture)
+        if (!oamTextureAllocated) {
+            GLES30.glTexImage2D(
+                GLES30.GL_TEXTURE_2D, 0, GLES30.GL_R8UI,
+                256, 4, 0,
+                GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_BYTE, snapshot,
+            )
+            oamTextureAllocated = true
+        } else {
+            GLES30.glTexSubImage2D(
+                GLES30.GL_TEXTURE_2D, 0, 0, 0,
+                256, 4,
+                GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_BYTE, snapshot,
+            )
+        }
+        val index = oam.spriteIndex
+        index.position(0)
+        index.limit(index.capacity())
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, spriteIndexTexture)
+        if (!spriteIndexTextureAllocated) {
+            GLES30.glTexImage2D(
+                GLES30.GL_TEXTURE_2D, 0, GLES30.GL_R8UI,
+                GAME_WIDTH, GAME_HEIGHT, 0,
+                GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_BYTE, index,
+            )
+            spriteIndexTextureAllocated = true
+        } else {
+            GLES30.glTexSubImage2D(
+                GLES30.GL_TEXTURE_2D, 0, 0, 0,
+                GAME_WIDTH, GAME_HEIGHT,
+                GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_BYTE, index,
+            )
+        }
+        val gens = oam.generations
+        gens.position(0)
+        gens.limit(gens.capacity())
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, oamGenTexture)
+        if (!oamGenTextureAllocated) {
+            GLES30.glTexImage2D(
+                GLES30.GL_TEXTURE_2D, 0, GLES30.GL_R32UI,
+                OamFrame.GENERATIONS_U32, 1, 0,
+                GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_INT, gens,
+            )
+            oamGenTextureAllocated = true
+        } else {
+            GLES30.glTexSubImage2D(
+                GLES30.GL_TEXTURE_2D, 0, 0, 0,
+                OamFrame.GENERATIONS_U32, 1,
+                GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_INT, gens,
+            )
+        }
+    }
+
+    /**
      * Draws one layer's ScaleFX 2x upscale into [target] (alpha.23),
      * replacing the MMPX 2x pass 1-for-1 for this layer. Runs
      * [layerScalefxSteps]: ScaleFX 3x verbatim (passes 0–4) + a
@@ -1834,7 +1992,70 @@ class AtomicGlRenderer(
     }
 
     /**
-     * Draws the bitmap BG2 layer's 2x upscale into [target]
+     * Draws the OBJ layer's affine-sprite 2x upscale into [target]
+     * (alpha.63, item 17). Runs AFTER the layer's ScaleFX pass,
+     * reading the ScaleFX 2x output from [sourceTex] (a pool
+     * intermediate — never [target] itself) and the 1x OBJ layer
+     * texture (the parent pixel's flag byte), the OAM snapshot, the
+     * winning-sprite-index plane, the per-scanline OAM generations,
+     * the metadata, the VRAM and the palette-history textures.
+     * One FBO pass, writing [target] 1-for-1. The pass is skipped
+     * entirely on frames with no renderable affine sprite (see
+     * runLayerChain's oamApplies) — then the layer keeps the
+     * ScaleFX output, exactly as in alpha.62.
+     */
+    private fun drawOamAffinePass(layer: Int, sourceTex: Int, target: GlTarget) {
+        val program = getProgram("common.vert", "oam-affine-upscale-2x.frag")
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, target.fbo)
+        GLES30.glViewport(0, 0, target.width, target.height)
+        GLES30.glUseProgram(program.id)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex)
+        setSampler(program.id, "uScalefx", 0)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, layerTextures[layer])
+        setSampler(program.id, "uLayer", 1)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, spriteIndexTexture)
+        setSampler(program.id, "uSpriteIndex", 2)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE3)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, oamTexture)
+        setSampler(program.id, "uOam", 3)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE4)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, oamGenTexture)
+        setSampler(program.id, "uOamGen", 4)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE5)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, metaTexture)
+        setSampler(program.id, "uMeta", 5)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE6)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, vramTexture)
+        setSampler(program.id, "uVram", 6)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE7)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, paletteTexture)
+        setSampler(program.id, "uPalette", 7)
+        setVec2(
+            program.id, "uLayerSize",
+            (GAME_WIDTH * 2).toFloat(), (GAME_HEIGHT * 2).toFloat(),
+        )
+        setMat4Identity(program.id, "MVPMatrix")
+        val posLoc = GLES30.glGetAttribLocation(program.id, "VertexCoord")
+        val texLoc = GLES30.glGetAttribLocation(program.id, "TexCoord")
+        val quad = quadBuffer ?: return
+        if (posLoc >= 0) {
+            quad.position(0)
+            GLES30.glEnableVertexAttribArray(posLoc)
+            GLES30.glVertexAttribPointer(posLoc, 4, GLES30.GL_FLOAT, false, 6 * 4, quad)
+        }
+        if (texLoc >= 0) {
+            quad.position(4)
+            GLES30.glEnableVertexAttribArray(texLoc)
+            GLES30.glVertexAttribPointer(texLoc, 2, GLES30.GL_FLOAT, false, 6 * 4, quad)
+        }
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+        if (posLoc >= 0) GLES30.glDisableVertexAttribArray(posLoc)
+        if (texLoc >= 0) GLES30.glDisableVertexAttribArray(texLoc)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+    }
      * (Phase 2.8). Mirrors [drawAffinePass]: binds the 1x layer
      * texture (the parent pixel's flag byte), the metadata, the
      * VRAM and the palette-history textures. One FBO pass,

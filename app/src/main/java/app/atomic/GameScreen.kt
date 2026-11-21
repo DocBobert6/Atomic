@@ -27,8 +27,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -529,6 +527,12 @@ fun GameScreen(
             // affine pass applies. The affine frame rides straight
             // to the renderer alongside the layers.
             onAffine = { affine -> renderer.setAffine(affine) },
+            // Affine sprites (alpha.63): no separate toggle — OAM
+            // data rides with layers, and the renderer decides from
+            // the decoded OAM whether the sprite pass applies at
+            // all. The OAM frame rides straight to the renderer
+            // alongside the layers.
+            onOam = { oam -> renderer.setOam(oam) },
             // Alpha.22 double-render fix: the session reports when
             // a frame is fully delivered; the renderer requests
             // exactly one render per frame (see FrameRenderGate).
@@ -922,11 +926,20 @@ fun GameScreen(
                     // the alpha.40 transient messages behave
                     // exactly as before.
                     if (slotPicker == null) {
-                        for (action in pauseMenuActions()) {
+                        for (action in pauseMenuActions(mp2kHookAddress != null)) {
                             val onClick = when (action) {
                                 PauseMenuAction.RESUME -> onPauseToggle
                                 PauseMenuAction.SAVE_STATE -> ({ slotPicker = SlotPickerMode.SAVE })
                                 PauseMenuAction.LOAD_STATE -> ({ slotPicker = SlotPickerMode.LOAD })
+                                // Alpha.63: the cleaner-music row is a
+                                // proper menu row now — tapping it
+                                // toggles the per-game switch, same
+                                // state and behaviour as the old
+                                // detached toggle had.
+                                PauseMenuAction.MP2K_MIX -> ({
+                                    mp2kHleEnabled = !mp2kHleEnabled
+                                    session.setMp2kHleEnabled(mp2kHleEnabled)
+                                })
                                 PauseMenuAction.MOVE_CONTROLS -> ({ showEditor = true })
                                 PauseMenuAction.EXIT_TO_LIBRARY -> onExit
                             }
@@ -934,40 +947,15 @@ fun GameScreen(
                                 onClick = onClick,
                                 colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.surfaceHigh),
                             ) {
-                                Text(pauseMenuLabel(action), color = Color.White)
+                                Text(pauseMenuLabel(action, mp2kHleEnabled), color = Color.White)
                             }
                             Spacer(Modifier.height(12.dp))
                         }
-                        // Alpha.55 — the MP2K HLE switch, only for
-                        // a detected MP2K game (Golden Sun never
-                        // gets one): a plain on/off switch that
-                        // applies live through the session and is
-                        // saved with the game's preset. No Sound
-                        // section, no global toggle.
-                        if (mp2kHookAddress != null) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    "Cleaner music mix",
-                                    color = AtomicColors.onBackground,
-                                    fontSize = 15.sp,
-                                )
-                                Switch(
-                                    checked = mp2kHleEnabled,
-                                    onCheckedChange = {
-                                        mp2kHleEnabled = it
-                                        session.setMp2kHleEnabled(it)
-                                    },
-                                    colors = SwitchDefaults.colors(
-                                        checkedThumbColor = AtomicColors.indigo,
-                                    ),
-                                )
-                            }
-                            Spacer(Modifier.height(12.dp))
-                        }
+                        // Alpha.55 — the MP2K HLE switch is a proper
+                        // pause-menu row now (PauseMenuAction.MP2K_MIX,
+                        // between Load state and Move controls); the
+                        // detached label + toggle that used to sit
+                        // here at the menu's bottom is gone.
                         // Alpha.61 — the colour profile, live: three
                         // choices, applied instantly through the
                         // session and saved globally. Always shown

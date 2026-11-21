@@ -1200,14 +1200,15 @@ private fun CartridgeCard(
             // and a mis-tap target.
             // Alpha.60 (decision 10): a tiny music note on the tile
             // of a detected MP2K game only — same spot and
-            // condition as the 8 dp dot it replaces, indigo, very
-            // small. A plain element with no handler, so taps on
-            // it launch the game like everywhere else on the tile.
+            // condition as the 8 dp dot it replaces, indigo. A plain
+            // element with no handler, so taps on it launch the game
+            // like everywhere else on the tile. Alpha.63: 12sp was a
+            // little too small (Robert 2026-11-21) — 16sp now.
             if (game.mp2kDetected) {
                 Text(
                     "♪",
                     color = AtomicColors.indigo,
-                    fontSize = 12.sp,
+                    fontSize = 16.sp,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(8.dp),
@@ -1239,11 +1240,21 @@ private fun CartridgeCard(
         // tile; "Move controls" launches the game with the layout
         // editor open. The MP2K switch, Remove game, and per-game
         // picture settings stay out (pause menu / visible button /
-        // none since the lock-in).
+        // none since the lock-in). Alpha.63: a marked game also gets
+        // an informational line explaining the music note — the
+        // only place the app says what it means.
         DropdownMenu(
             expanded = menuExpanded,
             onDismissRequest = { menuExpanded = false },
         ) {
+            if (game.mp2kDetected) {
+                Text(
+                    "♪ Cleaner music mix available — toggle it in the pause menu.",
+                    color = AtomicColors.muted,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
             DropdownMenuItem(
                 text = { Text("Set custom cover", color = AtomicColors.onBackground) },
                 onClick = {

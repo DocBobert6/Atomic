@@ -62,6 +62,13 @@ const val PRODUCER_SCALEFX_DEBAND = 5
  *  disjoint by construction (E5a) and compose sequentially. */
 const val PRODUCER_SCALEFX_DITHER_DEBAND = 6
 
+/** Alpha.63: the OBJ layer was rendered by the affine-sprite 2x
+ *  pass (OAM export, item 17) after its ScaleFX pass. The pass
+ *  reads the raw OAM and the VRAM, so its output depends on the
+ *  OAM snapshot and the VRAM as well as the plane — see
+ *  [TemporalReuseTracker.update]'s [oamVersion] guard. */
+const val PRODUCER_OAM_AFFINE = 7
+
 /**
  * FNV-1a-64 over a layer plane's bytes, in memory order. Read as
  * u64 words (`duplicate().asLongBuffer()`, 19,200 words) with each
@@ -115,6 +122,7 @@ class TemporalReuseTracker {
     private var prevProducers: IntArray? = null
     private var prevVramVersion: Int? = null
     private var prevEpoch: Int? = null
+    private var prevOamVersion: Int? = null
     private var lastEnabled: Boolean? = null
 
     /**
@@ -124,7 +132,10 @@ class TemporalReuseTracker {
      * plane hashes and PREDICTED producers. [vramVersion]/[epoch]
      * are the current affine frame's versions (null when no affine
      * frame arrived — then no affine/bitmap producer exists, so the
-     * guard is vacuous). [enabled] is the resolved toggle.
+     * guard is vacuous). [oamVersion] is the current OAM frame's
+     * generation at the last scanline (null when no OAM frame
+     * arrived — then no OAM-affine producer exists, so the guard
+     * is vacuous). [enabled] is the resolved toggle.
      */
     fun update(
         field: MotionField?,
@@ -133,6 +144,7 @@ class TemporalReuseTracker {
         vramVersion: Int?,
         epoch: Int?,
         enabled: Boolean,
+        oamVersion: Int? = null,
     ): BooleanArray {
         require(hashes.size == MOTION_LAYERS) { "hashes must hold 5 layers" }
         require(producers.size == MOTION_LAYERS) { "producers must hold 5 layers" }
@@ -152,11 +164,11 @@ class TemporalReuseTracker {
         if (flipped || prevH == null || prevP == null) {
             // First frame, or a toggle flip: establish the baseline
             // from this frame; everything renders fresh this frame.
-            record(hashes, producers, vramVersion, epoch, baseline = true)
+            record(hashes, producers, vramVersion, epoch, baseline = true, oamVersion = oamVersion)
             return out
         }
         for (i in 0 until MOTION_LAYERS) {
-            out[i] = decide(i, field, hashes[i], producers[i], vramVersion, epoch, prevH, prevP)
+            out[i] = decide(i, field, hashes[i], producers[i], vramVersion, epoch, prevH, prevP, oamVersion)
         }
         // Retain this frame's inputs for the next frame. Reused
         // layers keep their previous producer (the stored texture
@@ -165,7 +177,7 @@ class TemporalReuseTracker {
         // the prediction provisionally, corrected after the pass by
         // [noteActualProducer]. Hashes are equal where reused, new
         // where dynamic — either way the current hash is retained.
-        record(hashes, producers, vramVersion, epoch, baseline = false, decisions = out)
+        record(hashes, producers, vramVersion, epoch, baseline = false, decisions = out, oamVersion = oamVersion)
         return out
     }
 
@@ -185,6 +197,7 @@ class TemporalReuseTracker {
         prevProducers = null
         prevVramVersion = null
         prevEpoch = null
+        prevOamVersion = null
     }
 
     private fun record(
@@ -194,6 +207,7 @@ class TemporalReuseTracker {
         epoch: Int?,
         baseline: Boolean,
         decisions: BooleanArray? = null,
+        oamVersion: Int? = null,
     ) {
         val prevH = prevHashes ?: LongArray(MOTION_LAYERS).also { prevHashes = it }
         val prevP = prevProducers ?: IntArray(MOTION_LAYERS).also { prevProducers = it }
@@ -208,6 +222,7 @@ class TemporalReuseTracker {
         }
         prevVramVersion = vramVersion
         prevEpoch = epoch
+        prevOamVersion = oamVersion
     }
 
     private fun decide(
@@ -219,6 +234,7 @@ class TemporalReuseTracker {
         epoch: Int?,
         prevH: LongArray,
         prevP: IntArray,
+        oamVersion: Int?,
     ): Boolean {
         // The 5.10 floor: registers + palette (BG/OBJ split).
         if (field == null || !field.staticLayers[i]) return false
@@ -232,6 +248,24 @@ class TemporalReuseTracker {
         // save-state load invalidates the texture even when the
         // plane hash is unchanged. Unknown versions mean changed.
         if (producer == PRODUCER_AFFINE || producer == PRODUCER_BITMAP) {
+            if (vramVersion == null || epoch == null) return false
+            if (vramVersion != prevVramVersion || epoch != prevEpoch) return false
+        }
+        // Minification hole, OAM-affine only: the sprite pass reads
+        // the raw OAM snapshot AND the VRAM, so an OAM write or a
+        // VRAM write invalidates the texture even when the plane
+        // hash is unchanged (the winning sprite's matrix can change
+        // while its 1x pixels stay identical — a rotated sprite at
+        // the same position covers the same 1x pixels — and a tile
+        // rewrite can change texels the 1x plane skips). [oamVersion]
+        // is the generation at the last scanline: it changes whenever
+        // OAM was written at any point up to the end of the frame,
+        // and no writes at all means the OAM is identical (the plane
+        // hash covers content changes). Unknown versions mean
+        // changed.
+        if (producer == PRODUCER_OAM_AFFINE) {
+            if (oamVersion == null) return false
+            if (oamVersion != prevOamVersion) return false
             if (vramVersion == null || epoch == null) return false
             if (vramVersion != prevVramVersion || epoch != prevEpoch) return false
         }

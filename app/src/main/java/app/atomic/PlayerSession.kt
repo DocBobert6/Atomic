@@ -336,8 +336,15 @@ sealed interface SessionState {
  *  affine layers). There is no separate toggle: affine data rides
  *  with layers, and the renderer decides per layer from the
  *  metadata whether the affine pass applies.
+ * @param onOam called on the emulation thread with each delivered
+ *  OAM frame (alpha.63), when layers are on and the core supports
+ *  it. Any fetch failure skips OAM data for that frame (the
+ *  renderer falls back to the ScaleFX pass — affine sprites just
+ *  take the 1x plane). There is no separate toggle: OAM data rides
+ *  with layers, and the renderer decides from the decoded OAM
+ *  whether the sprite pass applies at all.
  * @param onFrameComplete called on the emulation thread after a
- *  frame has been fully delivered (after deliverAffine, the last
+ *  frame has been fully delivered (after deliverOam, the last
  *  delivery). The renderer uses it to request exactly one render
  *  per frame (alpha.22 double-render fix). Defaults to no-op.
  */
@@ -354,6 +361,7 @@ class PlayerSession(
     private val debandingEnabled: () -> Boolean = { false },
     private val onTiles: (TileFrame) -> Unit = {},
     private val onAffine: (AffineFrame) -> Unit = {},
+    private val onOam: (OamFrame) -> Unit = {},
     private val onFrameComplete: () -> Unit = {},
     // Alpha.39 — whether the rewind control is visible for this
     // game (snapshotted at construction, like the overlay's own
@@ -582,6 +590,41 @@ class PlayerSession(
             vrams[affineBackBuffer],
             palettes[affineBackBuffer],
             versions[affineBackBuffer],
+        )
+    }
+
+    /**
+     * Alpha.63: lazy allocation of the OAM buffer sets. Like
+     * [affineBuffers] — nothing is allocated until the first OAM
+     * frame so the default (layers off) path allocates nothing.
+     * Two sets, double-buffered like the layer sets: the session
+     * writes one set while the GL thread uploads the other. Each
+     * set is one OAM snapshot buffer (1024 bytes) + one
+     * sprite-index plane buffer (38400 bytes) + one generations
+     * buffer (640 bytes).
+     */
+    private var oamSnapshots: Array<ByteBuffer>? = null
+    private var oamIndexes: Array<ByteBuffer>? = null
+    private var oamGenerations: Array<ByteBuffer>? = null
+    private var oamBackBuffer = 0
+
+    private fun oamBuffers(): Triple<ByteBuffer, ByteBuffer, ByteBuffer> {
+        val snapshots = oamSnapshots ?: Array(2) {
+            ByteBuffer.allocateDirect(OamFrame.OAM_BYTES)
+                .order(ByteOrder.nativeOrder())
+        }.also { oamSnapshots = it }
+        val indexes = oamIndexes ?: Array(2) {
+            ByteBuffer.allocateDirect(OamFrame.SPRITE_INDEX_BYTES)
+                .order(ByteOrder.nativeOrder())
+        }.also { oamIndexes = it }
+        val generations = oamGenerations ?: Array(2) {
+            ByteBuffer.allocateDirect(OamFrame.GENERATIONS_BYTES)
+                .order(ByteOrder.nativeOrder())
+        }.also { oamGenerations = it }
+        return Triple(
+            snapshots[oamBackBuffer],
+            indexes[oamBackBuffer],
+            generations[oamBackBuffer],
         )
     }
 
@@ -1199,17 +1242,26 @@ class PlayerSession(
                         // — the renderer falls back to the MMPX pass
                         // for affine layers.
                         deliverAffine()
+                        // Affine sprites (alpha.63): after the
+                        // affine data, when layers are on and the
+                        // core supports it, fetch the OAM snapshot
+                        // + sprite-index plane + generations for
+                        // this frame. A failed OAM fetch just skips
+                        // OAM data for the frame — the renderer
+                        // falls back to the ScaleFX pass for affine
+                        // sprites.
+                        deliverOam()
                         // Alpha.43: emu work ends here — nativeRunFrame
-                        // + the composited fetch + all three layer
+                        // + the composited fetch + all four layer
                         // fetches. The render request below and the
                         // rewind snapshot are not emu work.
                         emuWorkNanos = System.nanoTime() - frameStart
                         // Alpha.22: the frame is fully delivered
-                        // now (layers/tiles/affine all landed, or
-                        // skipped when their toggles are off). Tell
-                        // the renderer — the gate requests exactly
-                        // one render for this frame, when the
-                        // Bitmap has also landed.
+                        // now (layers/tiles/affine/OAM all landed,
+                        // or skipped when their toggles are off).
+                        // Tell the renderer — the gate requests
+                        // exactly one render for this frame, when
+                        // the Bitmap has also landed.
                         onFrameComplete()
                         // Alpha.39 — rewind: one snapshot a second
                         // while the game runs and the control is
@@ -1333,6 +1385,41 @@ class PlayerSession(
         if (!ok) return
         onAffine(AffineFrame(vram, paletteHistory, versions))
         affineBackBuffer = 1 - affineBackBuffer
+    }
+
+    /**
+     * Affine-sprite delivery for one frame (alpha.63). Runs after
+     * [deliverAffine], only when layers are on. When the core
+     * reports OAM data available, fills the current OAM buffer set
+     * and hands it to [onOam]. Never throws and never blocks the
+     * frame: any failure just skips OAM data for this frame (the
+     * renderer falls back to the ScaleFX pass — affine sprites
+     * just take the 1x plane).
+     *
+     * The session also decides, from the decoded OAM, whether the
+     * frame holds a renderable affine sprite at all
+     * (OamDecode.hasRenderableAffineSprite): the GL thread skips
+     * the sprite pass entirely when it does not. The decode reads
+     * a duplicate of the snapshot buffer, so the GL thread's
+     * upload position is untouched.
+     */
+    private fun deliverOam() {
+        if (!layersActive) return
+        if (!runCatching { Bridge.nativeOamAvailable() }.getOrDefault(false)) return
+        val (oam, spriteIndex, generations) = oamBuffers()
+        val ok = runCatching {
+            Bridge.nativeGetOam(oam, spriteIndex, generations)
+        }.getOrDefault(false)
+        if (!ok) return
+        val bytes = ByteArray(OamFrame.OAM_BYTES)
+        val dup = oam.duplicate()
+        dup.position(0)
+        dup.get(bytes)
+        val hasAffine = runCatching {
+            hasRenderableAffineSprite(decodeOam(bytes))
+        }.getOrDefault(false)
+        onOam(OamFrame(oam, spriteIndex, generations, hasAffine))
+        oamBackBuffer = 1 - oamBackBuffer
     }
 
     private fun frameIntervalNanos(avInfo: IntArray): Long {

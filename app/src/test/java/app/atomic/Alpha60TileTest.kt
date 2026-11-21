@@ -48,12 +48,32 @@ class Alpha60TileTest {
     }
 
     @Test
-    fun `mp2k tile mark is a tiny music note, not a dot`() {
+    fun `mp2k tile mark is a music note at 16sp, not a dot`() {
         val src = source("Library.kt")
         assertTrue(src.contains("\"♪\""))
         assertTrue(src.contains("if (game.mp2kDetected)"))
+        // Alpha.63: 12sp was a little too small — the note is 16sp now.
+        val mark = src.indexOf("if (game.mp2kDetected)")
+        assertTrue(mark >= 0)
+        val block = src.substring(mark, minOf(mark + 300, src.length))
+        assertTrue(block.contains("fontSize = 16.sp"))
+        assertTrue(!block.contains("12.sp"))
         // The 8 dp dot is gone: no 8 dp sized element remains.
         assertTrue(!src.contains(".size(8.dp)"))
+    }
+
+    @Test
+    fun `hold menu explains the music note on marked games only`() {
+        val src = source("Library.kt")
+        val line = "\"♪ Cleaner music mix available — toggle it in the pause menu.\""
+        assertTrue(src.contains(line))
+        // The line sits inside the long-press menu, guarded by the mark.
+        val menu = src.indexOf("DropdownMenu(")
+        assertTrue(menu >= 0)
+        val at = src.indexOf(line, menu)
+        assertTrue("meaning line not in the hold menu", at > menu)
+        val guard = src.lastIndexOf("if (game.mp2kDetected)", at)
+        assertTrue("meaning line not guarded by the mark", guard in menu until at)
     }
 
     @Test

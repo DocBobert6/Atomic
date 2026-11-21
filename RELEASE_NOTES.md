@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.62
+# Atomic 0.1.0-alpha.63
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -644,6 +644,9 @@ are untouched.
   which over-brightened mid colours and dark blues; it now fades
   the encoded colour first, as the hardware does. The picture is
   otherwise unchanged.
+- Affine sprites — rotated and scaled sprites in games like Mario
+  Kart now render smoothly — and the cleaner-music glyph is bigger,
+  with its switch in the pause menu where it belongs.
 
 ## Bug fixes
 

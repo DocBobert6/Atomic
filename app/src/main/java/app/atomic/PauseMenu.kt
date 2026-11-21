@@ -20,24 +20,34 @@ enum class PauseMenuAction {
     RESUME,
     SAVE_STATE,
     LOAD_STATE,
+    MP2K_MIX,
     MOVE_CONTROLS,
     EXIT_TO_LIBRARY,
 }
 
-/** The pause menu, in display order. Resume first: it is the primary action. */
-fun pauseMenuActions(): List<PauseMenuAction> = listOf(
-    PauseMenuAction.RESUME,
-    PauseMenuAction.SAVE_STATE,
-    PauseMenuAction.LOAD_STATE,
-    PauseMenuAction.MOVE_CONTROLS,
-    PauseMenuAction.EXIT_TO_LIBRARY,
-)
+/** The pause menu, in display order. Resume first: it is the primary action.
+ *  Alpha.63: the cleaner-music row appears only for a detected MP2K game,
+ *  between Load state and Move controls — the detached label + toggle at
+ *  the menu's bottom is gone. */
+fun pauseMenuActions(mp2kDetected: Boolean = false): List<PauseMenuAction> {
+    val actions = mutableListOf(
+        PauseMenuAction.RESUME,
+        PauseMenuAction.SAVE_STATE,
+        PauseMenuAction.LOAD_STATE,
+    )
+    if (mp2kDetected) actions += PauseMenuAction.MP2K_MIX
+    actions += PauseMenuAction.MOVE_CONTROLS
+    actions += PauseMenuAction.EXIT_TO_LIBRARY
+    return actions
+}
 
-/** The exact label the player screen shows for each menu action. */
-fun pauseMenuLabel(action: PauseMenuAction): String = when (action) {
+/** The exact label the player screen shows for each menu action.
+ *  The cleaner-music row shows its current state. */
+fun pauseMenuLabel(action: PauseMenuAction, mp2kEnabled: Boolean = false): String = when (action) {
     PauseMenuAction.RESUME -> "Resume"
     PauseMenuAction.SAVE_STATE -> "Save state"
     PauseMenuAction.LOAD_STATE -> "Load state"
+    PauseMenuAction.MP2K_MIX -> if (mp2kEnabled) "♪ Cleaner music mix: On" else "♪ Cleaner music mix: Off"
     PauseMenuAction.MOVE_CONTROLS -> "Move controls"
     PauseMenuAction.EXIT_TO_LIBRARY -> "Exit to library"
 }
