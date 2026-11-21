@@ -2056,6 +2056,9 @@ class AtomicGlRenderer(
         if (texLoc >= 0) GLES30.glDisableVertexAttribArray(texLoc)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
     }
+
+    /**
+     * Draws the bitmap BG2 layer's 2x upscale into [target]
      * (Phase 2.8). Mirrors [drawAffinePass]: binds the 1x layer
      * texture (the parent pixel's flag byte), the metadata, the
      * VRAM and the palette-history textures. One FBO pass,
