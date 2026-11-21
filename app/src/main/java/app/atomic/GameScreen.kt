@@ -1129,7 +1129,7 @@ fun GameScreen(
                     onExportFailureReport = {
                         glFailureReport?.let { report ->
                             transientMessage = TransientMessage(
-                                glFailureExportNoticeText(
+                                GlFailureReport.glFailureExportNoticeText(
                                     exportGlFailureReport(
                                         context,
                                         GlFailureReport.formatReport(report),

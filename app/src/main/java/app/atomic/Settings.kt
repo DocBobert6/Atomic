@@ -1132,7 +1132,7 @@ fun SettingsScreen(
             )
             Button(
                 onClick = {
-                    notice = glFailureExportNoticeText(
+                    notice = GlFailureReport.glFailureExportNoticeText(
                         exportGlFailureReport(
                             context,
                             GlFailureReport.formatReport(glReport),

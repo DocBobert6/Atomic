@@ -360,7 +360,10 @@ class GlFailureReportTest {
         assertTrue(src.contains("showExportButton = glFailureReport != null"))
         assertTrue(src.contains("\"Export failure report\""))
         assertTrue(src.contains("exportGlFailureReport("))
-        assertTrue(src.contains("glFailureExportNoticeText("))
+        // Qualified: the notice function is a member of
+        // GlFailureReport, and a bare call does not resolve from
+        // another file (the alpha.65 fix CI caught exactly this).
+        assertTrue(src.contains("GlFailureReport.glFailureExportNoticeText("))
     }
 
     @Test fun `wiring - Settings carries the dedicated graphics failure section`() {
@@ -370,6 +373,10 @@ class GlFailureReportTest {
         assertTrue(src.contains("GlFailureReport.clear(context.filesDir)"))
         assertTrue(src.contains("exportGlFailureReport("))
         assertTrue(src.contains("NOT the same as the crash report"))
+        // Qualified, as in the error-screen wiring test: a bare
+        // call does not resolve from another file (the alpha.65
+        // fix CI caught exactly this).
+        assertTrue(src.contains("GlFailureReport.glFailureExportNoticeText("))
         // Separate from the crash-report section, not inside it.
         assertTrue(src.indexOf("SectionTitle(\"Graphics failure report\")") >
             src.indexOf("SectionTitle(\"Crash report\")"))
