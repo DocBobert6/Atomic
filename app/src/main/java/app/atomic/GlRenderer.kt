@@ -354,8 +354,10 @@ internal fun layerScalefxSteps(): List<PassSpec> = listOf(
  * exactly the cell region — not inset, not clamped, not
  * tile-relative — so the 2x shader's ±2 halo reads the true
  * neighbours from the layer texture (Phase 2.3 guard,
- * PHASE-2-3-PLAN.md §4.1). Extracted verbatim from [drawFillQuads];
- * behaviour-identical by construction.
+ * PHASE-2-3-PLAN.md §4.1). Extracted verbatim from the
+ * pre-alpha.59 [drawFillQuads]; behaviour-identical by
+ * construction. The sheet pass-4 uv2 rect is this cell rect
+ * (see [pass4Quads]).
  */
 internal fun fillUvForCell(cx: Int, cy: Int): FloatArray {
     val u0 = cx * 8f / GAME_WIDTH
@@ -363,6 +365,82 @@ internal fun fillUvForCell(cx: Int, cy: Int): FloatArray {
     val v0 = cy * 8f / GAME_HEIGHT
     val v1 = (cy * 8 + 8f) / GAME_HEIGHT
     return floatArrayOf(u0, v0, u1, v1)
+}
+
+/**
+ * The cell keys of one BG layer, in cell order (cy-major, 30×20).
+ * Pure: the same key computation [stampLayer] used to do inline per
+ * cell, extracted so the fill plan is testable without GL. `data` is
+ * the frame's [TileFrameData]; `layer` is the BG layer (0..3).
+ */
+internal fun layerCellKeys(data: TileFrameData, layer: Int): LongArray {
+    val keys = LongArray(TileKey.CELLS_X * TileKey.CELLS_Y)
+    val flags = data.flags[layer]
+    val hofs = data.bgHofs[layer]
+    val vofs = data.bgVofs[layer]
+    var ki = 0
+    for (cy in 0 until TileKey.CELLS_Y) {
+        for (cx in 0 until TileKey.CELLS_X) {
+            keys[ki++] = TileKey.cellKey(
+                data.grid, flags, data.palGen, data.vramGen, data.epoch,
+                hofs, vofs, layer, cx, cy,
+            )
+        }
+    }
+    return keys
+}
+
+/**
+ * One layer's fill decision: the atlas slots for every cell (for
+ * [drawStampQuads]) plus the distinct fills to stamp (each as
+ * (cx, cy, slot) — the caller assigns sheet grid indices when it
+ * combines both layers' fills). Null when the layer does not fit
+ * the remaining cap and must fall back to the full pass.
+ *
+ * Alpha.59 engagement fix: the cap counts DISTINCT missed keys, not
+ * missed cells. The old check (`nMiss > FILL_CAP_PER_FRAME -
+ * fillsUsed`) counted missed cells — up to 600 per layer — so a cold
+ * atlas never warmed up (0 fills over 190 frames). Distinct keys are
+ * what the atlas actually allocates, so counting them lets the atlas
+ * warm progressively (steady state ~33 fills/frame; see
+ * measurements/fill-cap-proof/REPORT.md).
+ */
+internal data class FillPlan(
+    val fills: List<Triple<Int, Int, Int>>,
+    val slots: IntArray,
+) {
+    // No body: the fields above are the whole plan. The braces
+    // exist so the pure-test runner's brace-matching extractor can
+    // find the end of this declaration (alpha.29 lesson: a brace-less
+    // declaration swallows the following one).
+}
+
+internal fun planFills(atlas: TileAtlas, keys: LongArray): FillPlan? {
+    val slots = IntArray(keys.size)
+    val missIdx = IntArray(keys.size)
+    var nMiss = 0
+    for (i in keys.indices) {
+        val slot = atlas.lookup(keys[i])
+        if (slot >= 0) slots[i] = slot else missIdx[nMiss++] = i
+    }
+    // Distinct missed keys, not missed cells (see the class doc).
+    var distinctMiss = 0
+    val seen = HashSet<Long>(nMiss)
+    for (j in 0 until nMiss) {
+        if (seen.add(keys[missIdx[j]])) distinctMiss++
+    }
+    if (distinctMiss > TileAtlas.FILL_CAP_PER_FRAME - atlas.fillsUsed) return null
+    val fills = ArrayList<Triple<Int, Int, Int>>(distinctMiss)
+    for (j in 0 until nMiss) {
+        val i = missIdx[j]
+        val slot = atlas.allocate(keys[i])
+        if (slot < 0) return null // cap reached (defensive — the check above should have prevented it)
+        slots[i] = slot
+        if (fills.none { it.third == slot }) {
+            fills.add(Triple(i % TileKey.CELLS_X, i / TileKey.CELLS_X, slot))
+        }
+    }
+    return FillPlan(fills, slots)
 }
 
 /**
@@ -529,10 +607,10 @@ class AtomicGlRenderer(
      *  flip reset (§3.2.7): a flip clears reuseValid, so the
      *  tracker baseline frame renders fresh targets. */
     private var lastTemporalEnabled: Boolean? = null
-    /** Scratch vertex buffers for the fill (batched) and stamp
+    /** Scratch vertex buffers for the sheet (batched fill) and stamp
      *  draws, allocated once at max size and reused across frames
      *  so the hot path allocates nothing. */
-    private var fillVertBuffer: FloatBuffer? = null
+    private var sheetVertBuffer: FloatBuffer? = null
     private var stampVertBuffer: FloatBuffer? = null
     private var quadBuffer: FloatBuffer? = null
     /** Same quad with the texcoords swapped vertically: clip-space
@@ -1117,7 +1195,8 @@ class AtomicGlRenderer(
      *
      * Tile dedup (Phase 2.2): when [tileData] is present and the
      * preset wants dedup, each eligible BG layer is stamped from
-     * the atlas instead of ScaleFX-upscaled (see [stampLayer]).
+     * the atlas instead of ScaleFX-upscaled (see [planFills] and
+     * [drawSheetFills]).
      * Ineligible layers (affine, bitmap, mosaic, mode-switch,
      * grid-overflow, fill-cap exhaustion) and OBJ keep their
      * full-screen ScaleFX pass. Atlas fills are separate FBO passes
@@ -1131,7 +1210,7 @@ class AtomicGlRenderer(
      * + producer stability + VRAM/epoch for affine/bitmap, see
      * TemporalReuseTracker) skips its upscale pass and the
      * composite reads the previous frame's 2x texture from the
-     * persistent target. Skipping stampLayer for a reused layer
+     * persistent target. Skipping the sheet fills for a reused layer
      * does not corrupt the atlas: fills only ADD entries, each
      * layer stamps its own cells, and a later lookup miss just
      * refills from the current plane (correct, one extra fill).
@@ -1291,6 +1370,29 @@ class AtomicGlRenderer(
             persistent2xAvailable && decided[i] && reuseValid[i]
         }
 
+        // Alpha.59: compute the fill plans for all stampable layers
+        // FIRST (CPU-side only: key lookup + slot allocation, no GL),
+        // so the sheet sequence runs once per frame for both layers'
+        // fills. A layer whose distinct missed keys exceed the
+        // remaining cap gets no plan and falls back, as before. The
+        // plans are computed in layer order, so the cap accounting
+        // matches the old per-layer stampLayer calls exactly.
+        val fillPlans = arrayOfNulls<FillPlan>(TileKey.LAYERS)
+        if (dedupData != null) {
+            val sheetFills = ArrayList<SheetFill>()
+            for (i in 0 until TileKey.LAYERS) {
+                if (reusable[i] || !eligible[i]) continue
+                val plan = planFills(tileAtlas, layerCellKeys(dedupData, i)) ?: continue
+                fillPlans[i] = plan
+                for ((cx, cy, slot) in plan.fills) {
+                    sheetFills.add(SheetFill(cx, cy, slot, i, sheetFills.size))
+                }
+            }
+            if (sheetFills.isNotEmpty()) {
+                drawSheetFills(sheetFills)
+            }
+        }
+
         val layer2x = IntArray(LayerFrame.LAYER_COUNT)
         for (i in 0 until LayerFrame.LAYER_COUNT) {
             if (reusable[i]) {
@@ -1310,13 +1412,13 @@ class AtomicGlRenderer(
                     GAME_WIDTH * 2, GAME_HEIGHT * 2, layerTextures[i], linearFilter = true,
                 )
             }
-            val stamped = if (i < TileKey.LAYERS && eligible[i] && dedupData != null) {
-                stampLayer(i, dedupData, target)
-            } else {
-                false
-            }
+            // Alpha.59: the fill plan for this layer was computed
+            // before the loop (see above). A plan means the layer
+            // stamps from the atlas — already filled by the sheet
+            // sequence — and a null plan means the full pass below.
+            val plan = if (i < TileKey.LAYERS) fillPlans[i] else null
             val actualProducer: Int
-            if (!stamped) {
+            if (plan == null) {
                 // Affine supersampling (Phase 2.5): an eligible
                 // affine BG layer takes the affine pass, which
                 // replaces the ScaleFX pass 1-for-1 for this layer.
@@ -1372,6 +1474,7 @@ class AtomicGlRenderer(
                     actualProducer = PRODUCER_SCALEFX
                 }
             } else {
+                drawStampQuads(layerTextures[i], target, plan.slots)
                 actualProducer = PRODUCER_STAMP
             }
             // Record the ACTUAL producer (a predicted stamp that
@@ -1918,112 +2021,190 @@ class AtomicGlRenderer(
      * into the atlas FBO, reusing layer-upscale-2x.frag unchanged),
      * then stamp all 600 cells (one draw into the target).
      */
-    private fun stampLayer(layer: Int, data: TileFrameData, target: GlTarget): Boolean {
-        val flags = data.flags[layer]
-        val hofs = data.bgHofs[layer]
-        val vofs = data.bgVofs[layer]
-        val keys = LongArray(TileKey.CELLS_X * TileKey.CELLS_Y)
-        var ki = 0
-        for (cy in 0 until TileKey.CELLS_Y) {
-            for (cx in 0 until TileKey.CELLS_X) {
-                keys[ki++] = TileKey.cellKey(
-                    data.grid, flags, data.palGen, data.vramGen, data.epoch,
-                    hofs, vofs, layer, cx, cy,
-                )
-            }
-        }
-        // Pass 1: look up; collect the misses. A miss is a cell
-        // whose key is not in the atlas (new tile, scrolled-in tile,
-        // or a palette/VRAM write changed the key — lazy
-        // invalidation, §3.4).
-        val slots = IntArray(keys.size)
-        val missIdx = IntArray(keys.size)
-        var nMiss = 0
-        for (i in keys.indices) {
-            val slot = tileAtlas.lookup(keys[i])
-            if (slot >= 0) slots[i] = slot else missIdx[nMiss++] = i
-        }
-        // Cap check first: if the misses exceed the remaining fills
-        // this frame, the whole layer falls back (no partial stamp).
-        if (nMiss > TileAtlas.FILL_CAP_PER_FRAME - tileAtlas.fillsUsed) {
-            return false
-        }
-        // Pass 2: allocate slots for the misses (two cells can share
-        // one key — the second allocate returns the first's slot
-        // without a second fill).
-        val fills = ArrayList<Triple<Int, Int, Int>>(nMiss)
-        for (j in 0 until nMiss) {
-            val i = missIdx[j]
-            val slot = tileAtlas.allocate(keys[i])
-            if (slot < 0) return false // cap reached (defensive)
-            slots[i] = slot
-            val cx = i % TileKey.CELLS_X
-            val cy = i / TileKey.CELLS_X
-            if (fills.none { it.third == slot }) {
-                fills.add(Triple(cx, cy, slot))
-            }
-        }
-        if (fills.isNotEmpty()) {
-            drawFillQuads(layerTextures[layer], fills)
-        }
-        drawStampQuads(layerTextures[layer], target, slots)
-        return true
-    }
-
     /**
-     * Fills the atlas slots for [fills] (each a (cx, cy, slot))
-     * with one batched draw into the atlas FBO, reusing
-     * layer-upscale-2x.frag unchanged. Each quad covers one 16x16
-     * slot; its UVs are the cell's 8x8 region in the layer texture,
-     * so the shader's ±2 halo reads the true neighbours from the
-     * layer texture (the fill's source is the layer texture, not
-     * an isolated tile texture — §2.2). The viewport is the whole
-     * atlas; each quad's clip-space position is its slot rect.
-     * This is an FBO pass into the atlas, never counted in the
-     * chain parity (§5.3).
+     * Fills the atlas slots for [fills] — both layers' distinct
+     * missing keys, grid indices assigned row-major over the
+     * combined list — with ONE ScaleFX pass sequence over patch
+     * sheets (alpha.59, see fill-cap/ALPHA59-BRIEF.md §3). Ten
+     * draws total: pass 0 per layer (2), pass 1 (1), pass 2 (1),
+     * pass 3 (1), pass 4 per layer (2), downsample (1), plus the
+     * per-layer stamp draws in runLayerChain. The sheet targets
+     * are pool targets (NEAREST, RGBA16F, input/extra excluded,
+     * never handed out twice in one frame); the downsample writes
+     * the atlas FBO directly. The atlas, fill list, cap, and stamp
+     * path are otherwise unchanged — the fills are the same distinct
+     * keys [planFills] allocated, and the slot contents must match
+     * the full chain's ScaleFX output (guard-ring shape: the proof's
+     * picture gates, max ≤ 1.0 LSB, 0 px > 1 LSB).
      *
      * Cross-tile sampling guard (Phase 2.3, PHASE-2-3-PLAN.md
      * §4.1): "Every 2x producer samples the layer texture — never
      * an isolated tile texture, never a clamped tile patch." The
-     * fill UVs come from [fillUvForCell], the cell's exact 8x8
-     * region in the layer texture, so the shader's ±2 halo reads
-     * the neighbour tile's texels. Any future change that fills a
-     * slot from anything other than the layer texture reintroduces
-     * the naive per-tile failure (35,504 mismatching pixels,
-     * verify-alpha12/tilegrid_proof.py §2.4) and is a bug by
-     * definition. Host proof: ~/workspace/atomic/verify-alpha12/
+     * sheet quads' UVs come from [SheetQuads] — the cell's exact
+     * region in the layer texture (pass 0) and the sheet blocks
+     * that carry the neighbours (passes 1–4) — so the shader's
+     * halo reads the neighbour tile's texels. Any future change
+     * that fills a slot from anything other than the layer texture
+     * reintroduces the naive per-tile failure (35,504 mismatching
+     * pixels, verify-alpha12/tilegrid_proof.py §2.4) and is a bug
+     * by definition. Host proof: ~/workspace/atomic/verify-alpha12/
      * tilegrid_proof.py (exit 0, OVERALL: PASS).
      */
-    private fun drawFillQuads(layerTex: Int, fills: List<Triple<Int, Int, Int>>) {
-        val verts = fillVertBuffer ?: ByteBuffer
-            .allocateDirect(TileAtlas.FILL_CAP_PER_FRAME * 6 * 6 * 4)
-            .order(ByteOrder.nativeOrder()).asFloatBuffer()
-            .also { fillVertBuffer = it }
-        verts.clear()
-        for ((cx, cy, slot) in fills) {
-            val (sx, sy) = tileAtlas.slotOrigin(slot)
-            val x0 = 2f * sx / TileAtlas.ATLAS_SIZE - 1f
-            val x1 = 2f * (sx + TileAtlas.SLOT_PX) / TileAtlas.ATLAS_SIZE - 1f
-            val y0 = 2f * sy / TileAtlas.ATLAS_SIZE - 1f
-            val y1 = 2f * (sy + TileAtlas.SLOT_PX) / TileAtlas.ATLAS_SIZE - 1f
-            // Region top (clip-top samples v=0).
-            val (u0, v0, u1, v1) = fillUvForCell(cx, cy)
-            // Two triangles: (BL, BR, TL) and (TL, BR, TR).
-            putQuad6(verts, x0, y0, u0, v1, x1, y0, u1, v1, x0, y1, u0, v0, x1, y1, u1, v0)
+    private fun drawSheetFills(fills: List<SheetFill>) {
+        val g = sheetGridSize(fills.size)
+        if (g == 0) return
+        val s0 = g * SHEET_P0_BLOCK
+        val s1 = g * SHEET_P1_BLOCK
+        val s2 = g * SHEET_P2_BLOCK
+        val s3 = g * SHEET_P3_BLOCK
+        val s4 = g * SHEET_TEX3_BLOCK
+        // Sheet pool targets. Each pass's output excludes its
+        // input(s) — a pass must never render into a target whose
+        // texture it is also reading (an FBO feedback loop is
+        // undefined behaviour). The p0 / tex3 targets exclude all
+        // four BG layer textures: any of them may hold fills.
+        val bgTex = layerTextures.sliceArray(0 until TileKey.LAYERS)
+        val p0Target = getTarget(s0, s0, *bgTex)
+        val p1Target = getTarget(s1, s1, p0Target.texture)
+        val p2Target = getTarget(s2, s2, p1Target.texture, p0Target.texture)
+        val p3Target = getTarget(s3, s3, p2Target.texture)
+        val tex3Target = getTarget(s4, s4, p3Target.texture, *bgTex)
+        // Pass 0 (per layer): layer texture -> p0 sheet. Both
+        // layers' blocks share the one p0 target (same FBO, no
+        // clear between draws — the quads only cover their own
+        // blocks).
+        for (layer in 0 until TileKey.LAYERS) {
+            val quads = pass0Quads(fills, g, layer)
+            if (quads.isEmpty()) continue
+            drawSheetPass(
+                "scalefx-pass0.vert", "scalefx-layer-pass0.frag",
+                layerTextures[layer], GAME_WIDTH, GAME_HEIGHT,
+                p0Target.fbo, s0, s0, quads,
+            )
         }
-        verts.flip()
-        val program = getProgram("common.vert", "layer-upscale-2x.frag")
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, atlasFbo)
-        GLES30.glViewport(0, 0, TileAtlas.ATLAS_SIZE, TileAtlas.ATLAS_SIZE)
-        GLES30.glUseProgram(program.id)
-        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, layerTex)
-        setSampler(program.id, "uTexture", 0)
-        setVec2(program.id, "uTexel", 1f / GAME_WIDTH, 1f / GAME_HEIGHT)
-        bindQuadAttribs(program.id, verts, strideFloats = 6, uvOffset = 4, uv2Offset = -1)
-        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, fills.size * 6)
+        // Pass 1: p0 sheet -> p1 sheet.
+        drawSheetPass(
+            "scalefx-pass1.vert", "scalefx-pass1.frag",
+            p0Target.texture, s0, s0, p1Target.fbo, s1, s1,
+            pass1Quads(fills, g),
+        )
+        // Pass 2: p1 sheet (+ p0 sheet metric) -> p2 sheet.
+        drawSheetPass(
+            "scalefx-sheet-pass2.vert", "scalefx-pass2.frag",
+            p1Target.texture, s1, s1, p2Target.fbo, s2, s2,
+            pass2Quads(fills, g),
+            extraTex = p0Target.texture, extraW = s0, extraH = s0,
+        )
+        // Pass 3: p2 sheet -> p3 sheet.
+        drawSheetPass(
+            "scalefx-pass3.vert", "scalefx-pass3.frag",
+            p2Target.texture, s2, s2, p3Target.fbo, s3, s3,
+            pass3Quads(fills, g),
+        )
+        // Pass 4 (per layer): p3 sheet (+ layer texture) -> tex3
+        // sheet. Both layers' blocks share the one tex3 target.
+        for (layer in 0 until TileKey.LAYERS) {
+            val quads = pass4Quads(fills, g, layer)
+            if (quads.isEmpty()) continue
+            drawSheetPass(
+                "scalefx-sheet-pass4.vert", "scalefx-sheet-layer-pass4.frag",
+                p3Target.texture, s3, s3, tex3Target.fbo, s4, s4, quads,
+                extraTex = layerTextures[layer],
+                extraW = GAME_WIDTH, extraH = GAME_HEIGHT,
+            )
+        }
+        // Downsample: tex3 sheet -> atlas slots, direct (no 32x32
+        // intermediate, no crop — the quad UVs are the tex3 block,
+        // the output rect is the atlas slot).
+        drawSheetPass(
+            "common.vert", "scalefx-downsample-2x.frag",
+            tex3Target.texture, s4, s4,
+            atlasFbo, TileAtlas.ATLAS_SIZE, TileAtlas.ATLAS_SIZE,
+            downsampleQuads(fills, g),
+        )
+    }
+
+    /**
+     * One sheet pass: binds [inTex] on unit 0 (+ [extraTex] on unit
+     * 1 when set) and draws [quads] into the FBO [outFbo] at
+     * [outW]×[outH]. The uniforms are the same libretro set
+     * [bindAndDraw] sets (see [bindPassInputs], including the
+     * alpha.59 PassPrev5TextureSize fix); the vertex buffer is the
+     * quads' own layout (8 floats/vertex: pos xyzw + uv + uv2),
+     * built by [sheetQuadBuffer]. An empty quad list draws nothing
+     * (a layer with no fills in this frame).
+     */
+    private fun drawSheetPass(
+        vertAsset: String,
+        fragAsset: String,
+        inTex: Int,
+        inW: Int,
+        inH: Int,
+        outFbo: Int,
+        outW: Int,
+        outH: Int,
+        quads: List<SheetQuad>,
+        extraTex: Int = 0,
+        extraW: Int = 0,
+        extraH: Int = 0,
+    ) {
+        if (quads.isEmpty()) return
+        val program = getProgram(vertAsset, fragAsset)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, outFbo)
+        GLES30.glViewport(0, 0, outW, outH)
+        bindPassInputs(program, inTex, inW, inH, outW, outH, extraTex, extraW, extraH)
+        val verts = sheetQuadBuffer(quads, outW, outH)
+        val hasUv2 = quads.any { it.hasUv2 }
+        bindQuadAttribs(
+            program.id, verts, strideFloats = 8, uvOffset = 4,
+            uv2Offset = if (hasUv2) 6 else -1,
+        )
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, quads.size * 6)
         unbindQuadAttribs(program.id)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+    }
+
+    /**
+     * Converts [quads] (output rects in output-sheet texels, UV
+     * rects normalized) to a triangle buffer: 6 vertices per quad,
+     * 8 floats each (pos xyzw + uv + uv2), two triangles (BL, BR,
+     * TL), (TL, BR, TR) — the same order [putQuad8] uses. Clip
+     * coordinates come from the output size, exactly as
+     * [drawStampQuads] converts its rects. A putQuad6-style quad
+     * samples its low-v edge at clip-top and its high-v edge at
+     * clip-bottom; a y-flipped quad swaps the two (and likewise
+     * for the second UV set when [SheetQuad.uv2Flipped] is set).
+     * The buffer is allocated once at max size ([SHEET_MAX_QUADS])
+     * and reused across frames so the hot path allocates nothing.
+     */
+    private fun sheetQuadBuffer(quads: List<SheetQuad>, outW: Int, outH: Int): FloatBuffer {
+        val verts = sheetVertBuffer ?: ByteBuffer
+            .allocateDirect(SHEET_MAX_QUADS * 6 * 8 * 4)
+            .order(ByteOrder.nativeOrder()).asFloatBuffer()
+            .also { sheetVertBuffer = it }
+        require(quads.size <= SHEET_MAX_QUADS) {
+            "sheetQuadBuffer: ${quads.size} quads exceed $SHEET_MAX_QUADS"
+        }
+        verts.clear()
+        for (q in quads) {
+            val x0 = 2f * q.x0 / outW - 1f
+            val x1 = 2f * q.x1 / outW - 1f
+            val y0 = 2f * q.y0 / outH - 1f
+            val y1 = 2f * q.y1 / outH - 1f
+            val vTop = if (q.flipped) q.v1 else q.v0
+            val vBot = if (q.flipped) q.v0 else q.v1
+            val v2Top = if (q.uv2Flipped) q.v21 else q.v20
+            val v2Bot = if (q.uv2Flipped) q.v20 else q.v21
+            putQuad8(
+                verts,
+                x0, y0, q.u0, vBot, q.u20, v2Bot,
+                x1, y0, q.u1, vBot, q.u21, v2Bot,
+                x0, y1, q.u0, vTop, q.u20, v2Top,
+                x1, y1, q.u1, vTop, q.u21, v2Top,
+            )
+        }
+        verts.flip()
+        return verts
     }
 
     /**
@@ -2094,24 +2275,6 @@ class AtomicGlRenderer(
         )
         unbindQuadAttribs(program.id)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-    }
-
-    /** Appends one quad (two triangles) to a 6-floats-per-vertex
-     *  buffer (pos xyzw + uv). Corners: BL, BR, TL, TR. */
-    private fun putQuad6(
-        buf: FloatBuffer,
-        x0: Float, y0: Float, u0: Float, v0: Float,
-        x1: Float, y1: Float, u1: Float, v1: Float,
-        x2: Float, y2: Float, u2: Float, v2: Float,
-        x3: Float, y3: Float, u3: Float, v3: Float,
-    ) {
-        // (BL, BR, TL), (TL, BR, TR)
-        buf.put(x0).put(y0).put(0f).put(1f).put(u0).put(v0)
-        buf.put(x1).put(y1).put(0f).put(1f).put(u1).put(v1)
-        buf.put(x2).put(y2).put(0f).put(1f).put(u2).put(v2)
-        buf.put(x2).put(y2).put(0f).put(1f).put(u2).put(v2)
-        buf.put(x1).put(y1).put(0f).put(1f).put(u1).put(v1)
-        buf.put(x3).put(y3).put(0f).put(1f).put(u3).put(v3)
     }
 
     /** Appends one quad (two triangles) to an 8-floats-per-vertex
@@ -2298,34 +2461,7 @@ class AtomicGlRenderer(
          *  odd FBO-pass count. */
         flipV: Boolean = false,
     ) {
-        GLES30.glUseProgram(program.id)
-        // Main input on unit 0.
-        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, inTex)
-        setSampler(program.id, "Texture", 0)
-        setSampler(program.id, "s_p", 0) // jinc2's sampler name
-        setSampler(program.id, "uTexture", 0) // Atomic's own passes
-        // Extra input (ScaleFX pass 2 / pass 4) on unit 1.
-        if (extraTex != 0) {
-            GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, extraTex)
-            setSampler(program.id, "PassPrev2Texture", 1)
-            setSampler(program.id, "PassPrev5Texture", 1)
-        }
-        // Libretro-style uniforms.
-        setVec2(program.id, "TextureSize", inW.toFloat(), inH.toFloat())
-        setVec2(program.id, "InputSize", inW.toFloat(), inH.toFloat())
-        setVec2(program.id, "OutputSize", outW.toFloat(), outH.toFloat())
-        setVec2(program.id, "PassPrev5TextureSize", inW.toFloat(), inH.toFloat())
-        setVec2(program.id, "PassPrev5InputSize", inW.toFloat(), inH.toFloat())
-        if (extraTex != 0) {
-            setVec2(program.id, "PassPrev2TextureSize", extraW.toFloat(), extraH.toFloat())
-        }
-        setInt(program.id, "FrameCount", frameCount)
-        setInt(program.id, "FrameDirection", 1)
-        setMat4Identity(program.id, "MVPMatrix")
-        // Atomic's own passes use a texel-size uniform instead.
-        setVec2(program.id, "uTexel", 1f / inW, 1f / inH)
+        bindPassInputs(program, inTex, inW, inH, outW, outH, extraTex, extraW, extraH)
 
         val posLoc = GLES30.glGetAttribLocation(program.id, "VertexCoord")
         val texLoc = GLES30.glGetAttribLocation(program.id, "TexCoord")
@@ -2344,6 +2480,70 @@ class AtomicGlRenderer(
         if (posLoc >= 0) GLES30.glDisableVertexAttribArray(posLoc)
         if (texLoc >= 0) GLES30.glDisableVertexAttribArray(texLoc)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+    }
+
+    /**
+     * Binds a pass's inputs and uniforms: main input on unit 0
+     * (samplers Texture / s_p / uTexture), extra input on unit 1
+     * when set (PassPrev2Texture / PassPrev5Texture), plus the
+     * libretro-style uniforms. Shared by [bindAndDraw] (fullscreen
+     * passes) and [drawSheetPass] (sheet passes).
+     *
+     * Alpha.59 fix: PassPrev5TextureSize is the EXTRA texture's
+     * size when one is bound, else the input's size. The old code
+     * always set it from the input — harmless in the full chain
+     * (pass 4's extra IS the chain source, 240x160, the same size
+     * as its input), but the sheet pass 4 binds the layer texture
+     * (240x160) as extra against a p3-sheet input (g*8), and its
+     * fragment scales the ±2 neighbour offsets by
+     * PassPrev5TextureSize — the input size would step the wrong
+     * distance. The shipped layer pass-4 fragment does not declare
+     * the uniform, so the old value was never read there; the
+     * sheet fragment declares it, so the fix is load-bearing.
+     */
+    private fun bindPassInputs(
+        program: GlProgram,
+        inTex: Int,
+        inW: Int,
+        inH: Int,
+        outW: Int,
+        outH: Int,
+        extraTex: Int = 0,
+        extraW: Int = 0,
+        extraH: Int = 0,
+    ) {
+        GLES30.glUseProgram(program.id)
+        // Main input on unit 0.
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, inTex)
+        setSampler(program.id, "Texture", 0)
+        setSampler(program.id, "s_p", 0) // jinc2's sampler name
+        setSampler(program.id, "uTexture", 0) // Atomic's own passes
+        // Extra input (ScaleFX pass 2 / pass 4) on unit 1.
+        if (extraTex != 0) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, extraTex)
+            setSampler(program.id, "PassPrev2Texture", 1)
+            setSampler(program.id, "PassPrev5Texture", 1)
+        }
+        // Libretro-style uniforms.
+        setVec2(program.id, "TextureSize", inW.toFloat(), inH.toFloat())
+        setVec2(program.id, "InputSize", inW.toFloat(), inH.toFloat())
+        setVec2(program.id, "OutputSize", outW.toFloat(), outH.toFloat())
+        if (extraTex != 0) {
+            setVec2(program.id, "PassPrev5TextureSize", extraW.toFloat(), extraH.toFloat())
+        } else {
+            setVec2(program.id, "PassPrev5TextureSize", inW.toFloat(), inH.toFloat())
+        }
+        setVec2(program.id, "PassPrev5InputSize", inW.toFloat(), inH.toFloat())
+        if (extraTex != 0) {
+            setVec2(program.id, "PassPrev2TextureSize", extraW.toFloat(), extraH.toFloat())
+        }
+        setInt(program.id, "FrameCount", frameCount)
+        setInt(program.id, "FrameDirection", 1)
+        setMat4Identity(program.id, "MVPMatrix")
+        // Atomic's own passes use a texel-size uniform instead.
+        setVec2(program.id, "uTexel", 1f / inW, 1f / inH)
     }
 
     // ---- Program / target management ---------------------------------

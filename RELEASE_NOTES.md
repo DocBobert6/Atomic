@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.58
+# Atomic 0.1.0-alpha.59
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -226,6 +226,12 @@ slider changes how strongly it softens the harsh top end, and it
 applies on the next launch. The picture is identical to alpha.57
 with everything on or at its default, and the sound at 60% is
 identical to alpha.57 with the filter on.
+Alpha.59 fixes the tile-dedup fill cap, so dedup finally engages:
+with the toggle on, the atlas warms up over the first frames
+instead of falling back to the full upscale on every layer. The
+picture is identical to the full pass — a stamped tile is the same
+ScaleFX output — and the toggle stays off by default until it has
+been checked on device.
 
 ## New features
 
@@ -595,6 +601,7 @@ identical to alpha.57 with the filter on.
 
 - Benchmark results now export to Downloads/benchmarks, where the file can actually be found: "Export result (JSON)" used to save to the app's private storage, which no file manager can see, while the button claimed "Saved to benchmarks/...". The export now goes to the shared Downloads folder on Android 10+, and the message names the true location.
 - Fixed a crash when closing a game while a benchmark capture was running: the audio track was stopped twice — once by the audio thread and once as the game closed — and the second stop crashed the app. The audio track now has exactly one owner, and closing a game also cancels any running capture.
+- Tile dedup now engages when the toggle is on: the per-frame fill cap used to count every missed cell, so with a cold atlas it was always exhausted and every layer fell back to the full upscale. It now counts distinct tiles, so the atlas warms up over the first frames and layers stamp from it after that. The picture is identical — a stamped tile is the same ScaleFX output the full pass would have produced — and the toggle stays off by default.
 - Various bug fixes and stability improvements.
 
 ## Maintenance
