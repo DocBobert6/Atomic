@@ -1125,6 +1125,10 @@ class PlayerSession(
         // no frame has run yet, so the core picks the option up on
         // its first frame (it reads its options inside retro_run).
         applyLowPassFilter()
+        // Alpha.61 — colour correction, wired on for real at last:
+        // same spot, after the core is initialised and the game
+        // loaded, before the first frame runs.
+        applyColorCorrection()
         // Alpha.55 — the MP2K HLE per-game switch, same spot:
         // hook then switch, after the load and before the first
         // frame (the fork clears both on load).
@@ -1361,6 +1365,45 @@ class PlayerSession(
                 LOW_PASS_RANGE_OPTION_KEY,
                 lowPassRangeOptionValue(settings.lowPassRangePercent),
             )
+        }
+    }
+
+    // Alpha.61 — colour correction, wired on for real at last:
+    // the bridge seeds mgba_color_correction OFF and nothing ever
+    // called nativeSetOption for it, so the picture was raw
+    // uncorrected GBA colour in every build before this one. The
+    // profile is the stored ColourProfile (default Off — today's
+    // picture, unchanged on update). Written once per game launch,
+    // after the core is initialised and before the first frame,
+    // next to applyLowPassFilter; setColourProfile is the live
+    // flip the pause menu calls while a game runs. runCatching,
+    // like the other Bridge calls — a failed option write must
+    // never stop a game from starting.
+    private fun applyColorCorrection() {
+        setColourProfile(SettingsStore(appContext).colourProfile)
+    }
+
+    /** Apply a colour profile live: Off writes "OFF"; 2019 / 2026
+     *  write "GBA" plus the profile key. The fork rebuilds its LUT
+     *  when the type or the profile changes (it re-reads the
+     *  options on GET_VARIABLE_UPDATE), so a flip takes effect on
+     *  the next frame. Also persists the choice, so the next launch
+     *  opens on it. */
+    fun setColourProfile(profile: ColourProfile) {
+        SettingsStore(appContext).colourProfile = profile
+        runCatching {
+            Bridge.nativeSetOption(
+                COLOUR_CORRECTION_OPTION_KEY,
+                colourCorrectionOptionValue(profile),
+            )
+        }
+        if (profile != ColourProfile.OFF) {
+            runCatching {
+                Bridge.nativeSetOption(
+                    COLOUR_PROFILE_OPTION_KEY,
+                    colourProfileOptionValue(profile),
+                )
+            }
         }
     }
 

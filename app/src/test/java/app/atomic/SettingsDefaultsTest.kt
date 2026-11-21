@@ -114,7 +114,8 @@ class SettingsDefaultsTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val store = freshStore()
         assertEquals(PresetStore.RESOLUTION_AUTO, store.renderResolution)
-        assertFalse(store.tileDedupEnabled)
+        // Alpha.61: dedup defaults ON (was OFF).
+        assertTrue(store.tileDedupEnabled)
         assertFalse(store.fpsCounterEnabled)
         store.renderResolution = PresetStore.RESOLUTION_4K
         store.tileDedupEnabled = true

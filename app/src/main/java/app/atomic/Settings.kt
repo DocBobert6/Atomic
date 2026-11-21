@@ -64,7 +64,7 @@ import kotlin.math.roundToInt
 // only in this build.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-const val CORE_PIN = "20924c492c03ca03b72c6765fe53fa1cb8189972"
+const val CORE_PIN = "ba72ce1f5497fc9ecb605514208ffff136fffeda"
 const val CORE_VERSION = "mGBA 0.11.0"
 const val CORE_FORK_URL = "https://github.com/DocBobert6/mgba"
 const val APP_VERSION = "0.1.0-alpha.60"
@@ -183,15 +183,29 @@ class SettingsStore(context: Context) {
      * Tile dedup (Phase 2.2): upscale each unique 8x8 tile once and
      * reuse it everywhere, instead of MMPX-upscaling whole layers.
      * Pure performance win — the picture is pixel-identical to the
-     * layer path. Default OFF. Inert when layers are off. Applies
-     * on the next game launch, like the other display settings. A
-     * per-game preset may override it. KEPT (alpha.58): the toggle
-     * stays until the fill-cap fix ships, since it is the only way
-     * to turn dedup on to test the fix.
+     * layer path. Default ON (alpha.61: the fill-cap fix proved it
+     * safe, and Robert approved the flip after passing the
+     * alpha.59 device gate with dedup on). Inert when layers are
+     * off. Applies on the next game launch, like the other display
+     * settings. A per-game preset may override it. KEPT
+     * (alpha.58): the toggle stays.
      */
     var tileDedupEnabled: Boolean
-        get() = prefs.getBoolean(KEY_TILE_DEDUP_ENABLED, false)
+        get() = prefs.getBoolean(KEY_TILE_DEDUP_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_TILE_DEDUP_ENABLED, value).apply()
+
+    /**
+     * Colour profile (alpha.61): Off / 2019 / 2026 re-scan. The
+     * core's colour correction, wired on for real — Off keeps
+     * today's picture (the correction was never enabled before
+     * this build), 2019 is the original GBA curve, 2026 is the
+     * April 2026 re-measured colours. Default Off. A stored
+     * unknown value reads as Off. Applies on the next game
+     * launch; the pause menu flips it live.
+     */
+    var colourProfile: ColourProfile
+        get() = ColourProfile.fromStored(prefs.getString(KEY_COLOUR_PROFILE, ColourProfile.OFF.stored))
+        set(value) = prefs.edit().putString(KEY_COLOUR_PROFILE, value.stored).apply()
 
     /**
      * Temporal stabilisation (Phase 3, 5.5): reuse the previous
@@ -398,6 +412,7 @@ class SettingsStore(context: Context) {
         // not silently forgotten.
         const val KEY_UPSCALER = "upscaler"
         const val KEY_COLOR_CORRECTION = "color_correction"
+        const val KEY_COLOUR_PROFILE = "colour_profile"
         const val KEY_DE_DITHER = "de_dither"
         const val KEY_RENDER_RESOLUTION = "render_resolution"
         const val KEY_LAYERS_ENABLED = "layers_enabled"
@@ -445,6 +460,7 @@ fun SettingsScreen(
     // the locked constants, and the rows are gone.
     var renderResolution by remember { mutableStateOf(settings.renderResolution) }
     var tileDedupEnabled by remember { mutableStateOf(settings.tileDedupEnabled) }
+    var colourProfile by remember { mutableStateOf(settings.colourProfile) }
     var volume by remember { mutableFloatStateOf(settings.volumePercent.toFloat()) }
     var lowPassRange by remember { mutableFloatStateOf(settings.lowPassRangePercent.toFloat()) }
     var fpsCounterEnabled by remember { mutableStateOf(settings.fpsCounterEnabled) }
@@ -537,8 +553,41 @@ fun SettingsScreen(
         Text(
             "Upscales each unique 8x8 tile once and reuses it everywhere, " +
                 "instead of upscaling whole layers. Same picture — faster. " +
-                "Needs per-layer framebuffers on. Experimental — off by " +
-                "default. Applies on the next launch.",
+                "Needs per-layer framebuffers on. On by default since " +
+                "alpha.61. Applies on the next launch.",
+            color = AtomicColors.muted,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        // Alpha.61 — colour profile: the core's colour correction,
+        // wired on for real. Off keeps today's picture; 2019 is the
+        // original GBA correction; 2026 is the April 2026 re-measured
+        // colours. Applies on the next launch from here — or live
+        // from the pause menu while you play.
+        Text(
+            "Colour profile",
+            color = AtomicColors.onBackground,
+            fontSize = 15.sp,
+            modifier = Modifier.padding(top = 12.dp, bottom = 8.dp),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ColourProfile.entries.forEach { profile ->
+                ChainOption(
+                    label = profile.label,
+                    value = profile.stored,
+                    selected = colourProfile.stored,
+                    onSelect = {
+                        colourProfile = ColourProfile.fromStored(it)
+                        settings.colourProfile = colourProfile
+                    },
+                )
+            }
+        }
+        Text(
+            "Off keeps today's picture. 2019 is the original GBA colour " +
+                "correction; 2026 is the April 2026 re-measured colours. " +
+                "Applies on the next launch — or live from the pause menu " +
+                "while you play.",
             color = AtomicColors.muted,
             fontSize = 13.sp,
             modifier = Modifier.padding(top = 8.dp),

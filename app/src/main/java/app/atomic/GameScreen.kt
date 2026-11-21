@@ -453,6 +453,13 @@ fun GameScreen(
     var mp2kHleEnabled by remember(entry) {
         mutableStateOf(store.loadPreset(entry.sha).mp2kHleEnabled ?: false)
     }
+    // Alpha.61 — the colour profile, live from the pause menu:
+    // Off keeps today's picture, 2019 is the original GBA colour
+    // correction, 2026 is the April 2026 re-measured colours.
+    // Saved globally (not per-game) and applied instantly.
+    var colourProfile by remember(entry) {
+        mutableStateOf(settingsStore.colourProfile)
+    }
 
     // The GL display chain: one renderer per game, preset resolved from
     // the per-game override (filesDir/presets/<sha>.json) over the
@@ -961,6 +968,34 @@ fun GameScreen(
                             }
                             Spacer(Modifier.height(12.dp))
                         }
+                        // Alpha.61 — the colour profile, live: three
+                        // choices, applied instantly through the
+                        // session and saved globally. Always shown
+                        // (unlike the MP2K switch, which is
+                        // per-game): every game has a picture.
+                        Text(
+                            "Colour profile",
+                            color = AtomicColors.onBackground,
+                            fontSize = 15.sp,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ColourProfile.entries.forEach { profile ->
+                                Button(
+                                    onClick = {
+                                        colourProfile = profile
+                                        settingsStore.colourProfile = profile
+                                        session.setColourProfile(profile)
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (profile == colourProfile) AtomicColors.indigo else AtomicColors.surfaceHigh,
+                                    ),
+                                ) {
+                                    Text(profile.label, color = Color.White)
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
                     } else {
                         // Alpha.51: the slot picker, in place of
                         // the menu actions. Save offers the four

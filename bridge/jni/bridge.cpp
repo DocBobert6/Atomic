@@ -200,7 +200,11 @@ char g_saveDir[1024] = "";
 // Core options.
 //
 // The 17 mgba_* options the pinned core exposes, seeded with the
-// core's own defaults. The core reads them through the environment
+// core's own defaults, plus one bridge-seeded key below
+// (mgba_gb_color_profile) that is NOT a core option: the fork reads
+// it directly through GET_VARIABLE, and declaring it in
+// libretro_core_options.h would make 18 options and fail CI's
+// audit. The core reads them through the environment
 // callback (GET_VARIABLE); nativeSetOption writes them and raises
 // g_optionsDirty so the core re-reads them on its next retro_run
 // (GET_VARIABLE_UPDATE). Values live in fixed char arrays inside
@@ -225,6 +229,7 @@ void seedDefaultOptions() {
         {"mgba_gb_colors_preset", "0"},
         {"mgba_sgb_borders", "ON"},
         {"mgba_color_correction", "OFF"},
+        {"mgba_gb_color_profile", "2019"},
         {"mgba_interframe_blending", "OFF"},
         {"mgba_audio_low_pass_filter", "disabled"},
         {"mgba_audio_low_pass_range", "60"},

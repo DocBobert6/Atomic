@@ -426,17 +426,20 @@ class Mp2kHleTest {
     }
 
     @Test
-    fun `core pin is the MP2K fork tip in both places`() {
-        // Final tip (fork fixup 2026-11-19): the 2x-pitch fix —
-        // the pair getter now consumes at the HLE's own 65,536 Hz,
-        // reading sampleInterval live — plus the trim 0.8968f.
-        // The old pin must be gone from both places either way.
-        val pin = "20924c492c03ca03b72c6765fe53fa1cb8189972"
+    fun `core pin is the colour-profile fork tip in both places`() {
+        // Alpha.61 tip (branch atomic/alpha61-colour, 2026-11-21):
+        // the colour profile — the 2019 constants kept, the April
+        // 2026 re-scan added as a second set, picked by the
+        // bridge-seeded mgba_gb_color_profile key. The old pins
+        // must be gone from both places either way.
+        val pin = "ba72ce1f5497fc9ecb605514208ffff136fffeda"
         val settings = settingsSource()
         assertTrue(settings.contains("const val CORE_PIN = \"$pin\""))
         assertFalse(settings.contains("f705b5d69e88116326124ead0fa6bd2ecbd2aa41"))
+        assertFalse(settings.contains("20924c492c03ca03b72c6765fe53fa1cb8189972"))
         val workflow = workflowSource()
         assertTrue(workflow.contains("CORE_PIN: $pin"))
         assertFalse(workflow.contains("f705b5d69e88116326124ead0fa6bd2ecbd2aa41"))
+        assertFalse(workflow.contains("20924c492c03ca03b72c6765fe53fa1cb8189972"))
     }
 }

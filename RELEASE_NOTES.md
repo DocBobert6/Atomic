@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.60
+# Atomic 0.1.0-alpha.61
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -244,6 +244,17 @@ re-checks its art, a manual index refresh re-checks the games
 still without art even when the index is up to date, and a zip
 named after a set still matches by the name of the game inside
 it. The picture and audio are unchanged.
+Alpha.61 wires the core's colour correction on for real, and adds a
+colour profile: Off, 2019, or the April 2026 re-scan. The correction
+was never actually running before this build — the bridge seeded it
+off and nothing ever switched it on, so the picture was raw
+uncorrected GBA colour and the 50% in Settings was a label only.
+Off keeps today's picture exactly; 2019 is the original GBA colour
+correction the plan always intended; 2026 is the April 2026
+re-measured colours, brighter in the mids and shadows. The profile
+flips instantly while you play, from Settings or the pause menu.
+Tile dedup is now on by default — the fill-cap fix proved it safe,
+and the picture is identical with it on.
 
 ## New features
 
@@ -428,6 +439,14 @@ it. The picture and audio are unchanged.
   text, and dumps the full 192-byte header as hex — so the next
   failed import screenshot shows the actual bytes.
 - GBA-only by design: no other system, no network, no accounts.
+- Colour profile (Settings → Display, and in the pause menu while you
+  play): Off, 2019, or 2026 re-scan. Off keeps today's picture — the
+  colour correction was never actually running before this build, so
+  Off is exactly what you have been seeing. 2019 is the original GBA
+  colour correction the plan always intended; 2026 is the April 2026
+  re-measured colours, brighter in the mids and shadows with bluer
+  greens. Flips apply instantly while you play; Off is the default,
+  so nothing changes on update.
 
 ## Improvements
 
@@ -610,6 +629,10 @@ it. The picture and audio are unchanged.
   motion field reads); the
   composited frame path is untouched, so the Phase 1 picture is
   unchanged when layers are off.
+- Tile dedup is now on by default (Settings → Display): it upscales
+  each unique 8x8 tile once and reuses it everywhere, instead of
+  upscaling whole layers — the same picture, less work. A game with
+  its own setting keeps it.
 
 ## Bug fixes
 

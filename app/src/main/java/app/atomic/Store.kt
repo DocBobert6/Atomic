@@ -142,11 +142,12 @@ data class GlobalDisplayDefaults(
      *  renderer's initial preset (before GameScreen's LaunchedEffect
      *  overwrites it) would briefly carry the Phase 1 chain. */
     val layersEnabled: Boolean = LockedDisplay.LAYERS_ENABLED,
-    /** Tile dedup (Phase 2.2). Default OFF. Inert when layers are
-     *  off: the picture is pixel-identical to the layer path
-     *  either way. NOT locked (alpha.58): the toggle stays, so the
-     *  fill-cap fix can be tested against it. */
-    val tileDedupEnabled: Boolean = false,
+    /** Tile dedup (Phase 2.2). Default ON (alpha.61: the
+     *  fill-cap fix proved it safe; the flip was approved after
+     *  the alpha.59 device gate passed with dedup on). Inert when
+     *  layers are off: the picture is pixel-identical to the layer
+     *  path either way. NOT locked (alpha.58): the toggle stays. */
+    val tileDedupEnabled: Boolean = true,
     /** Temporal stabilisation (Phase 3, 5.5). Default ON (decided
      *  2026-11-18: the host proof passed with zero misfires, and
      *  ON changes no pixel, only GPU work). Inert when layers are
@@ -222,7 +223,7 @@ object PresetStore {
         val deDither: Boolean = LockedDisplay.DE_DITHER,
         val renderResolution: String = RESOLUTION_AUTO,
         val layersEnabled: Boolean = LockedDisplay.LAYERS_ENABLED,
-        val tileDedupEnabled: Boolean = false,
+        val tileDedupEnabled: Boolean = true,
         val temporalStabilisationEnabled: Boolean = LockedDisplay.TEMPORAL_STABILISATION_ENABLED,
         val ditherInversionEnabled: Boolean = LockedDisplay.DITHER_INVERSION_ENABLED,
         val debandingEnabled: Boolean = LockedDisplay.DEBANDING_ENABLED,

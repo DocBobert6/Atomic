@@ -11,7 +11,7 @@ package app.atomic
 // "softens the generated output to a more comfortable level".
 // The options are seeded in bridge.cpp (`mgba_audio_low_pass_filter`
 // "disabled", `mgba_audio_low_pass_range` "60"), and nativeSetOption
-// accepts any of the 17 seeded options — but it had zero callers
+// accepts any of the 18 seeded options — but it had zero callers
 // anywhere in the app, a dead lever.
 //
 // Alpha.58 — sound lock-in (Robert 2026-11-19 12:17: "Low pass

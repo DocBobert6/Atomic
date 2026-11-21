@@ -8,7 +8,7 @@ import org.junit.Test
 // Atomic — tile-dedup toggle tests (Phase 2.2, pure Kotlin).
 //
 // The toggle follows the layersEnabled pattern exactly: a global
-// default (OFF) in GlobalDisplayDefaults, a per-game override in
+// default (ON since alpha.61) in GlobalDisplayDefaults, a per-game override in
 // GamePreset, resolved by PresetStore.resolve, persisted in the
 // preset JSON. The Android SharedPreferences half (SettingsStore)
 // is not unit-testable on the JVM; the pure half is pinned here.
@@ -17,11 +17,14 @@ import org.junit.Test
 class DedupToggleTest {
 
     @Test
-    fun globalDefaultIsOff() {
+    fun globalDefaultIsOn() {
+        // Alpha.61: the fill-cap fix proved dedup safe, and the
+        // flip was approved after the alpha.59 device gate passed
+        // with dedup on. A per-game preset can still turn it off.
         val defaults = GlobalDisplayDefaults()
-        assertFalse(defaults.tileDedupEnabled)
+        assertTrue(defaults.tileDedupEnabled)
         val resolved = PresetStore.resolve(GamePreset(), defaults)
-        assertFalse(resolved.tileDedupEnabled)
+        assertTrue(resolved.tileDedupEnabled)
     }
 
     @Test
