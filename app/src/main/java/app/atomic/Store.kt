@@ -92,6 +92,15 @@ data class GamePreset(
      * filename. Stored in the preset, like mp2kHookAddress.
      */
     val sourceName: String = "",
+    /**
+     * Cover art (alpha.60): the .gba entry's name inside the zip
+     * ("Nicktoons Unite! (USA).gba"), preserved so the matcher
+     * can try it as a second stem when the zip itself is named
+     * after the set. "" = not a zip, or the game predates this
+     * build — the outer stem is tried on its own until
+     * re-imported. Set once at import, like sourceName.
+     */
+    val innerName: String = "",
 )
 
 /**
@@ -233,6 +242,7 @@ object PresetStore {
         preset.mp2kHookAddress?.let { parts += "\"mp2kHookAddress\":$it" }
         preset.mp2kHleEnabled?.let { parts += "\"mp2kHleEnabled\":$it" }
         if (preset.sourceName.isNotEmpty()) parts += "\"sourceName\":${jsonString(preset.sourceName)}"
+        if (preset.innerName.isNotEmpty()) parts += "\"innerName\":${jsonString(preset.innerName)}"
         return "{${parts.joinToString(",")}}"
     }
 
@@ -250,11 +260,12 @@ object PresetStore {
         val mp2kHookAddress = numberValue(json, "mp2kHookAddress")?.toLongOrNull()
         val mp2kHleEnabled = booleanValue(json, "mp2kHleEnabled")
         val sourceName = stringValue(json, "sourceName") ?: ""
+        val innerName = stringValue(json, "innerName") ?: ""
         return GamePreset(
             upscaler, colorCorrection, deDither, layersEnabled,
             tileDedupEnabled, temporalStabilisationEnabled,
             ditherInversionEnabled, debandingEnabled,
-            mp2kHookAddress, mp2kHleEnabled, sourceName,
+            mp2kHookAddress, mp2kHleEnabled, sourceName, innerName,
         )
     }
 

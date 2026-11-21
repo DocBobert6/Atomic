@@ -12,7 +12,7 @@ class ControlSettingsTest {
     @Test
     fun `reset map holds every control key with its documented default`() {
         val reset = ControlSettings.RESET_VALUES
-        assertEquals(13, reset.size)
+        assertEquals(12, reset.size)
         assertEquals(true, reset[ControlSettings.KEY_HAPTICS_ENABLED])
         assertEquals(100, reset[ControlSettings.KEY_HAPTIC_STRENGTH])
         assertEquals("dpad", reset[ControlSettings.KEY_LEFT_CONTROL])
@@ -25,7 +25,6 @@ class ControlSettingsTest {
         assertEquals(false, reset[ControlSettings.KEY_RACING_GLOBAL])
         assertEquals(true, reset[ControlSettings.KEY_EDITOR_SNAP])
         assertEquals(true, reset[ControlSettings.KEY_EDITOR_TOGETHER])
-        assertEquals("factory", reset[ControlSettings.KEY_DEFAULT_LAYOUT])
     }
 
     @Test
@@ -42,7 +41,6 @@ class ControlSettingsTest {
         assertEquals(ControlSettings.DEFAULT_RACING_GLOBAL, ControlSettings.RESET_VALUES[ControlSettings.KEY_RACING_GLOBAL])
         assertEquals(ControlSettings.DEFAULT_EDITOR_SNAP, ControlSettings.RESET_VALUES[ControlSettings.KEY_EDITOR_SNAP])
         assertEquals(ControlSettings.DEFAULT_EDITOR_TOGETHER, ControlSettings.RESET_VALUES[ControlSettings.KEY_EDITOR_TOGETHER])
-        assertEquals(ControlSettings.DEFAULT_DEFAULT_LAYOUT, ControlSettings.RESET_VALUES[ControlSettings.KEY_DEFAULT_LAYOUT])
     }
 
     @Test

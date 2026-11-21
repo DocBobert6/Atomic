@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.59
+# Atomic 0.1.0-alpha.60
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -232,6 +232,18 @@ instead of falling back to the full upscale on every layer. The
 picture is identical to the full pass — a stamped tile is the same
 ScaleFX output — and the toggle stays off by default until it has
 been checked on device.
+Alpha.60 fixes the library tiles: tapping anywhere on a tile
+launches the game (the art area used to open the cover dialog
+instead, so only the title strip launched), and holding a tile
+pops a menu — set or remove a custom cover, retry a failed
+download, or move the controls. The default layout is now edited
+directly in Settings → Controls instead of picked from a list,
+the music-mixer mark on a tile is a tiny music note, and cover
+art is re-checked when it should be: re-importing a game
+re-checks its art, a manual index refresh re-checks the games
+still without art even when the index is up to date, and a zip
+named after a set still matches by the name of the game inside
+it. The picture and audio are unchanged.
 
 ## New features
 
@@ -260,30 +272,34 @@ been checked on device.
   leaves it stuck. X, Y, L2 and R2 do nothing in this build —
   the GBA has no X/Y and there is no turbo for them to drive.
   The picture and audio are unchanged.
-- A "Default layout" picker in Settings → Controls: choose the
-  layout games with no saved layout of their own use — the factory
-  layout, or a layout you already saved for a game. Pick a game's
-  layout and every game without its own layout uses it; a game
-  with its own saved layout is unaffected. Editing the source
-  game's layout later flows through to every game using it as
-  the default.
+- A "Default layout" editor in Settings → Controls: arrange the
+  layout games with no saved layout of their own use, exactly as
+  you like — move and resize the controls in the same editor as
+  in-game Move controls, and press Done to save it. Every game
+  without its own layout uses it; a game with its own saved
+  layout is unaffected. "Factory default" clears your custom
+  default and restores the factory layout.
 - Real box art on the library tiles: each game shows its box
   art letterboxed in the same tile box — not stretched, not
   cropped, not taller. Art downloads on unmetered Wi-Fi from
   the libretro-thumbnails collection (a snapshot of the index
   ships in the app, so the first tile never waits on a
-  download); a failed tile retries from the tile itself, and a
-  game with no art keeps the generated label. Tap a tile's
-  cover to set your own cover from the photo picker — it shows
-  instead of the fetched art, and removing the game removes its
+  download); tapping anywhere on a tile launches the game, and
+  holding a tile pops a menu — set your own cover from the photo
+  picker (it shows instead of the fetched art), remove it, retry
+  a failed download, or move the controls. A game with no art
+  keeps the generated label, and removing the game removes its
   custom cover too. Settings → Cover art holds the fetch toggle
   (on by default), the mobile-data toggle (off by default), and
-  a manual index refresh. The picture in-game is unchanged, and
-  the audio is unchanged.
+  a manual index refresh, which now re-checks the games still
+  without art even when the index is up to date; re-importing a
+  game re-checks its art too, and a zip named after a set still
+  matches by the name of the game inside it. The picture
+  in-game is unchanged, and the audio is unchanged.
 - New per-game sound option, for games that use Nintendo's
   music mixer: a cleaner rebuild of the game's own mixer, off
-  by default. Games that support it show a small mark on their
-  tile. Flip it on per game if you like what it does — it works
+  by default. Games that support it show a tiny music note on
+  their tile. Flip it on per game if you like what it does — it works
   with the low-pass filter. No picture change.
 - A live frame-rate counter, off by default: turn it on in
   Settings → Display and a small delivered-fps readout shows at
@@ -415,6 +431,20 @@ been checked on device.
 
 ## Improvements
 
+- Tapping anywhere on a game tile now launches the game: the art
+  area used to open the cover dialog instead, so only the title
+  strip launched. Holding a tile now pops a menu — set or remove
+  a custom cover, retry a failed cover download, or move the
+  controls (which opens the game with the layout editor open).
+  The tray still scrolls as before.
+- Cover art is re-checked when it should be: re-importing a game
+  re-checks its art instead of leaving the old no-art verdict in
+  place, a manual index refresh re-checks the games still without
+  art even when the index is up to date, and a zip named after a
+  set still matches by the name of the game inside it.
+- Settings headings — and the Licences, Developer, and Import
+  trace screens — now clear the status-bar clock instead of
+  sitting under it.
 - The release tick on the D-pad and stick now fires only when
   your finger actually leaves the screen, and it feels like a
   soft settle instead of another tick — so a roll and a release

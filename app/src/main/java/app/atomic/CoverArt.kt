@@ -30,7 +30,14 @@ import java.util.Locale
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /** One game the cover pipeline knows about: SHA identity, filename stem, header title. */
-data class CoverGame(val sha: String, val stem: String, val headerTitle: String)
+/** One game, one match input. [stem] is the outer filename stem
+ *  (the picked file's name); [innerStem] is the name inside the
+ *  zip when the outer name is not the game's own (alpha.60: a zip
+ *  named after the set still matches by the game inside it) — null
+ *  when there is no inner name or it equals the outer stem. The
+ *  matcher tries the outer stem first, the inner stem second, the
+ *  header last. */
+data class CoverGame(val sha: String, val stem: String, val innerStem: String? = null, val headerTitle: String)
 
 /** One game, one state. The tile reads exactly this. */
 sealed interface CoverState {

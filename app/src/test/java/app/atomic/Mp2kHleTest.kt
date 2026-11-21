@@ -344,8 +344,9 @@ class Mp2kHleTest {
         assertTrue(text.contains("detectMp2kHookAddress(bytes)"))
         // Alpha.56: the same preset save also preserves the
         // filename stem — the detection save is unchanged, only
-        // extended with sourceName.
-        assertTrue(text.contains("preset.copy(mp2kHookAddress = mp2kHookAddress, sourceName = fileName)"))
+        // extended with sourceName. Alpha.60: it also preserves
+        // the inner .gba name, for the cover matcher's second stem.
+        assertTrue(text.contains("preset.copy(mp2kHookAddress = mp2kHookAddress, sourceName = fileName, innerName = innerName)"))
         assertTrue(text.contains("mp2kDetected = mp2kHookAddress != null"))
         assertTrue(text.contains("val mp2kDetected: Boolean = false"))
     }
@@ -355,8 +356,11 @@ class Mp2kHleTest {
         val text = librarySource()
         assertTrue(text.contains("if (game.mp2kDetected)"))
         val mark = text.indexOf("if (game.mp2kDetected)")
-        val dot = text.indexOf(".size(8.dp)", mark)
-        assertTrue("no small dot inside the detected-only mark", dot > mark)
+        // Alpha.60: the mark is a tiny music note now, not the
+        // 8 dp dot — same spot, same detected-only condition.
+        val note = text.indexOf("\"♪\"", mark)
+        assertTrue("no music note inside the detected-only mark", note > mark)
+        assertTrue("the 8 dp dot is gone", text.indexOf(".size(8.dp)", mark) == -1)
         // Alpha.56: entryForFile reads the preset once into a
         // local (it also reads sourceName now) — the mark still
         // reads the detection from the preset, never a re-scan.

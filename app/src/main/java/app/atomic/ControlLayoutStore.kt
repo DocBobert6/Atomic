@@ -92,9 +92,9 @@ class ControlLayoutStore(private val layoutsDir: File) {
         }
     }
 
-    /** The left control in effect for a game: its own override when it has one, otherwise the global value. */
+    /** The left control in effect for a game: its own override when it has one, otherwise the customised default's override, otherwise the global value. */
     fun resolvedLeftControl(base: String, global: LeftControl): LeftControl =
-        leftControlOverride(base) ?: global
+        leftControlOverride(base) ?: leftControlOverride(DEFAULT_BASE) ?: global
 
     private fun stickDeadZoneFile(base: String): File = File(layoutsDir, "$base.stickdeadzone")
 
@@ -126,9 +126,9 @@ class ControlLayoutStore(private val layoutsDir: File) {
         }
     }
 
-    /** The dead zone in effect for a game, in percent: the game's own override when it has one, otherwise the global value. */
+    /** The dead zone in effect for a game, in percent: the game's own override when it has one, otherwise the customised default's override, otherwise the global value. */
     fun resolvedStickDeadZonePct(base: String, globalPct: Int): Int =
-        stickDeadZoneOverridePct(base) ?: globalPct
+        stickDeadZoneOverridePct(base) ?: stickDeadZoneOverridePct(DEFAULT_BASE) ?: globalPct
 
     private fun proportionalSteeringFile(base: String): File = File(layoutsDir, "$base.propsteering")
 
@@ -163,22 +163,23 @@ class ControlLayoutStore(private val layoutsDir: File) {
         }
     }
 
-    /** Proportional steering in effect for a game: the game's own override when it has one, otherwise the global value. */
+    /** Proportional steering in effect for a game: the game's own override when it has one, otherwise the customised default's override, otherwise the global value. */
     fun resolvedProportionalSteering(base: String, global: Boolean): Boolean =
-        proportionalSteeringOverride(base) ?: global
+        proportionalSteeringOverride(base) ?: proportionalSteeringOverride(DEFAULT_BASE) ?: global
 
     /**
      * The effective default layout for the stored key: "factory"
-     * (alpha.57) is the factory layout; a game SHA is that game's
-     * saved layout, read from its file at call time — so a later
-     * edit to the source game's layout flows through to every game
-     * using it as the default instead of being shadowed by a stale
-     * copy. A missing file degrades to the factory layout
+     * (alpha.60) is the customised default file when one exists,
+     * else the factory layout; a game SHA is that game's saved
+     * layout, read from its file at call time — so a later edit
+     * to the source game's layout flows through to every game
+     * using it as the default instead of being shadowed by a
+     * stale copy. A missing file degrades to the factory layout
      * ([load] returns ControlLayout.DEFAULT for it), so a deleted
      * game or a cleared layout needs no extra handling here.
      */
     fun loadEffectiveDefault(defaultKey: String): ControlLayout =
-        if (defaultKey == ControlSettings.DEFAULT_LAYOUT_FACTORY) ControlLayout.DEFAULT else load(defaultKey)
+        if (defaultKey == ControlSettings.DEFAULT_LAYOUT_FACTORY) loadDefault() else load(defaultKey)
 
     /**
      * The resolution order: a game's own file wins; otherwise the

@@ -253,6 +253,7 @@ class ThumbnailsTest {
             "Pokemon - Red Version (USA, Europe) (SGB Enhanced).png",
             Thumbnails.resolveArtFile(
                 "Pokemon - Red Version (USA, Europe)",
+                null,
                 "POKEMON RED",
                 sampleIndex,
             ),
@@ -263,9 +264,54 @@ class ThumbnailsTest {
     fun resolveFallsBackToTheHeaderTitle() {
         assertEquals(
             "Tetris (World).png",
-            Thumbnails.resolveArtFile(null, "TETRIS", sampleIndex),
+            Thumbnails.resolveArtFile(null, null, "TETRIS", sampleIndex),
         )
-        assertNull(Thumbnails.resolveArtFile(null, null, sampleIndex))
+        assertNull(Thumbnails.resolveArtFile(null, null, null, sampleIndex))
+    }
+
+    // Alpha.60 — the inner .gba name inside a zip is a second
+    // stem: it matches when the outer (zip) stem does not, and
+    // never beats a working outer match.
+    @Test
+    fun resolveInnerStemMatchesWhenOuterDoesNot() {
+        // A zip named after the set ("Mario Advance 4
+        // Collection") holds "Super Mario Advance 4 - Super
+        // Mario Bros. 3 (USA).gba": the outer stem misses, the
+        // inner stem hits.
+        assertEquals(
+            "Super Mario Advance 4 - Super Mario Bros. 3 (USA).png",
+            Thumbnails.resolveArtFile(
+                "Mario Advance 4 Collection",
+                "Super Mario Advance 4 - Super Mario Bros. 3 (USA)",
+                "SUPER MARIO",
+                sampleIndex,
+            ),
+        )
+        // And with no header at all.
+        assertEquals(
+            "Tetris (World).png",
+            Thumbnails.resolveArtFile("A Game That Does Not Exist", "Tetris (World)", null, sampleIndex),
+        )
+    }
+
+    @Test
+    fun resolveInnerStemNeverBeatsAWorkingOuterMatch() {
+        assertEquals(
+            "Tetris (World).png",
+            Thumbnails.resolveArtFile("Tetris (World)", "Dr. Mario (World)", null, sampleIndex),
+        )
+    }
+
+    @Test
+    fun resolveInnerStemFallsBackToTheHeaderTitle() {
+        // Neither stem matches: the header is still the last try.
+        assertEquals(
+            "Tetris (World).png",
+            Thumbnails.resolveArtFile("A Game That Does Not Exist", "Another Game That Does Not Exist", "TETRIS", sampleIndex),
+        )
+        assertNull(
+            Thumbnails.resolveArtFile("A Game That Does Not Exist", "Another Game That Does Not Exist", null, sampleIndex),
+        )
     }
 
     @Test
@@ -390,7 +436,7 @@ class ThumbnailsTest {
             assertEquals(
                 "stem '$stem' must resolve to $expected",
                 expected,
-                Thumbnails.resolveArtFile(stem, null, sampleIndex),
+                Thumbnails.resolveArtFile(stem, null, null, sampleIndex),
             )
         }
     }
@@ -415,7 +461,7 @@ class ThumbnailsTest {
             assertEquals(
                 "header '$header' must resolve to $expected",
                 expected,
-                Thumbnails.resolveArtFile(null, header, sampleIndex),
+                Thumbnails.resolveArtFile(null, null, header, sampleIndex),
             )
         }
     }
@@ -426,7 +472,7 @@ class ThumbnailsTest {
         for (header in listOf("MARIOKART", "NICKTOONS", "ZELDA MINISH", "FFT ADVANCE", "WARIOWARE")) {
             assertNull(
                 "header '$header' must miss, not match another game",
-                Thumbnails.resolveArtFile(null, header, sampleIndex),
+                Thumbnails.resolveArtFile(null, null, header, sampleIndex),
             )
         }
     }
@@ -447,17 +493,18 @@ class ThumbnailsTest {
             Thumbnails.matchArtFile("SUPER MARIO", sampleIndex),
         )
         // The tile never sees it: the denylist makes it NoMatch.
-        assertNull(Thumbnails.resolveArtFile(null, "CASTLEVANIA", sampleIndex))
-        assertNull(Thumbnails.resolveArtFile(null, "SUPER MARIO", sampleIndex))
+        assertNull(Thumbnails.resolveArtFile(null, null, "CASTLEVANIA", sampleIndex))
+        assertNull(Thumbnails.resolveArtFile(null, null, "SUPER MARIO", sampleIndex))
         // With a stem present these never fire: the stem wins.
         assertEquals(
             "Castlevania - Aria of Sorrow (USA).png",
-            Thumbnails.resolveArtFile("Castlevania - Aria of Sorrow (USA)", "CASTLEVANIA", sampleIndex),
+            Thumbnails.resolveArtFile("Castlevania - Aria of Sorrow (USA)", null, "CASTLEVANIA", sampleIndex),
         )
         assertEquals(
             "Super Mario Advance 4 - Super Mario Bros. 3 (USA).png",
             Thumbnails.resolveArtFile(
                 "Super Mario Advance 4 - Super Mario Bros. 3 (USA)",
+                null,
                 "SUPER MARIO",
                 sampleIndex,
             ),
@@ -538,7 +585,7 @@ class ArtIndexHostProofTest {
             assertEquals(
                 "stem '$stem' must resolve to $expected in the bundled snapshot",
                 expected,
-                Thumbnails.resolveArtFile(stem, null, index),
+                Thumbnails.resolveArtFile(stem, null, null, index),
             )
         }
     }
@@ -566,7 +613,7 @@ class ArtIndexHostProofTest {
             assertEquals(
                 "stem '$stem' must resolve to $expected in the bundled snapshot",
                 expected,
-                Thumbnails.resolveArtFile(stem, null, index),
+                Thumbnails.resolveArtFile(stem, null, null, index),
             )
         }
     }
@@ -589,16 +636,16 @@ class ArtIndexHostProofTest {
             assertEquals(
                 "header '$header' must resolve to $expected in the bundled snapshot",
                 expected,
-                Thumbnails.resolveArtFile(null, header, index),
+                Thumbnails.resolveArtFile(null, null, header, index),
             )
         }
         for (header in listOf("MARIOKART", "NICKTOONS", "ZELDA MINISH", "FFT ADVANCE", "WARIOWARE")) {
             assertNull(
                 "header '$header' must miss in the bundled snapshot",
-                Thumbnails.resolveArtFile(null, header, index),
+                Thumbnails.resolveArtFile(null, null, header, index),
             )
         }
-        assertNull(Thumbnails.resolveArtFile(null, "CASTLEVANIA", index))
-        assertNull(Thumbnails.resolveArtFile(null, "SUPER MARIO", index))
+        assertNull(Thumbnails.resolveArtFile(null, null, "CASTLEVANIA", index))
+        assertNull(Thumbnails.resolveArtFile(null, null, "SUPER MARIO", index))
     }
 }

@@ -27,7 +27,7 @@ class CoverArtWiringTest {
     @Test
     fun `import preserves the filename stem`() {
         val library = source("Library.kt")
-        assertTrue(library.contains("preset.copy(mp2kHookAddress = mp2kHookAddress, sourceName = fileName)"))
+        assertTrue(library.contains("preset.copy(mp2kHookAddress = mp2kHookAddress, sourceName = fileName, innerName = innerName)"))
         assertTrue(library.contains("sourceName = preset.sourceName"))
         assertTrue(library.contains("sourceName = fileName,"))
     }

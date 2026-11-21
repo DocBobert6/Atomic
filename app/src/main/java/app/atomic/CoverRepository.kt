@@ -386,6 +386,28 @@ class CoverRepository(
     }
 
     /**
+     * Alpha.60 — a re-import clears this game's cover-attempt
+     * record (Failed or NoMatch), so the next setGames classifies
+     * it Missing and the matcher runs again with the new stem.
+     * Only this game's record — never clearAll. The game also
+     * leaves knownGames, so a running pipeline cannot claim it
+     * with the stale stem before the refresh's setGames re-adds
+     * it with the new one. A Ready game is untouched (its file is
+     * on disk); a Loading game is left to finish. Called from the
+     * import path (LibraryRepository's onGameImported hook), not
+     * from setGames.
+     */
+    fun clearAttempt(sha: String) {
+        attempts.clear(sha)
+        saveAttempts()
+        knownGames.remove(sha)
+        val cur = _covers.value[sha]
+        if (cur is CoverState.NoMatch || cur is CoverState.Failed) {
+            publish(sha, CoverState.Missing)
+        }
+    }
+
+    /**
      * Refresh the index: top-tree call (1.4 KB) → download the
      * subtree only when the SHA changed. Opportunistic, never
      * gating: a failed refresh leaves the bundled snapshot (or
@@ -423,7 +445,19 @@ class CoverRepository(
         saveIndexMeta()
         if (sha == currentIndexSha) {
             restoreIndexState()
-            updateIndexInfo(lastRefreshDetail = "up to date (${indexCache?.size ?: 0} entries)")
+            if (manual) {
+                // Alpha.60 — a manual Refresh is the user asking
+                // for a re-check, not just an index update: NoMatch
+                // games re-queue even though the index has not
+                // changed. Automatic refreshes keep the old
+                // behaviour (TTL-gated).
+                val rechecked = requeueNoMatch()
+                saveAttempts()
+                updateIndexInfo(lastRefreshDetail = "up to date (${indexCache?.size ?: 0} entries) — re-checked $rechecked game${if (rechecked == 1) "" else "s"}")
+                if (gateOpen()) ensurePipeline()
+            } else {
+                updateIndexInfo(lastRefreshDetail = "up to date (${indexCache?.size ?: 0} entries)")
+            }
             return
         }
         val result = boundedGet(Thumbnails.subtreeUrl(sha), MAX_TREE_BYTES, indexBudgetMs)
@@ -455,14 +489,27 @@ class CoverRepository(
         _indexInfo.value = CoverIndexInfo(loaded.size, fromCache = false, date, "refreshed — ${loaded.size} entries")
         // A new index can match what the old one could not:
         // NoMatch games re-queue (their records clear).
+        requeueNoMatch()
+        saveAttempts()
+        if (gateOpen()) ensurePipeline()
+    }
+
+    /**
+     * Alpha.60 — re-queue every NoMatch game (its record clears,
+     * so the matcher runs again): returns how many re-queued.
+     * Called when the index changes, and on a manual refresh even
+     * when it has not.
+     */
+    private fun requeueNoMatch(): Int {
+        var count = 0
         for ((shaKey, state) in _covers.value) {
             if (state is CoverState.NoMatch && knownGames.containsKey(shaKey)) {
                 attempts.clear(shaKey)
                 publish(shaKey, CoverState.Missing)
+                count++
             }
         }
-        saveAttempts()
-        if (gateOpen()) ensurePipeline()
+        return count
     }
 
     private fun failRefresh(reason: String) {
@@ -780,7 +827,7 @@ class CoverRepository(
      * failure writes nothing at all.
      */
     private suspend fun processGame(game: CoverGame, index: List<Thumbnails.IndexedArt>) {
-        val fileName = Thumbnails.resolveArtFile(game.stem, game.headerTitle, index)
+        val fileName = Thumbnails.resolveArtFile(game.stem, game.innerStem, game.headerTitle, index)
         if (fileName == null) {
             attempts.recordNoMatch(game.sha, currentIndexSha, System.currentTimeMillis())
             saveAttempts()

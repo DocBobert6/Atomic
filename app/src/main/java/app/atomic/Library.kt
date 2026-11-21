@@ -4,7 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +22,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -282,11 +284,31 @@ data class GameEntry(
      * header-only matching until re-imported.
      */
     val sourceName: String = "",
+    /**
+     * Alpha.60 — the .gba entry's name inside the zip at import,
+     * preserved in the preset so the cover matcher can try it as
+     * a second stem when the zip itself is named after the set.
+     * "" = not a zip, or the game predates this build.
+     */
+    val innerName: String = "",
 ) {
     // No body: the fields above are the whole entry. The braces
     // exist so the pure-test runner's brace-matching extractor can
     // find the end of this declaration (alpha.29 lesson: a brace-less
     // declaration swallows the following one).
+}
+
+/**
+ * Alpha.60 — the cover matcher's stems for a game: the outer
+ * filename stem first, the name inside the zip second (null when
+ * there is none, or it is the same stem — no double work). Pure,
+ * so the stem rule pins in plain JVM tests.
+ */
+internal fun coverStems(entry: GameEntry): Pair<String, String?> {
+    val stem = entry.sourceName.substringBeforeLast('.', entry.sourceName)
+    val inner = entry.innerName.substringBeforeLast('.', entry.innerName)
+        .takeIf { it.isNotEmpty() && it != stem }
+    return stem to inner
 }
 
 /** Why an import was rejected — every failure path reports one of
@@ -377,7 +399,13 @@ internal fun readCapped(input: InputStream, cap: Int): ByteArray? {
  * file, validates the header, and copies valid ROMs into games/.
  * A .zip is opened and its first .gba entry is used.
  */
-class LibraryRepository(private val store: AtomicStore) {
+class LibraryRepository(
+    private val store: AtomicStore,
+    // Alpha.60 — called with the game's SHA after a successful
+    // (re-)import, so the host can clear that game's cover-attempt
+    // record. Null when the repository never imports (GameScreen).
+    private val onGameImported: ((String) -> Unit)? = null,
+) {
     companion object {
         /**
          * Largest importable ROM, in bytes. A real GBA ROM is at
@@ -431,6 +459,9 @@ class LibraryRepository(private val store: AtomicStore) {
                 // Alpha.56: the cover matcher reads the preserved
                 // filename stem from the same preset.
                 sourceName = preset.sourceName,
+                // Alpha.60: the matcher also tries the name inside
+                // the zip, when the zip itself is named after the set.
+                innerName = preset.innerName,
             )
         }.onFailure { e ->
             ImportTrace.add(
@@ -451,8 +482,9 @@ class LibraryRepository(private val store: AtomicStore) {
                 "zip=${fileName.endsWith(".zip", ignoreCase = true)}",
         )
         store.ensureDirs()
-        val bytes = when (val read = readRomBytes(fileName, openStream)) {
-            is RomBytes.Ok -> read.bytes
+        val romBytes = readRomBytes(fileName, openStream)
+        val bytes = when (romBytes) {
+            is RomBytes.Ok -> romBytes.bytes
             RomBytes.StreamUnavailable -> {
                 ImportTrace.add("IMPORT", "result: Rejected STREAM_UNAVAILABLE")
                 return ImportResult.Rejected(ImportFailure.STREAM_UNAVAILABLE)
@@ -470,6 +502,9 @@ class LibraryRepository(private val store: AtomicStore) {
             }
         }
         ImportTrace.add("IMPORT", "bytes read: ${bytes.size}")
+        // Alpha.60 — the .gba entry's name inside the zip ("" for a
+        // plain .gba): a second stem for the cover matcher.
+        val innerName = (romBytes as? RomBytes.Ok)?.innerName.orEmpty()
         if (bytes.size < RomHeader.HEADER_SIZE) {
             ImportTrace.add(
                 "IMPORT",
@@ -527,7 +562,9 @@ class LibraryRepository(private val store: AtomicStore) {
             // the user's other preset choices and only refreshes
             // the detection + stem. A preset write failure never
             // fails the import (same rule as alpha.55).
-            preset.copy(mp2kHookAddress = mp2kHookAddress, sourceName = fileName),
+            // Alpha.60: the name inside the zip is preserved too,
+            // as a second stem for the cover matcher.
+            preset.copy(mp2kHookAddress = mp2kHookAddress, sourceName = fileName, innerName = innerName),
         )
         val mp2kNote = if (mp2kHookAddress != null) {
             "detected, hook=0x${mp2kHookAddress.toString(16)}"
@@ -536,6 +573,12 @@ class LibraryRepository(private val store: AtomicStore) {
         } + if (!presetSaved) " (preset save failed)" else ""
         ImportTrace.add("IMPORT", "mp2k: $mp2kNote")
         ImportTrace.add("IMPORT", "result: Added '$title'")
+        // Alpha.60 — a re-import clears this game's cover-attempt
+        // record (via the host's hook), so the matcher runs again
+        // with the new stem instead of republishing the old
+        // NoMatch verdict. The hook is optional: GameScreen builds
+        // a repository that never imports, so it passes none.
+        onGameImported?.invoke(sha)
         return ImportResult.Added(
             GameEntry(
                 sha = sha,
@@ -544,6 +587,7 @@ class LibraryRepository(private val store: AtomicStore) {
                 lastPlayedMillis = 0L,
                 mp2kDetected = mp2kHookAddress != null,
                 sourceName = fileName,
+                innerName = innerName,
             ),
         )
     }
@@ -682,7 +726,7 @@ class LibraryRepository(private val store: AtomicStore) {
     }
 
     private sealed interface RomBytes {
-        data class Ok(val bytes: ByteArray) : RomBytes
+        data class Ok(val bytes: ByteArray, val innerName: String? = null) : RomBytes
         data object StreamUnavailable : RomBytes
         data object EmptyZip : RomBytes
         data object TooLarge : RomBytes
@@ -717,7 +761,7 @@ class LibraryRepository(private val store: AtomicStore) {
                                     "IMPORT",
                                     "zip: using entry '${entry.name}' (${bytes.size} bytes)",
                                 )
-                                return RomBytes.Ok(bytes)
+                                return RomBytes.Ok(bytes, entry.name)
                             }
                             entry = zip.nextEntry
                         }
@@ -785,10 +829,13 @@ fun LibraryScreen(
     coverArtEnabled: Boolean = true,
     allowMobileData: Boolean = false,
     onPickCustomCover: (GameEntry) -> Unit = {},
+    // Alpha.60 — the long-press menu's "Move controls": launch
+    // the game with the layout editor open (MainActivity pushes
+    // Player with startInEditor).
+    onMoveControls: (GameEntry) -> Unit = {},
 ) {
     var games by remember { mutableStateOf<List<GameEntry>>(emptyList()) }
     var pendingRemove by remember { mutableStateOf<GameEntry?>(null) }
-    var coverDialogGame by remember { mutableStateOf<GameEntry?>(null) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val covers by coverRepository.covers.collectAsState()
@@ -817,9 +864,11 @@ fun LibraryScreen(
     LaunchedEffect(games) {
         coverRepository.setGames(
             games.map { entry ->
+                val (stem, innerStem) = coverStems(entry)
                 CoverGame(
                     sha = entry.sha,
-                    stem = entry.sourceName.substringBeforeLast('.', entry.sourceName),
+                    stem = stem,
+                    innerStem = innerStem,
                     headerTitle = entry.title,
                 )
             },
@@ -845,9 +894,11 @@ fun LibraryScreen(
     // index + gate + games. Auto-hides after 4 s unless fetching,
     // a failure, or a Missing game.
     val coverGames = games.map { entry ->
+        val (stem, innerStem) = coverStems(entry)
         CoverGame(
             sha = entry.sha,
-            stem = entry.sourceName.substringBeforeLast('.', entry.sourceName),
+            stem = stem,
+            innerStem = innerStem,
             headerTitle = entry.title,
         )
     }
@@ -917,7 +968,9 @@ fun LibraryScreen(
                     onPlay(entry)
                 },
                 onRemove = { entry -> pendingRemove = entry },
-                onCoverTap = { entry -> coverDialogGame = entry },
+                onSetCustomCover = { entry -> onPickCustomCover(entry) },
+                onRemoveCustomCover = { entry -> coverRepository.removeCustomCover(entry.sha) },
+                onMoveControls = { entry -> onMoveControls(entry) },
                 onRetryCover = { entry -> scope.launch { coverRepository.retryGame(entry.sha) } },
                 onCoverShown = { sha -> coverRepository.markShown(sha) },
             )
@@ -933,48 +986,6 @@ fun LibraryScreen(
                 refresh()
             },
             onDismiss = { pendingRemove = null },
-        )
-    }
-
-    // Alpha.56 — tapping a tile's cover area offers the custom
-    // cover: set one (photo picker), or remove it and fall back
-    // to the fetched art.
-    coverDialogGame?.let { entry ->
-        val hasCustom = customCovers.contains(entry.sha)
-        AlertDialog(
-            onDismissRequest = { coverDialogGame = null },
-            title = { Text("Cover for ${entry.title}", color = AtomicColors.onBackground) },
-            text = {
-                Text(
-                    if (hasCustom) "This game has a custom cover. Set a new one, or remove it to go back to the fetched box art."
-                    else "Set your own cover for this game, or keep the fetched box art.",
-                    color = AtomicColors.onSurface,
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    coverDialogGame = null
-                    onPickCustomCover(entry)
-                }) {
-                    Text("Set custom cover", color = AtomicColors.indigo)
-                }
-            },
-            dismissButton = {
-                Row {
-                    if (hasCustom) {
-                        TextButton(onClick = {
-                            coverDialogGame = null
-                            scope.launch { coverRepository.removeCustomCover(entry.sha) }
-                        }) {
-                            Text("Remove custom cover", color = AtomicColors.onBackground)
-                        }
-                    }
-                    TextButton(onClick = { coverDialogGame = null }) {
-                        Text("Cancel", color = AtomicColors.onBackground)
-                    }
-                }
-            },
-            containerColor = AtomicColors.surface,
         )
     }
 }
@@ -1059,7 +1070,9 @@ private fun CartridgeTray(
     store: AtomicStore,
     onPlay: (GameEntry) -> Unit,
     onRemove: (GameEntry) -> Unit,
-    onCoverTap: (GameEntry) -> Unit,
+    onSetCustomCover: (GameEntry) -> Unit,
+    onRemoveCustomCover: (GameEntry) -> Unit,
+    onMoveControls: (GameEntry) -> Unit,
     onRetryCover: (GameEntry) -> Unit,
     onCoverShown: (String) -> Unit,
 ) {
@@ -1075,7 +1088,9 @@ private fun CartridgeTray(
                 customCoverFile = store.customCoverFile(game.sha),
                 onPlay = { onPlay(game) },
                 onRemove = { onRemove(game) },
-                onCoverTap = { onCoverTap(game) },
+                onSetCustomCover = { onSetCustomCover(game) },
+                onRemoveCustomCover = { onRemoveCustomCover(game) },
+                onMoveControls = { onMoveControls(game) },
                 onRetryCover = { onRetryCover(game) },
                 onCoverShown = onCoverShown,
             )
@@ -1089,9 +1104,10 @@ private fun CartridgeTray(
  * set), the art area shows the real box art with ContentScale.Fit
  * on the charcoal background — letterboxed, never cropped, never a
  * taller box. The generated label stays as the placeholder while
- * Loading / Missing / NoMatch / Failed. The MP2K dot stays exactly
- * where it is. Tapping the cover area offers the custom cover;
- * a Failed tile carries its own Retry on the tile.
+ * Loading / Missing / NoMatch / Failed. Alpha.60: a tap anywhere
+ * on the tile launches the game; a long-press pops the menu (set /
+ * remove custom cover, retry a failed download, move controls).
+ * The MP2K mark is a tiny music note, top-right of the art area.
  */
 @Composable
 private fun CartridgeCard(
@@ -1101,7 +1117,9 @@ private fun CartridgeCard(
     customCoverFile: File,
     onPlay: () -> Unit,
     onRemove: () -> Unit,
-    onCoverTap: () -> Unit,
+    onSetCustomCover: () -> Unit,
+    onRemoveCustomCover: () -> Unit,
+    onMoveControls: () -> Unit,
     onRetryCover: () -> Unit,
     onCoverShown: (String) -> Unit,
 ) {
@@ -1120,12 +1138,17 @@ private fun CartridgeCard(
     if (coverBitmap != null && !hasCustomCover && coverState is CoverState.Ready) {
         LaunchedEffect(coverPath) { onCoverShown(game.sha) }
     }
+    // Alpha.60 — one gesture handler for the whole tile: a tap
+    // anywhere launches the game, a long-press pops the menu. The
+    // "Remove" button below keeps its own clickable, and the
+    // long-press menu holds the cover actions + Move controls.
+    var menuExpanded by remember { mutableStateOf(false) }
     Column(
         modifier = Modifier
             .width(216.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(AtomicColors.surface)
-            .clickable(onClick = onPlay)
+            .combinedClickable(onClick = onPlay, onLongClick = { menuExpanded = true })
             .padding(12.dp),
     ) {
         Box(
@@ -1133,8 +1156,7 @@ private fun CartridgeCard(
                 .fillMaxWidth()
                 .height(144.dp)
                 .clip(RoundedCornerShape(8.dp))
-                .background(AtomicColors.charcoal)
-                .clickable(onClick = onCoverTap),
+                .background(AtomicColors.charcoal),
             contentAlignment = Alignment.Center,
         ) {
             if (coverBitmap != null) {
@@ -1171,27 +1193,24 @@ private fun CartridgeCard(
                     )
                 }
             }
-            // Alpha.56 (decision 4): a Failed tile carries its own
-            // retry affordance, on the tile — the status line's
-            // Retry text is not the only path.
-            if (coverState is CoverState.Failed) {
-                TextButton(
-                    onClick = onRetryCover,
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                ) {
-                    Text("Retry", color = AtomicColors.onBackground, fontSize = 13.sp)
-                }
-            }
-            // Alpha.55: a very small mark on the tile of a
-            // detected MP2K game only — an 8 dp dot, top-right
-            // of the art area. Nothing on any other game.
+            // Alpha.60 — the on-tile Retry is gone: a Failed tile's
+            // retry lives in the long-press menu (and the status
+            // line's Retry stays). The art area is a pure launch
+            // surface now; a button sitting on it is visual noise
+            // and a mis-tap target.
+            // Alpha.60 (decision 10): a tiny music note on the tile
+            // of a detected MP2K game only — same spot and
+            // condition as the 8 dp dot it replaces, indigo, very
+            // small. A plain element with no handler, so taps on
+            // it launch the game like everywhere else on the tile.
             if (game.mp2kDetected) {
-                Box(
+                Text(
+                    "♪",
+                    color = AtomicColors.indigo,
+                    fontSize = 12.sp,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(8.dp)
-                        .size(8.dp)
-                        .background(AtomicColors.indigo, RoundedCornerShape(4.dp)),
+                        .padding(8.dp),
                 )
             }
         }
@@ -1213,6 +1232,50 @@ private fun CartridgeCard(
         Spacer(Modifier.height(8.dp))
         TextButton(onClick = onRemove) {
             Text("Remove", color = AtomicColors.muted, fontSize = 13.sp)
+        }
+        // Alpha.60 — the long-press menu, anchored to the tile.
+        // "Set custom cover" always; "Remove custom cover" only
+        // when one exists; "Retry cover download" only on a Failed
+        // tile; "Move controls" launches the game with the layout
+        // editor open. The MP2K switch, Remove game, and per-game
+        // picture settings stay out (pause menu / visible button /
+        // none since the lock-in).
+        DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
+        ) {
+            DropdownMenuItem(
+                text = { Text("Set custom cover", color = AtomicColors.onBackground) },
+                onClick = {
+                    menuExpanded = false
+                    onSetCustomCover()
+                },
+            )
+            if (hasCustomCover) {
+                DropdownMenuItem(
+                    text = { Text("Remove custom cover", color = AtomicColors.onBackground) },
+                    onClick = {
+                        menuExpanded = false
+                        onRemoveCustomCover()
+                    },
+                )
+            }
+            if (coverState is CoverState.Failed) {
+                DropdownMenuItem(
+                    text = { Text("Retry cover download", color = AtomicColors.onBackground) },
+                    onClick = {
+                        menuExpanded = false
+                        onRetryCover()
+                    },
+                )
+            }
+            DropdownMenuItem(
+                text = { Text("Move controls", color = AtomicColors.onBackground) },
+                onClick = {
+                    menuExpanded = false
+                    onMoveControls()
+                },
+            )
         }
     }
 }

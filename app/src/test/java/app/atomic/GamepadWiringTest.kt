@@ -9,8 +9,9 @@ import org.junit.Test
 // source in the style of BackGapTest / SaveStatesTest: the pure
 // runner copies the real sources next to the compiled tests as
 // .txt. The Compose behaviour itself is CI-gated; the device gate
-// is Robert's (pair a pad, play; pick a default layout, open
-// another game).
+// is Robert's (pair a pad, play; edit the default layout, open
+// another game). Alpha.60: the picker is gone — the default layout
+// is its own file, edited directly from Settings.
 // SPDX-License-Identifier: GPL-3.0-or-later
 class GamepadWiringTest {
 
@@ -51,27 +52,33 @@ class GamepadWiringTest {
     }
 
     @Test
-    fun `player resolves layouts from the stored default key`() {
+    fun `player resolves layouts from the factory default key`() {
         val src = source("GameScreen.kt")
         assertTrue(src.contains("loadForGame(entry.sha, defaultLayoutKey)"))
         assertTrue(src.contains("loadEffectiveDefault(defaultLayoutKey)"))
+        assertTrue(src.contains("val defaultLayoutKey = ControlSettings.DEFAULT_LAYOUT_FACTORY"))
     }
 
     @Test
-    fun `store resolves the default key without a snapshot copy`() {
+    fun `store resolves the factory key through the default file`() {
         val src = source("ControlLayoutStore.kt")
         assertTrue(src.contains("fun loadEffectiveDefault(defaultKey: String): ControlLayout"))
         assertTrue(src.contains("fun loadForGame(base: String, defaultKey: String): ControlLayout"))
+        assertTrue(src.contains("if (defaultKey == ControlSettings.DEFAULT_LAYOUT_FACTORY) loadDefault()"))
     }
 
     @Test
-    fun `settings carries the default layout key and picker`() {
+    fun `settings edits the default layout file, with no picker`() {
         val src = source("Settings.kt")
-        assertTrue(src.contains("KEY_DEFAULT_LAYOUT"))
-        assertTrue(src.contains("DEFAULT_DEFAULT_LAYOUT"))
-        assertTrue(src.contains("var defaultLayout: String"))
         assertTrue(src.contains("\"Default layout\""))
-        assertTrue(src.contains("settings.defaultLayout = option.key"))
-        assertTrue(src.contains("defaultLayout = settings.defaultLayout"))
+        assertTrue(src.contains("\"Edit default layout\""))
+        assertTrue(src.contains("\"Factory default\""))
+        assertTrue(src.contains("layoutStore.saveDefault(newLayout)"))
+        assertTrue(src.contains("layoutStore.clearOverride(layoutStore.defaultBase())"))
+        assertTrue(src.contains("layoutStore.hasDefault()"))
+        assertTrue(!src.contains("KEY_DEFAULT_LAYOUT"))
+        assertTrue(!src.contains("DEFAULT_DEFAULT_LAYOUT"))
+        assertTrue(!src.contains("defaultLayoutOptions"))
+        assertTrue(!src.contains("settings.defaultLayout"))
     }
 }

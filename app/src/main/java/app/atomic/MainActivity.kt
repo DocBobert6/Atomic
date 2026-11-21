@@ -59,7 +59,14 @@ import kotlinx.coroutines.delay
 
 sealed interface AtomicScreen {
     data object Library : AtomicScreen
-    data class Player(val entry: GameEntry) : AtomicScreen
+    /**
+     * Alpha.60 — [startInEditor] launches the game with the
+     * layout editor open (the library long-press menu's "Move
+     * controls"). It is transient: the nav key carries only the
+     * SHA, so a restored stack reopens the game without the
+     * editor — the editor is a UI state, not a destination.
+     */
+    data class Player(val entry: GameEntry, val startInEditor: Boolean = false) : AtomicScreen
     data object Settings : AtomicScreen
     data object Licences : AtomicScreen
     data object Developer : AtomicScreen
@@ -248,7 +255,6 @@ class MainActivity : ComponentActivity() {
                 if (savedInstanceState == null) "null (fresh)" else "present (recreated)",
         )
         store = AtomicStore(filesDir)
-        repository = LibraryRepository(store)
         // Alpha.56 — the cover repository, created once from the
         // bundled index snapshot in the APK assets. The decode is
         // the real Bitmap decode (never a magic-bytes-only check),
@@ -269,6 +275,11 @@ class MainActivity : ComponentActivity() {
             decode = { bytes -> decodeCoverBytes(bytes) != null },
             reencodePng512 = ::reencodeCoverPng512,
         )
+        // Alpha.60 — the import hook: a re-import clears that
+        // game's cover-attempt record, so the matcher runs again
+        // with the new stem. The repository is built after the
+        // cover repository for exactly this reason.
+        repository = LibraryRepository(store) { sha -> coverRepository.clearAttempt(sha) }
         // Registered in onCreate, in a fixed order, so the keys are
         // stable across recreation and a pending picker result is
         // always delivered to these callbacks.
@@ -592,6 +603,7 @@ private fun AtomicApp(
             LibraryScreen(
                 repository = repository,
                 onPlay = { entry -> push(AtomicScreen.Player(entry)) },
+                onMoveControls = { entry -> push(AtomicScreen.Player(entry, startInEditor = true)) },
                 onOpenSettings = { push(AtomicScreen.Settings) },
                 onOpenLicences = { push(AtomicScreen.Licences) },
                 onAddGame = onAddGame,
@@ -609,6 +621,7 @@ private fun AtomicApp(
             entry = screen.entry,
             store = store,
             onExit = { pop() },
+            startInEditor = screen.startInEditor,
             modifier = Modifier.fillMaxSize(),
         )
         AtomicScreen.Settings -> {
@@ -621,7 +634,6 @@ private fun AtomicApp(
                 onBack = { pop() },
                 modifier = Modifier.fillMaxSize(),
                 coverRepository = coverRepository,
-                repository = repository,
             )
         }
         AtomicScreen.Licences -> {

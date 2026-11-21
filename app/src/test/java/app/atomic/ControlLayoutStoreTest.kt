@@ -74,10 +74,36 @@ class ControlLayoutStoreTest {
     // "Default layout"): the effective default is the factory
     // layout for "factory", the named game's saved layout for a
     // SHA, and the factory layout again when that game is gone.
+    // Alpha.60: "factory" is the customised default file when
+    // one exists, else the factory layout.
     @Test
     fun `loadEffectiveDefault factory is the factory layout`() {
         val (store, _) = freshStore()
         assertEquals(ControlLayout.DEFAULT, store.loadEffectiveDefault(ControlSettings.DEFAULT_LAYOUT_FACTORY))
+    }
+
+    @Test
+    fun `loadEffectiveDefault factory is the customised default when one exists`() {
+        val (store, _) = freshStore()
+        val custom = ControlLayout.DEFAULT.withOpacity(70)
+        store.saveDefault(custom)
+        assertTrue(store.hasDefault())
+        assertEquals(custom, store.loadEffectiveDefault(ControlSettings.DEFAULT_LAYOUT_FACTORY))
+        store.clearOverride(store.defaultBase())
+        assertFalse(store.hasDefault())
+        assertEquals(ControlLayout.DEFAULT, store.loadEffectiveDefault(ControlSettings.DEFAULT_LAYOUT_FACTORY))
+    }
+
+    @Test
+    fun `loadForGame without a per-game file uses the customised default`() {
+        val (store, _) = freshStore()
+        val defaultLayout = ControlLayout.DEFAULT.withOpacity(55)
+        store.saveDefault(defaultLayout)
+        assertEquals(defaultLayout, store.loadForGame("abc", ControlSettings.DEFAULT_LAYOUT_FACTORY))
+        // A per-game file still wins.
+        val gameLayout = ControlLayout.DEFAULT.withOpacity(80)
+        store.save("abc", gameLayout)
+        assertEquals(gameLayout, store.loadForGame("abc", ControlSettings.DEFAULT_LAYOUT_FACTORY))
     }
 
     @Test
@@ -123,6 +149,32 @@ class ControlLayoutStoreTest {
         store.setLeftControlOverride("abc", null)
         assertNull(store.leftControlOverride("abc"))
         assertEquals(30, store.stickDeadZoneOverridePct("abc"))
+    }
+
+    @Test
+    fun `default sidecars are the middle tier between per-game and global`() {
+        val (store, _) = freshStore()
+        store.setLeftControlOverride(store.defaultBase(), LeftControl.STICK)
+        store.setStickDeadZoneOverridePct(store.defaultBase(), 30)
+        store.setProportionalSteeringOverride(store.defaultBase(), true)
+        // No per-game override: the default tier beats the global.
+        assertEquals(LeftControl.STICK, store.resolvedLeftControl("xyz", LeftControl.DPAD))
+        assertEquals(30, store.resolvedStickDeadZonePct("xyz", 22))
+        assertEquals(true, store.resolvedProportionalSteering("xyz", false))
+        // A per-game override still wins over the default tier.
+        store.setLeftControlOverride("xyz", LeftControl.DPAD)
+        store.setStickDeadZoneOverridePct("xyz", 40)
+        store.setProportionalSteeringOverride("xyz", false)
+        assertEquals(LeftControl.DPAD, store.resolvedLeftControl("xyz", LeftControl.DPAD))
+        assertEquals(40, store.resolvedStickDeadZonePct("xyz", 22))
+        assertEquals(false, store.resolvedProportionalSteering("xyz", false))
+        // Clearing the per-game override falls back to the default tier.
+        store.setLeftControlOverride("xyz", null)
+        store.setStickDeadZoneOverridePct("xyz", null)
+        store.setProportionalSteeringOverride("xyz", null)
+        assertEquals(LeftControl.STICK, store.resolvedLeftControl("xyz", LeftControl.DPAD))
+        assertEquals(30, store.resolvedStickDeadZonePct("xyz", 22))
+        assertEquals(true, store.resolvedProportionalSteering("xyz", false))
     }
 
     @Test

@@ -352,6 +352,10 @@ fun GameScreen(
     entry: GameEntry,
     store: AtomicStore,
     onExit: () -> Unit,
+    // Alpha.60 — launch with the layout editor open (the library
+    // long-press menu's "Move controls"). Transient: a restored
+    // stack reopens the game without the editor.
+    startInEditor: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current.applicationContext
@@ -395,9 +399,11 @@ fun GameScreen(
     // so the overlay reflects a committed edit immediately.
     val settingsStore = remember { SettingsStore(context) }
     val layoutStore = remember { ControlLayoutStore(File(context.filesDir, "control-layouts")) }
-    // Alpha.57 — the default-layout key, resolved once per game
-    // with the other per-game snapshots above.
-    val defaultLayoutKey = remember(entry) { settingsStore.defaultLayout }
+    // Alpha.60 — the default-layout key is the constant "factory"
+    // now: the stored SHA-pointer mechanism is gone, and
+    // loadEffectiveDefault("factory") means the customised default
+    // file when one exists, else the factory layout.
+    val defaultLayoutKey = ControlSettings.DEFAULT_LAYOUT_FACTORY
     var layout by remember(entry) { mutableStateOf(layoutStore.loadForGame(entry.sha, defaultLayoutKey)) }
     var leftControl by remember(entry) {
         mutableStateOf(layoutStore.resolvedLeftControl(entry.sha, settingsStore.leftControl))
@@ -430,7 +436,7 @@ fun GameScreen(
     var ffHeld by remember { mutableStateOf(false) }
     var slowOn by remember { mutableStateOf(false) }
     var rewinding by remember { mutableStateOf(false) }
-    var showEditor by remember { mutableStateOf(false) }
+    var showEditor by remember { mutableStateOf(startInEditor) }
 
     // Alpha.51 — the save/load slot picker, shown in place of the
     // pause menu's action buttons. Null means the menu itself.

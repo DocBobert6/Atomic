@@ -106,9 +106,11 @@ object Thumbnails {
 
     /**
      * The box-art filename for a game, from the folder index, or
-     * null when nothing in the index matches. The filename stem
-     * is tried first (it is usually the full No-Intro name), then
-     * the ROM header title (abbreviated by the hardware).
+     * null when nothing in the index matches. The filename stems
+     * are tried first (they are usually the full No-Intro name) —
+     * the outer name, then the name inside the zip (alpha.60: a
+     * zip named after the set still matches by the game inside
+     * it) — then the ROM header title (abbreviated by the hardware).
      *
      * Denylist (the only deviation from Poing — see the file
      * header): a header-only match that lands on one of the two
@@ -117,10 +119,12 @@ object Thumbnails {
      */
     fun resolveArtFile(
         fileNameStem: String?,
+        innerStem: String?,
         headerTitle: String?,
         index: List<IndexedArt>,
     ): String? {
         fileNameStem?.let { matchArtFile(it, index)?.let { found -> return found } }
+        innerStem?.let { matchArtFile(it, index)?.let { found -> return found } }
         headerTitle?.let { header ->
             matchArtFile(header, index)?.let { found ->
                 if (HEADER_DENYLIST[normalizeTitle(header)] == found) return null

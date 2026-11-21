@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -92,7 +93,6 @@ object ControlSettings {
     const val KEY_RACING_GLOBAL = "racing_global"
     const val KEY_EDITOR_SNAP = "editor_snap"
     const val KEY_EDITOR_TOGETHER = "editor_together"
-    const val KEY_DEFAULT_LAYOUT = "default_layout"
 
     const val DEFAULT_HAPTICS_ENABLED = true
     const val DEFAULT_HAPTIC_STRENGTH = 100
@@ -108,7 +108,6 @@ object ControlSettings {
     const val DEFAULT_EDITOR_TOGETHER = true
     /** The factory layout, as a default-layout key (alpha.57). */
     const val DEFAULT_LAYOUT_FACTORY = "factory"
-    const val DEFAULT_DEFAULT_LAYOUT = "factory"
 
     /** Every control key, mapped to its factory default. The reset iterates this map. */
     val RESET_VALUES: Map<String, Any> = mapOf(
@@ -124,36 +123,10 @@ object ControlSettings {
         KEY_RACING_GLOBAL to DEFAULT_RACING_GLOBAL,
         KEY_EDITOR_SNAP to DEFAULT_EDITOR_SNAP,
         KEY_EDITOR_TOGETHER to DEFAULT_EDITOR_TOGETHER,
-        KEY_DEFAULT_LAYOUT to DEFAULT_DEFAULT_LAYOUT,
     )
 
     /** A stored FF speed (2, 3 or 4) as a PlaySpeed; anything else is normal speed. */
     fun ffSpeedFromStored(stored: Int): PlaySpeed = PlaySpeed.fromMultiplier(stored)
-}
-
-/** One entry of the Default layout picker (alpha.57): the stored key and its label. */
-internal data class DefaultLayoutOption(val key: String, val label: String) {}
-
-/**
- * Alpha.57 — the Default layout picker options: "Factory default"
- * first, then one entry per game that has a saved layout, in title
- * order. The key is the value stored under KEY_DEFAULT_LAYOUT:
- * "factory" or the game's SHA. Pure, so the picker behaviour pins
- * in plain JVM tests.
- */
-internal fun defaultLayoutOptions(
-    games: List<GameEntry>,
-    hasSavedLayout: (String) -> Boolean,
-): List<DefaultLayoutOption> {
-    val options = mutableListOf(
-        DefaultLayoutOption(ControlSettings.DEFAULT_LAYOUT_FACTORY, "Factory default"),
-    )
-    for (game in games.sortedBy { it.title.lowercase() }) {
-        if (hasSavedLayout(game.sha)) {
-            options.add(DefaultLayoutOption(game.sha, game.title))
-        }
-    }
-    return options
 }
 
 /** Global settings, backed by SharedPreferences.
@@ -390,19 +363,6 @@ class SettingsStore(context: Context) {
         set(value) = prefs.edit().putBoolean(ControlSettings.KEY_EDITOR_TOGETHER, value).apply()
 
     /**
-     * The default overlay control layout (alpha.57): "factory" for
-     * the factory layout, or the SHA of a game whose saved layout
-     * is the default for games with no saved layout of their own.
-     * The layout itself is read from that game's file at game
-     * start, so a later edit to the source game flows through.
-     * Default "factory".
-     */
-    var defaultLayout: String
-        get() = prefs.getString(ControlSettings.KEY_DEFAULT_LAYOUT, ControlSettings.DEFAULT_DEFAULT_LAYOUT)
-            ?: ControlSettings.DEFAULT_DEFAULT_LAYOUT
-        set(value) = prefs.edit().putString(ControlSettings.KEY_DEFAULT_LAYOUT, value).apply()
-
-    /**
      * Reset every overlay control setting to its factory default
      * (audit bug 8). Iterates [ControlSettings.RESET_VALUES], so
      * no field can be silently omitted — the map is the reset.
@@ -475,9 +435,6 @@ fun SettingsScreen(
     // Alpha.56 — the app-scoped cover repository, for the Cover
     // art section's index state and manual refresh.
     coverRepository: CoverRepository,
-    // Alpha.57 — the library repository, for the Default layout
-    // picker: the games that have a saved layout to pick from.
-    repository: LibraryRepository,
 ) {
     val context = LocalContext.current
     val settings = remember { SettingsStore(context.applicationContext) }
@@ -525,27 +482,17 @@ fun SettingsScreen(
     var slowVisible by remember { mutableStateOf(settings.slowVisible) }
     var rewindVisible by remember { mutableStateOf(settings.rewindVisible) }
     var racingGlobal by remember { mutableStateOf(settings.racingGlobal) }
-    // Alpha.57 — the default overlay layout: snapshot at screen
-    // open, like the other control settings. The picker options
-    // come from the library (games with a saved layout) and the
-    // layout store; a pick writes through immediately and applies
-    // on the next game launch.
-    var defaultLayout by remember { mutableStateOf(settings.defaultLayout) }
+    // Alpha.60 — the default overlay layout lives in its own
+    // file now (ControlLayoutStore's "default" base), edited
+    // directly from this screen. No stored key, no picker.
+    var editingDefaultLayout by remember { mutableStateOf(false) }
     val layoutStore = remember { ControlLayoutStore(File(context.applicationContext.filesDir, "control-layouts")) }
-    val games = remember { repository.listGames() }
-    val defaultLayoutOptionsList = remember(games) { defaultLayoutOptions(games, layoutStore::hasOverride) }
-    // The stored SHA may name a game that was deleted or whose
-    // layout was cleared since: the picker then shows "Factory
-    // default" as selected (the resolution degrades to factory
-    // too), and the key is overwritten on the next pick.
-    val selectedDefaultLayout =
-        if (defaultLayoutOptionsList.any { it.key == defaultLayout }) defaultLayout
-        else ControlSettings.DEFAULT_LAYOUT_FACTORY
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(AtomicColors.charcoal)
+            .statusBarsPadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp, vertical = 16.dp),
     ) {
@@ -955,25 +902,42 @@ fun SettingsScreen(
             modifier = Modifier.padding(top = 12.dp, bottom = 8.dp),
         )
         Text(
-            "The layout for games with no saved layout of their own. Pick the factory layout, or copy a layout you already saved for a game.",
+            "The layout for games with no saved layout of their own. Arrange it however you like; per-game adjustments stay in the pause menu's Move controls.",
             color = AtomicColors.muted,
             fontSize = 13.sp,
             modifier = Modifier.padding(bottom = 8.dp),
         )
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (option in defaultLayoutOptionsList) {
-                Button(
-                    onClick = {
-                        defaultLayout = option.key
-                        settings.defaultLayout = option.key
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (option.key == selectedDefaultLayout) AtomicColors.indigo else AtomicColors.surfaceHigh,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(option.label, color = Color.White, modifier = Modifier.fillMaxWidth())
-                }
+        Text(
+            if (layoutStore.hasDefault()) "In effect: your custom default layout."
+            else "In effect: the factory layout.",
+            color = AtomicColors.muted,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Button(
+                onClick = { editingDefaultLayout = true },
+                colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.indigo),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("Edit default layout", color = Color.White)
+            }
+            Button(
+                onClick = {
+                    // Factory default is the baseline/reset: the
+                    // whole customised default goes (the layout
+                    // file AND its sidecar overrides), so the
+                    // factory layout applies again.
+                    layoutStore.clearOverride(layoutStore.defaultBase())
+                    notice = "Factory layout restored — games with no saved layout will use it."
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.surfaceHigh),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("Factory default", color = Color.White)
             }
         }
         Row(
@@ -998,7 +962,6 @@ fun SettingsScreen(
                 slowVisible = settings.slowVisible
                 rewindVisible = settings.rewindVisible
                 racingGlobal = settings.racingGlobal
-                defaultLayout = settings.defaultLayout
                 notice = "Controls reset to defaults"
             }) {
                 Text("Reset controls", color = AtomicColors.indigo)
@@ -1111,6 +1074,58 @@ fun SettingsScreen(
             Text(text, color = AtomicColors.muted, fontSize = 14.sp)
         }
     }
+    // Alpha.60 — the default-layout editor, overlaid on the
+    // Settings screen like the in-game Move-controls editor.
+    // It edits the "default" base file directly: the layout
+    // editor's own (single-game) machinery is reused, with the
+    // default base as the base — sidecar drafts land on the
+    // default sidecar files, and Done commits the default file.
+    // Draft-until-Done: nothing is written until Done commits
+    // it; Back discards the draft. The editor's BackHandler
+    // (composed after MainActivity's) wins while it is open,
+    // so the device back button closes it instead of leaving
+    // Settings.
+    if (editingDefaultLayout) {
+        LayoutEditor(
+            initial = layoutStore.loadDefault(),
+            held = HeldInput(),
+            onInputChanged = {},
+            onControlDown = {},
+            leftControlDefault = settings.leftControl,
+            leftControlOverride = layoutStore.leftControlOverride(layoutStore.defaultBase()),
+            deadZoneDefaultPct = settings.stickDeadZonePct,
+            deadZoneOverridePct = layoutStore.stickDeadZoneOverridePct(layoutStore.defaultBase()),
+            steeringDefault = settings.proportionalSteering,
+            steeringOverride = layoutStore.proportionalSteeringOverride(layoutStore.defaultBase()),
+            ffVisible = settings.ffVisible,
+            slowVisible = settings.slowVisible,
+            rewindVisible = settings.rewindVisible,
+            snapOnInitial = settings.editorSnap,
+            togetherInitial = settings.editorTogether,
+            onSnapChanged = { settings.editorSnap = it },
+            onTogetherChanged = { settings.editorTogether = it },
+            onDone = { newLayout, newLeft, newDeadZone, newSteering ->
+                // The draft is compared against the factory
+                // layout: a draft that lands exactly on it clears
+                // the customised default instead of saving a stale
+                // copy. clearOverride also wipes the sidecars, so
+                // the sidecar writes below run AFTER it — the
+                // drafted overrides survive either branch.
+                if (layoutCommitFor(newLayout, ControlLayout.DEFAULT) == LayoutCommit.CLEAR) {
+                    layoutStore.clearOverride(layoutStore.defaultBase())
+                } else {
+                    layoutStore.saveDefault(newLayout)
+                }
+                layoutStore.setLeftControlOverride(layoutStore.defaultBase(), newLeft)
+                layoutStore.setStickDeadZoneOverridePct(layoutStore.defaultBase(), newDeadZone)
+                layoutStore.setProportionalSteeringOverride(layoutStore.defaultBase(), newSteering)
+                editingDefaultLayout = false
+                notice = "Default layout saved — games with no saved layout will use it."
+            },
+            onBack = { editingDefaultLayout = false },
+            resetLayout = ControlLayout.DEFAULT,
+        )
+    }
 }
 
 @Composable
@@ -1125,6 +1140,7 @@ fun LicencesScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
         modifier = modifier
             .fillMaxSize()
             .background(AtomicColors.charcoal)
+            .statusBarsPadding()
             .padding(horizontal = 24.dp, vertical = 16.dp),
     ) {
         SettingsTopBar(title = "Licences", onBack = onBack)
@@ -1180,6 +1196,7 @@ fun DevScreen(onBack: () -> Unit, onOpenTrace: () -> Unit, modifier: Modifier = 
         modifier = modifier
             .fillMaxSize()
             .background(AtomicColors.charcoal)
+            .statusBarsPadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp, vertical = 16.dp),
     ) {
