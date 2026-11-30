@@ -463,6 +463,14 @@ fun GameScreen(
     // instead of resuming the game.
     var slotPicker by remember { mutableStateOf<SlotPickerMode?>(null) }
 
+    // Alpha.68 — the pause menu's page: MAIN holds the five
+    // actions plus More options; MORE holds the colour profile,
+    // the cleaner-music switch (detected games only) and the
+    // report button, plus the benchmark panel. Back from MORE
+    // returns to MAIN; reopening the menu always lands on MAIN
+    // (onPauseToggle resets it on both branches below).
+    var pauseMenuPage by remember { mutableStateOf(PauseMenuPage.MAIN) }
+
     // Alpha.55 — the MP2K HLE switch: only for a game whose ROM
     // matched the MP2K engine at import (the preset carries the
     // detected hook address); null here means no switch at all.
@@ -737,12 +745,21 @@ fun GameScreen(
             // stuck behind the pause screen.
             when (playerBackAction(sessionState is SessionState.Paused)) {
                 PlayerBackAction.PAUSE -> {
+                    // Alpha.68: reopening the menu always lands
+                    // on page 1 — a More page left open by an
+                    // earlier pause must not greet the next one.
+                    pauseMenuPage = PauseMenuPage.MAIN
                     clearHeldInputs()
                     session.cancelRewind()
                     rewinding = false
                     session.pause()
                 }
-                PlayerBackAction.RESUME -> session.resume()
+                PlayerBackAction.RESUME -> {
+                    // Alpha.68: same reset on resume, so the
+                    // page can never be MORE while playing.
+                    pauseMenuPage = PauseMenuPage.MAIN
+                    session.resume()
+                }
             }
         }
     }
@@ -811,6 +828,12 @@ fun GameScreen(
     // enabled; closing the picker leaves the pause screen showing,
     // so a second Back resumes through the main handler.
     BackHandler(enabled = slotPicker != null) { slotPicker = null }
+    // Alpha.68: while the More page is open, Back returns to the
+    // main page instead of resuming the game — composed after the
+    // slot-picker handler, so it wins while enabled (the picker
+    // is never open on the More page, so the two never compete);
+    // a second Back resumes through the main handler.
+    BackHandler(enabled = pauseMenuPage == PauseMenuPage.MORE) { pauseMenuPage = PauseMenuPage.MAIN }
     val onSaveState = remember {
         { slot: Int ->
             // S10 (alpha.33): save runs on the session's state-op
@@ -937,8 +960,9 @@ fun GameScreen(
                     )
                     Spacer(Modifier.height(16.dp))
                     // Alpha.50: the pause menu, in the order
-                    // pauseMenuActions() pins. The layout editor
-                    // opens from the pause screen — the game is
+                    // pauseMenuPageActions() pins (alpha.68: two
+                    // pages, Main and More — no scroll, no cut-off).
+                    // The layout editor opens from the pause screen — the game is
                     // paused there, so the editor's draft-until-Done
                     // is safe. Back from the editor discards the
                     // draft; Done commits it. Exit to library is
@@ -952,64 +976,187 @@ fun GameScreen(
                     // the alpha.40 transient messages behave
                     // exactly as before.
                     if (slotPicker == null) {
-                        for (action in pauseMenuActions(mp2kHookAddress != null)) {
-                            val onClick = when (action) {
-                                PauseMenuAction.RESUME -> onPauseToggle
-                                PauseMenuAction.SAVE_STATE -> ({ slotPicker = SlotPickerMode.SAVE })
-                                PauseMenuAction.LOAD_STATE -> ({ slotPicker = SlotPickerMode.LOAD })
-                                // Alpha.63: the cleaner-music row is a
-                                // proper menu row now — tapping it
-                                // toggles the per-game switch, same
-                                // state and behaviour as the old
-                                // detached toggle had.
-                                PauseMenuAction.MP2K_MIX -> ({
-                                    mp2kHleEnabled = !mp2kHleEnabled
-                                    session.setMp2kHleEnabled(mp2kHleEnabled)
-                                })
-                                PauseMenuAction.MOVE_CONTROLS -> ({ showEditor = true })
-                                PauseMenuAction.EXIT_TO_LIBRARY -> onExit
+                        // Alpha.68 — two pages, no scroll: page 1
+                        // holds the five actions plus More options.
+                        // The rows are 40.dp with 8.dp spacers, so
+                        // the page fits a ~411dp landscape height
+                        // with margin (see the fit note in the
+                        // alpha.68 report). The slot picker below
+                        // keeps its two-line buttons as-is.
+                        if (pauseMenuPage == PauseMenuPage.MAIN) {
+                            for (action in pauseMenuPageActions(PauseMenuPage.MAIN, mp2kHookAddress != null)) {
+                                val onClick = when (action) {
+                                    PauseMenuAction.RESUME -> onPauseToggle
+                                    PauseMenuAction.SAVE_STATE -> ({ slotPicker = SlotPickerMode.SAVE })
+                                    PauseMenuAction.LOAD_STATE -> ({ slotPicker = SlotPickerMode.LOAD })
+                                    PauseMenuAction.MOVE_CONTROLS -> ({ showEditor = true })
+                                    PauseMenuAction.EXIT_TO_LIBRARY -> onExit
+                                    // Alpha.68: More options opens
+                                    // page 2. The other actions never
+                                    // appear on this page.
+                                    PauseMenuAction.MORE_OPTIONS -> ({ pauseMenuPage = PauseMenuPage.MORE })
+                                    else -> ({})
+                                }
+                                Button(
+                                    onClick = onClick,
+                                    modifier = Modifier.height(40.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.surfaceHigh),
+                                ) {
+                                    Text(pauseMenuLabel(action, mp2kHleEnabled), color = Color.White)
+                                }
+                                Spacer(Modifier.height(8.dp))
                             }
+                        } else {
+                            // Alpha.68 — page 2: back to the menu,
+                            // then one row per More-page action, in
+                            // the order pauseMenuPageActions pins.
+                            // The colour profile is a section, not
+                            // a button; the MP2K row is the same
+                            // toggle as before, only for detected
+                            // games; the report button is the same
+                            // PixelCopy capture, moved verbatim.
                             Button(
-                                onClick = onClick,
+                                onClick = { pauseMenuPage = PauseMenuPage.MAIN },
+                                modifier = Modifier.height(40.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.surfaceHigh),
                             ) {
-                                Text(pauseMenuLabel(action, mp2kHleEnabled), color = Color.White)
+                                Text("Back to menu", color = Color.White)
                             }
-                            Spacer(Modifier.height(12.dp))
-                        }
-                        // Alpha.55 — the MP2K HLE switch is a proper
-                        // pause-menu row now (PauseMenuAction.MP2K_MIX,
-                        // between Load state and Move controls); the
-                        // detached label + toggle that used to sit
-                        // here at the menu's bottom is gone.
-                        // Alpha.61 — the colour profile, live: three
-                        // choices, applied instantly through the
-                        // session and saved globally. Always shown
-                        // (unlike the MP2K switch, which is
-                        // per-game): every game has a picture.
-                        Text(
-                            "Colour profile",
-                            color = AtomicColors.onBackground,
-                            fontSize = 15.sp,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ColourProfile.entries.forEach { profile ->
-                                Button(
-                                    onClick = {
-                                        colourProfile = profile
-                                        settingsStore.colourProfile = profile
-                                        session.setColourProfile(profile)
-                                    },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (profile == colourProfile) AtomicColors.indigo else AtomicColors.surfaceHigh,
-                                    ),
-                                ) {
-                                    Text(profile.label, color = Color.White)
+                            Spacer(Modifier.height(8.dp))
+                            for (action in pauseMenuPageActions(PauseMenuPage.MORE, mp2kHookAddress != null)) {
+                                when (action) {
+                                    PauseMenuAction.COLOUR_PROFILE -> {
+                                        // Alpha.61 — the colour profile,
+                                        // live: three choices, applied
+                                        // instantly through the session
+                                        // and saved globally. Always shown
+                                        // (unlike the MP2K switch, which is
+                                        // per-game): every game has a picture.
+                                        Text(
+                                            pauseMenuLabel(PauseMenuAction.COLOUR_PROFILE),
+                                            color = AtomicColors.onBackground,
+                                            fontSize = 15.sp,
+                                        )
+                                        Spacer(Modifier.height(8.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            ColourProfile.entries.forEach { profile ->
+                                                Button(
+                                                    onClick = {
+                                                        colourProfile = profile
+                                                        settingsStore.colourProfile = profile
+                                                        session.setColourProfile(profile)
+                                                    },
+                                                    modifier = Modifier.height(40.dp),
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = if (profile == colourProfile) AtomicColors.indigo else AtomicColors.surfaceHigh,
+                                                    ),
+                                                ) {
+                                                    Text(profile.label, color = Color.White)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    // Alpha.63: the cleaner-music row is
+                                    // a proper menu row now — tapping it
+                                    // toggles the per-game switch, same
+                                    // state and behaviour as the old
+                                    // detached toggle had. On page 2
+                                    // only, for detected games only.
+                                    PauseMenuAction.MP2K_MIX -> {
+                                        Button(
+                                            onClick = {
+                                                mp2kHleEnabled = !mp2kHleEnabled
+                                                session.setMp2kHleEnabled(mp2kHleEnabled)
+                                            },
+                                            modifier = Modifier.height(40.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.surfaceHigh),
+                                        ) {
+                                            Text(pauseMenuLabel(action, mp2kHleEnabled), color = Color.White)
+                                        }
+                                    }
+                                    PauseMenuAction.REPORT_PICTURE -> {
+                                        // Alpha.67 — report the picture
+                                        // problem: one tap captures the
+                                        // frame exactly as shown, plus
+                                        // the 1x frame before the upscale,
+                                        // and exports the bundle to
+                                        // Downloads. The capture is async
+                                        // (PixelCopy, then PNG encode off
+                                        // the main thread); the notice
+                                        // arrives through the player's
+                                        // message line, like save/load. The
+                                        // 1x frame is copied here, on the
+                                        // main thread at tap time, so the
+                                        // session cannot overwrite its
+                                        // buffer while the capture encodes
+                                        // it. On page 2 since alpha.68.
+                                        Button(
+                                            onClick = {
+                                                val surface = renderer.glSurface()
+                                                val size = renderer.glViewSize()
+                                                val oneXCopy = frameHost.frame?.let {
+                                                    runCatching { Bitmap.createBitmap(it) }.getOrNull()
+                                                }
+                                                if (surface == null || size == null) {
+                                                    oneXCopy?.recycle()
+                                                    transientMessage = TransientMessage(
+                                                        "No picture to capture yet",
+                                                        SystemClock.uptimeMillis(),
+                                                    )
+                                                } else {
+                                                    pictureCapturing = true
+                                                    requestPictureReport(
+                                                        context,
+                                                        surface,
+                                                        size.first,
+                                                        size.second,
+                                                        oneXCopy,
+                                                        PictureReportMetadata(
+                                                            gameTitle = pauseDisplayName,
+                                                            gameSha = entry.sha,
+                                                            chainLabel = benchmarkChain,
+                                                            colourProfile = colourProfile.label,
+                                                            dedup = renderer.preset.tileDedupEnabled,
+                                                            resolution = renderer.preset.renderResolution,
+                                                        ),
+                                                    ) { notice ->
+                                                        pictureCapturing = false
+                                                        transientMessage = TransientMessage(
+                                                            notice,
+                                                            SystemClock.uptimeMillis(),
+                                                        )
+                                                    }
+                                                }
+                                            },
+                                            enabled = !pictureCapturing,
+                                            modifier = Modifier.height(40.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.surfaceHigh),
+                                        ) {
+                                            Text(
+                                                if (pictureCapturing) "Capturing picture…" else pauseMenuLabel(PauseMenuAction.REPORT_PICTURE),
+                                                color = Color.White,
+                                            )
+                                        }
+                                    }
+                                    else -> {}
                                 }
+                                Spacer(Modifier.height(8.dp))
                             }
+                            // Alpha.68 — the benchmark panel lives on
+                            // page 2, not page 1: the brief's page
+                            // lists do not mention it, it cannot stay
+                            // on page 1 ("nothing else on page 1")
+                            // without overflowing again, and removing
+                            // it would delete the benchmark-capture
+                            // workflow. Page 2 carrying it is the one
+                            // place the brief's letter bends; the
+                            // goal (no scroll, no cut-off, every
+                            // option reachable) holds.
+                            PauseBenchmarkPanel(
+                                chain = benchmarkChain,
+                                onNotice = { transientMessage = TransientMessage(it, SystemClock.uptimeMillis()) },
+                            )
                         }
-                        Spacer(Modifier.height(12.dp))
                     } else {
                         // Alpha.51: the slot picker, in place of
                         // the menu actions. Save offers the four
@@ -1072,68 +1219,6 @@ fun GameScreen(
                         }
                         Spacer(Modifier.height(12.dp))
                     }
-                    PauseBenchmarkPanel(
-                        chain = benchmarkChain,
-                        onNotice = { transientMessage = TransientMessage(it, SystemClock.uptimeMillis()) },
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    // Alpha.67 — report the picture problem: one
-                    // tap captures the frame exactly as shown,
-                    // plus the 1x frame before the upscale, and
-                    // exports the bundle to Downloads. The capture
-                    // is async (PixelCopy, then PNG encode off the
-                    // main thread); the notice arrives through the
-                    // player's message line, like save/load. The
-                    // 1x frame is copied here, on the main thread
-                    // at tap time, so the session cannot overwrite
-                    // its buffer while the capture encodes it.
-                    Button(
-                        onClick = {
-                            val surface = renderer.glSurface()
-                            val size = renderer.glViewSize()
-                            val oneXCopy = frameHost.frame?.let {
-                                runCatching { Bitmap.createBitmap(it) }.getOrNull()
-                            }
-                            if (surface == null || size == null) {
-                                oneXCopy?.recycle()
-                                transientMessage = TransientMessage(
-                                    "No picture to capture yet",
-                                    SystemClock.uptimeMillis(),
-                                )
-                            } else {
-                                pictureCapturing = true
-                                requestPictureReport(
-                                    context,
-                                    surface,
-                                    size.first,
-                                    size.second,
-                                    oneXCopy,
-                                    PictureReportMetadata(
-                                        gameTitle = pauseDisplayName,
-                                        gameSha = entry.sha,
-                                        chainLabel = benchmarkChain,
-                                        colourProfile = colourProfile.label,
-                                        dedup = renderer.preset.tileDedupEnabled,
-                                        resolution = renderer.preset.renderResolution,
-                                    ),
-                                ) { notice ->
-                                    pictureCapturing = false
-                                    transientMessage = TransientMessage(
-                                        notice,
-                                        SystemClock.uptimeMillis(),
-                                    )
-                                }
-                            }
-                        },
-                        enabled = !pictureCapturing,
-                        colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.surfaceHigh),
-                    ) {
-                        Text(
-                            if (pictureCapturing) "Capturing picture…" else "Report picture problem",
-                            color = Color.White,
-                        )
-                    }
-                    Spacer(Modifier.height(12.dp))
                 }
             }
             // Alpha.39: the layout editor, over the paused game.
@@ -1334,6 +1419,7 @@ private fun PauseBenchmarkPanel(
             Button(
                 onClick = { Benchmark.startCapture(chain = chain) },
                 enabled = ui.startEnabled,
+                modifier = Modifier.height(40.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.indigo),
             ) {
                 Text(ui.startLabel, color = Color.White)
@@ -1341,6 +1427,7 @@ private fun PauseBenchmarkPanel(
             Button(
                 onClick = { onNotice(exportBenchmark(context, chain).noticeText()) },
                 enabled = ui.exportEnabled,
+                modifier = Modifier.height(40.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.surfaceHigh),
             ) {
                 Text("Export capture", color = Color.White)

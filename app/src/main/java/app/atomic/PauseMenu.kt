@@ -15,6 +15,14 @@ package app.atomic
 // "No saved state yet", auto-hide after 3 s) behave exactly as
 // before. There is no on-screen button that opens the menu —
 // nothing sits on the picture while playing.
+//
+// Alpha.68 — two pages, because the one-page menu overflowed on
+// Robert's phone (2026-11-30: it cut off at "Colour profile" with
+// "Report picture problem" buried below the fold) and he does NOT
+// want it to scroll. Page 1 holds the five actions plus More
+// options; page 2 holds the colour profile, the cleaner-music
+// switch (detected games only) and the report button. Back from
+// page 2 returns to page 1; back from page 1 resumes, as before.
 // SPDX-License-Identifier: GPL-3.0-or-later
 enum class PauseMenuAction {
     RESUME,
@@ -23,23 +31,45 @@ enum class PauseMenuAction {
     MP2K_MIX,
     MOVE_CONTROLS,
     EXIT_TO_LIBRARY,
+    MORE_OPTIONS,
+    COLOUR_PROFILE,
+    REPORT_PICTURE,
 }
 
-/** The pause menu, in display order. Resume first: it is the primary action.
- *  Alpha.63: the cleaner-music row appears only for a detected MP2K game,
- *  between Load state and Move controls — the detached label + toggle at
- *  the menu's bottom is gone. */
-fun pauseMenuActions(mp2kDetected: Boolean = false): List<PauseMenuAction> {
-    val actions = mutableListOf(
-        PauseMenuAction.RESUME,
-        PauseMenuAction.SAVE_STATE,
-        PauseMenuAction.LOAD_STATE,
-    )
-    if (mp2kDetected) actions += PauseMenuAction.MP2K_MIX
-    actions += PauseMenuAction.MOVE_CONTROLS
-    actions += PauseMenuAction.EXIT_TO_LIBRARY
-    return actions
+/** The pause menu's pages. */
+enum class PauseMenuPage {
+    MAIN,
+    MORE,
 }
+
+/** The actions on one page, in display order. Resume first: it is
+ *  the primary action. Alpha.63: the cleaner-music row appears
+ *  only for a detected MP2K game, on the More page — the detached
+ *  label + toggle at the menu's bottom is gone. */
+fun pauseMenuPageActions(page: PauseMenuPage, mp2kDetected: Boolean = false): List<PauseMenuAction> =
+    when (page) {
+        PauseMenuPage.MAIN -> listOf(
+            PauseMenuAction.RESUME,
+            PauseMenuAction.SAVE_STATE,
+            PauseMenuAction.LOAD_STATE,
+            PauseMenuAction.MOVE_CONTROLS,
+            PauseMenuAction.EXIT_TO_LIBRARY,
+            PauseMenuAction.MORE_OPTIONS,
+        )
+        PauseMenuPage.MORE -> buildList {
+            add(PauseMenuAction.COLOUR_PROFILE)
+            if (mp2kDetected) add(PauseMenuAction.MP2K_MIX)
+            add(PauseMenuAction.REPORT_PICTURE)
+        }
+    }
+
+/** Where Back goes from a page: More returns to Main; Main has
+ *  nowhere to go (null), so Back resumes via the existing toggle. */
+fun pauseMenuPageAfterBack(page: PauseMenuPage): PauseMenuPage? =
+    when (page) {
+        PauseMenuPage.MORE -> PauseMenuPage.MAIN
+        PauseMenuPage.MAIN -> null
+    }
 
 /** The exact label the player screen shows for each menu action.
  *  The cleaner-music row shows its current state. */
@@ -50,4 +80,7 @@ fun pauseMenuLabel(action: PauseMenuAction, mp2kEnabled: Boolean = false): Strin
     PauseMenuAction.MP2K_MIX -> if (mp2kEnabled) "♪ Cleaner music mix: On" else "♪ Cleaner music mix: Off"
     PauseMenuAction.MOVE_CONTROLS -> "Move controls"
     PauseMenuAction.EXIT_TO_LIBRARY -> "Exit to library"
+    PauseMenuAction.MORE_OPTIONS -> "More options"
+    PauseMenuAction.COLOUR_PROFILE -> "Colour profile"
+    PauseMenuAction.REPORT_PICTURE -> "Report picture problem"
 }

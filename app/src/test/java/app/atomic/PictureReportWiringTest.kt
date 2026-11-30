@@ -32,7 +32,11 @@ class PictureReportWiringTest {
     @Test
     fun `pause menu offers Report picture problem`() {
         val game = source("GameScreen.kt")
-        assertTrue(game.contains("\"Report picture problem\""))
+        // Alpha.68: the button's text comes from the pause-menu
+        // model now — the literal lives in PauseMenu.kt and is
+        // pinned by PauseMenuTest's label test.
+        assertTrue(game.contains("PauseMenuAction.REPORT_PICTURE"))
+        assertTrue(game.contains("pauseMenuLabel(PauseMenuAction.REPORT_PICTURE)"))
         assertTrue(game.contains("requestPictureReport("))
         assertTrue(game.contains("PictureReportMetadata("))
         assertTrue(game.contains("renderer.glSurface()"))

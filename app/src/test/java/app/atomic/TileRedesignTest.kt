@@ -364,18 +364,21 @@ class TileRedesignTest {
     }
 
     @Test
-    fun `glyph is 24sp in the tile next to the name in alpha 67`() {
+    fun `glyph is a pixel note at 24dp in the tile next to the name in alpha 68`() {
         // Alpha.67 rework (Robert 2026-11-30): the note is 24sp
         // in the tile next to the game name — NOT 16sp on the art.
+        // Alpha.68: it is a drawn pixel note, not the text ♪.
         val src = source("Library.kt")
-        assertTrue(src.contains("\"♪\""))
         val nameAt = src.indexOf("tileNameFontSizeSp(displayName).sp")
         assertTrue(nameAt >= 0)
         val mark = src.indexOf("if (game.mp2kDetected)")
         assertTrue(mark >= 0)
         assertTrue(mark > nameAt)
         val block = src.substring(mark, minOf(mark + 300, src.length))
-        assertTrue(block.contains("fontSize = 24.sp"))
+        assertTrue(block.contains("PixelMusicNote("))
+        assertTrue(block.contains("size = 24.dp"))
+        assertTrue(!block.contains("\"♪\""))
+        assertTrue(!block.contains("fontSize = 24.sp"))
         assertTrue(!block.contains("16.sp"))
     }
 }

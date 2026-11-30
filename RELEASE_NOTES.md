@@ -685,6 +685,21 @@ are untouched.
   sits at 24sp in the tile next to the game name instead of
   16sp on the art's corner. The hold-menu line explaining it and
   the pause-menu switch stay as they were.
+- The pause menu is two pages now instead of one long list: the
+  first page holds Resume, Save state, Load state, Move controls,
+  Exit to library, and a More options button — nothing else — and
+  the More options page holds the colour profile, the cleaner-music
+  switch on games that support it, Report picture problem, and the
+  benchmark capture buttons. Back from the More options page
+  returns to the first page; back from the first page resumes the
+  game, as before. Nothing scrolls and nothing is cut off at the
+  bottom anymore: the report button used to sit below the fold,
+  reachable only by scrolling.
+- The music note on a marked game's tile is now a drawn pixel-art
+  eighth note instead of the text ♪ — same 24dp size, same place
+  next to the game name, marked games only. The hold-menu line
+  explaining it and the pause-menu switch keep their text ♪ as
+  they were.
 
 ## Bug fixes
 

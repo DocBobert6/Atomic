@@ -1378,9 +1378,11 @@ private fun CartridgeCard(
         // the game name (marked games only) — NOT on the art.
         // Alpha.63's 16sp note sat on the art's corner and was
         // still too small (Robert 2026-11-30); the note now rides
-        // beside the name. The name keeps its two-line wrap; the
-        // note is a plain element with no handler, so taps on it
-        // launch the game like everywhere else on the tile.
+        // beside the name. Alpha.68: it is a drawn pixel note
+        // (PixelMusicNote), not the text ♪ — same 24dp size, same
+        // place. The name keeps its two-line wrap; the note is a
+        // plain element with no handler, so taps on it launch the
+        // game like everywhere else on the tile.
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.Center,
@@ -1397,10 +1399,9 @@ private fun CartridgeCard(
                 modifier = Modifier.weight(1f, fill = false),
             )
             if (game.mp2kDetected) {
-                Text(
-                    "♪",
+                PixelMusicNote(
                     color = AtomicColors.indigo,
-                    fontSize = 24.sp,
+                    size = 24.dp,
                     modifier = Modifier.padding(start = 4.dp),
                 )
             }

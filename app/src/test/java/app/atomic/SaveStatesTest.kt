@@ -240,9 +240,9 @@ class SaveStatesTest {
         "app/src/main/java/app/atomic/Store.kt",
     ).readText()
 
-    /** The pause menu's body: from its `for` loop to the benchmark panel below it. */
+    /** The pause menu's body: from its main-page `for` loop to the benchmark panel below it. */
     private fun pauseMenuBody(text: String): String {
-        val start = text.indexOf("for (action in pauseMenuActions(")
+        val start = text.indexOf("for (action in pauseMenuPageActions(PauseMenuPage.MAIN")
         assertTrue("pause menu loop not found in GameScreen.kt", start >= 0)
         val end = text.indexOf("PauseBenchmarkPanel(", start)
         assertTrue("benchmark panel not found after the pause menu", end > start)

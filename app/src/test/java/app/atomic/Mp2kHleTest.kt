@@ -365,8 +365,11 @@ class Mp2kHleTest {
         // Alpha.60: the mark is a tiny music note now, not the
         // 8 dp dot — same detected-only condition. Alpha.67:
         // the note is 24sp next to the game name, not on the art.
-        val note = text.indexOf("\"♪\"", mark)
-        assertTrue("no music note inside the detected-only mark", note > mark)
+        // Alpha.68: it is a drawn pixel note, not the text ♪.
+        val block = text.substring(mark, minOf(mark + 300, text.length))
+        assertTrue("no pixel note inside the detected-only mark", block.contains("PixelMusicNote("))
+        assertTrue(block.contains("size = 24.dp"))
+        assertTrue("no text glyph in the tile mark", !block.contains("\"♪\""))
         assertTrue("the 8 dp dot is gone", text.indexOf(".size(8.dp)", mark) == -1)
         // Alpha.56: entryForFile reads the preset once into a
         // local (it also reads sourceName now) — the mark still
@@ -423,9 +426,11 @@ class Mp2kHleTest {
         val text = gameScreen()
         // Alpha.63: the switch is a proper pause-menu row now — the
         // detected-only gate is the action list the loop iterates.
-        val gate = text.indexOf("for (action in pauseMenuActions(mp2kHookAddress != null))")
+        // Alpha.68: the switch lives on the More page, and the gate
+        // is that page's list.
+        val gate = text.indexOf("for (action in pauseMenuPageActions(PauseMenuPage.MORE, mp2kHookAddress != null))")
         assertTrue("no detected-only gate in GameScreen.kt", gate >= 0)
-        assertTrue(text.contains("PauseMenuAction.MP2K_MIX -> ({"))
+        assertTrue(text.contains("PauseMenuAction.MP2K_MIX -> {"))
         assertTrue(text.contains("session.setMp2kHleEnabled(mp2kHleEnabled)"))
         val menu = pauseMenuSource()
         assertTrue(menu.contains("\"♪ Cleaner music mix: On\""))
