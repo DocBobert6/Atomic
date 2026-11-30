@@ -1157,6 +1157,83 @@ fun SettingsScreen(
             modifier = Modifier.padding(top = 8.dp),
         )
 
+        SectionTitle("Picture problem report")
+        // Alpha.67: the latest picture-problem bundle, recorded
+        // from the pause menu's "Report picture problem" — the
+        // frame exactly as shown, the 1x frame before the
+        // upscale, the game, the chain and the settings.
+        // Reading it can never crash this screen —
+        // PictureReport.load returns null for a missing,
+        // corrupt, or unreadable bundle, and the page then says
+        // "No picture problem recorded".
+        var pictureReport by remember { mutableStateOf(PictureReport.load(context.filesDir)) }
+        val picReport = pictureReport
+        if (picReport == null) {
+            Text("No picture problem recorded", color = AtomicColors.onBackground, fontSize = 15.sp)
+            Text(
+                "A picture problem is recorded from the pause " +
+                    "menu's \"Report picture problem\" button — the " +
+                    "frame exactly as shown, plus the 1x frame " +
+                    "before the upscale.",
+                color = AtomicColors.muted,
+                fontSize = 14.sp,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Last report: ${picReport.time}",
+                    color = AtomicColors.onBackground,
+                    fontSize = 15.sp,
+                )
+                TextButton(onClick = {
+                    PictureReport.clear(context.filesDir)
+                    pictureReport = null
+                    notice = "Picture problem report cleared"
+                }) {
+                    Text("Clear", color = AtomicColors.indigo)
+                }
+            }
+            Text(
+                PictureReport.formatReport(picReport),
+                color = AtomicColors.onBackground,
+                fontSize = 13.sp,
+                style = AtomicMono,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+            Button(
+                onClick = {
+                    val bundle = PictureReport.loadBundle(context.filesDir)
+                    notice = if (bundle == null) {
+                        "Picture report files are missing"
+                    } else {
+                        PictureReport.pictureExportNoticeText(
+                            exportPictureReport(context, bundle),
+                            if (bundle.oneXPng != null) 2 else 1,
+                        )
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.surfaceHigh),
+                modifier = Modifier.padding(top = 8.dp),
+            ) {
+                Text("Export picture report", color = Color.White)
+            }
+        }
+        Text(
+            "Covers a wrong picture with no error — the failure " +
+                "report above only records things that throw. The " +
+                "picture report is captured from the pause menu, " +
+                "where the problem is visible; this section " +
+                "re-exports the last one recorded.",
+            color = AtomicColors.muted,
+            fontSize = 14.sp,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+
         SectionTitle("Developer")
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1422,6 +1499,41 @@ fun DevScreen(onBack: () -> Unit, onOpenTrace: () -> Unit, modifier: Modifier = 
         InfoRow(label = "Output target", value = "${Benchmark.outputTargetHeightPx}p")
 
         Spacer(Modifier.height(16.dp))
+        Text("Pass cost (M1)", color = AtomicColors.indigo, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        Text(
+            "Dev-menu-only measurement: each toggle skips its " +
+                "pass group for the next capture, so the capture's " +
+                "gl_draw delta is that group's cost. The picture " +
+                "WILL be wrong while a toggle is on — that is the " +
+                "measurement, not a bug. All toggles off is normal " +
+                "play; nothing here is a setting and nothing is " +
+                "saved — the toggles reset when the app restarts.",
+            color = AtomicColors.muted,
+            fontSize = 14.sp,
+        )
+        Spacer(Modifier.height(8.dp))
+        var skipped by remember { mutableStateOf(M1Ablation.skipped) }
+        for (group in M1Group.entries) {
+            ToggleRow(
+                label = group.label,
+                checked = group in skipped,
+                onChange = { on ->
+                    M1Ablation.setSkipped(group, on)
+                    skipped = M1Ablation.skipped
+                },
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        InfoRow(
+            label = "Timer queries",
+            value = when (Benchmark.timerQueryAvailable) {
+                true -> "EXT_disjoint_timer_query available"
+                false -> "not available"
+                null -> "unknown yet"
+            },
+        )
+
+        Spacer(Modifier.height(16.dp))
         Text("Build info", color = AtomicColors.indigo, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         InfoRow(label = "Version", value = APP_VERSION)
         InfoRow(label = "Core", value = CORE_VERSION)
@@ -1465,6 +1577,18 @@ private fun BenchmarkResultLines(capture: CaptureResult) {
         "Draw path: ${capture.drawPath}",
     )
     if (capture.glFailed) lines += "GL chain failed (gate cannot pass)"
+    // Alpha.67 (M1): the ablation in force for this capture and
+    // the CPU-side block means, so the pass cost reads off this
+    // screen without exporting — the export carries the same
+    // numbers plus the per-frame series.
+    if (capture.ablationSkipped.isNotEmpty()) {
+        lines += "Skipped groups: ${capture.ablationSkipped.joinToString(", ")}"
+    }
+    val phaseSummary = summarizePhases(capture.phaseFrames)
+    phaseSummary.cpuUploadMeanMs?.let { lines += "CPU upload: ${formatBenchMs(it)}" }
+    phaseSummary.cpuHashMeanMs?.let { lines += "CPU plane hash: ${formatBenchMs(it)}" }
+    phaseSummary.cpuMotionMeanMs?.let { lines += "CPU motion field: ${formatBenchMs(it)}" }
+    phaseSummary.cpuFillMeanMs?.let { lines += "CPU fill planning: ${formatBenchMs(it)}" }
     Column {
         for (line in lines) {
             Text(line, color = AtomicColors.onBackground, fontSize = 14.sp, style = AtomicMono)

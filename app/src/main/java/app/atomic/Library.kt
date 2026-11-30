@@ -1372,35 +1372,39 @@ private fun CartridgeCard(
             // line's Retry stays). The art area is a pure launch
             // surface now; a button sitting on it is visual noise
             // and a mis-tap target.
-            // Alpha.60 (decision 10): a tiny music note on the tile
-            // of a detected MP2K game only — same spot and
-            // condition as the 8 dp dot it replaces, indigo. A plain
-            // element with no handler, so taps on it launch the game
-            // like everywhere else on the tile. Alpha.63: 12sp was a
-            // little too small (Robert 2026-11-21) — 16sp now.
+        }
+        Spacer(Modifier.height(10.dp))
+        // Alpha.67 — the music note at 24sp, in the tile next to
+        // the game name (marked games only) — NOT on the art.
+        // Alpha.63's 16sp note sat on the art's corner and was
+        // still too small (Robert 2026-11-30); the note now rides
+        // beside the name. The name keeps its two-line wrap; the
+        // note is a plain element with no handler, so taps on it
+        // launch the game like everywhere else on the tile.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                displayName,
+                color = AtomicColors.onBackground,
+                fontSize = tileNameFontSizeSp(displayName).sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.weight(1f, fill = false),
+            )
             if (game.mp2kDetected) {
                 Text(
                     "♪",
                     color = AtomicColors.indigo,
-                    fontSize = 16.sp,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(8.dp),
+                    fontSize = 24.sp,
+                    modifier = Modifier.padding(start = 4.dp),
                 )
             }
         }
-        Spacer(Modifier.height(10.dp))
-        // Alpha.64 — the full name on two lines, slightly smaller
-        // past 28 characters; the ellipsis is the last resort for
-        // names longer still (Rename covers those).
-        Text(
-            displayName,
-            color = AtomicColors.onBackground,
-            fontSize = tileNameFontSizeSp(displayName).sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
         Text(
             lastPlayedLabel(game.lastPlayedMillis),
             color = AtomicColors.muted,

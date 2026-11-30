@@ -363,7 +363,8 @@ class Mp2kHleTest {
         assertTrue(text.contains("if (game.mp2kDetected)"))
         val mark = text.indexOf("if (game.mp2kDetected)")
         // Alpha.60: the mark is a tiny music note now, not the
-        // 8 dp dot — same spot, same detected-only condition.
+        // 8 dp dot — same detected-only condition. Alpha.67:
+        // the note is 24sp next to the game name, not on the art.
         val note = text.indexOf("\"♪\"", mark)
         assertTrue("no music note inside the detected-only mark", note > mark)
         assertTrue("the 8 dp dot is gone", text.indexOf(".size(8.dp)", mark) == -1)

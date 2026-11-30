@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.66
+# Atomic 0.1.0-alpha.67
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -672,6 +672,19 @@ are untouched.
   sprite layer is back to the plain upscale — the same picture as
   alpha.62 — while the pass itself is fixed properly. The failure
   export and the temporary fallback stay in place.
+- A wrong picture with no error can now be reported: "Report
+  picture problem" in the pause menu captures the frame exactly
+  as shown, plus the 1x frame before the upscale, and saves the
+  bundle — the game, the chain, the settings, the device and the
+  GPU — to Downloads/picture-report, ready to send on. The same
+  bundle can be re-exported from the new Settings → Picture
+  problem report section. The failure export stays for things
+  that throw; this one is for a picture that draws wrong in
+  silence.
+- The music note on marked games is bigger and off the art: it now
+  sits at 24sp in the tile next to the game name instead of
+  16sp on the art's corner. The hold-menu line explaining it and
+  the pause-menu switch stay as they were.
 
 ## Bug fixes
 

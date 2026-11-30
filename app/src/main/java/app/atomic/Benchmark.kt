@@ -93,6 +93,15 @@ data class CaptureResult(
      *  captures taken before alpha.43 (and for captures whose
      *  frames recorded no phases). */
     val phaseFrames: List<PhaseFrame> = emptyList(),
+    /** Alpha.67 (M1): the pass-groups skipped for this capture,
+     *  by export key, snapshotted when the capture started — the
+     *  ablation that explains this capture's gl_draw. Empty
+     *  means no group was skipped (a normal capture). */
+    val ablationSkipped: List<String> = emptyList(),
+    /** Alpha.67 (M1): whether EXT_disjoint_timer_query was
+     *  available on the device when the capture finished; null
+     *  when the renderer had not reported it yet. */
+    val timerQueryAvailable: Boolean? = null,
 ) {
     val dropPercent: Double? get() = if (frames > 0) dropped * 100.0 / frames else null
     val presentedDropPercent: Double? get() =
@@ -202,6 +211,8 @@ object Benchmark {
     private var capturePresented: FrameStats? = null
     private var captureTarget = CAPTURE_FRAMES
     private var captureChain: String? = null
+    /** Alpha.67 (M1): the pass-groups skipped for the running capture, snapshotted at start. */
+    private var captureAblation: List<String>? = null
     /** Per-phase records for the running capture (alpha.43). */
     private var capturePhase: PhaseTimingRing? = null
     /**
@@ -212,6 +223,36 @@ object Benchmark {
      */
     @Volatile
     private var latestGlDrawNanos: Long = -1L
+
+    /**
+     * Alpha.67 (M1): the most recent draw's CPU-side block
+     * durations inside onDrawFrame, in nanoseconds (-1 = the
+     * block did not run on that draw). Written by
+     * [recordCpuBlocks] on the GL thread on every draw; read by
+     * [recordPhase] on the emu thread, alongside the GL draw.
+     * One volatile write per block per draw, no lock, no
+     * allocation.
+     */
+    @Volatile
+    private var latestCpuUploadNanos: Long = -1L
+
+    @Volatile
+    private var latestCpuHashNanos: Long = -1L
+
+    @Volatile
+    private var latestCpuMotionNanos: Long = -1L
+
+    @Volatile
+    private var latestCpuFillNanos: Long = -1L
+
+    /**
+     * Alpha.67 (M1): whether EXT_disjoint_timer_query is
+     * available on this device, as reported by the GL renderer
+     * in onSurfaceCreated. Null until the first surface
+     * creation reports it.
+     */
+    @Volatile
+    var timerQueryAvailable: Boolean? = null
 
     /** True once the GL chain has failed (see noteGlFailed). Reset
      *  when a capture starts, so a capture's gl_failed reflects
@@ -271,6 +312,27 @@ object Benchmark {
     }
 
     /**
+     * Alpha.67 (M1): called by the GL thread at the end of every
+     * onDrawFrame, with the draw's CPU-side block durations in
+     * nanoseconds — uploads, plane hashing, motion field, fill
+     * planning (-1 = the block did not run on that draw). Only
+     * the latest values are kept — the next phase record
+     * attaches them, exactly like the GL draw. No lock, no
+     * allocation, no effect on pacing or the picture.
+     */
+    fun recordCpuBlocks(
+        uploadNanos: Long,
+        hashNanos: Long,
+        motionNanos: Long,
+        fillNanos: Long,
+    ) {
+        latestCpuUploadNanos = if (uploadNanos >= 0) uploadNanos else -1L
+        latestCpuHashNanos = if (hashNanos >= 0) hashNanos else -1L
+        latestCpuMotionNanos = if (motionNanos >= 0) motionNanos else -1L
+        latestCpuFillNanos = if (fillNanos >= 0) fillNanos else -1L
+    }
+
+    /**
      * Called by the emu thread once per delivered frame, after the
      * frame's pacing sleep (alpha.43). Records the frame's three
      * phases into the running capture's ring; a no-op when no
@@ -286,11 +348,19 @@ object Benchmark {
         synchronized(lock) {
             val capture = capturePhase ?: return
             val drawNanos = latestGlDrawNanos
+            val uploadNanos = latestCpuUploadNanos
+            val hashNanos = latestCpuHashNanos
+            val motionNanos = latestCpuMotionNanos
+            val fillNanos = latestCpuFillNanos
             capture.add(
                 emuWorkMs = emuWorkNanos / 1_000_000.0,
                 sleepRequestedMs = sleepRequestedNanos / 1_000_000.0,
                 sleepOvershootMs = sleepOvershootNanos / 1_000_000.0,
                 glDrawMs = if (drawNanos < 0) null else drawNanos / 1_000_000.0,
+                cpuUploadMs = if (uploadNanos < 0) null else uploadNanos / 1_000_000.0,
+                cpuHashMs = if (hashNanos < 0) null else hashNanos / 1_000_000.0,
+                cpuMotionMs = if (motionNanos < 0) null else motionNanos / 1_000_000.0,
+                cpuFillMs = if (fillNanos < 0) null else fillNanos / 1_000_000.0,
             )
         }
     }
@@ -334,6 +404,11 @@ object Benchmark {
             }
             capturePhase = PhaseTimingRing(capacity = captureTarget)
             captureChain = chain
+            // Alpha.67 (M1): snapshot the skipped groups now, so
+            // a toggle flipped mid-capture cannot mislabel the
+            // result — the capture's gl_draw belongs to the
+            // ablation in force when it started.
+            captureAblation = M1Ablation.skippedKeys()
             glFailedFlag = false
             return true
         }
@@ -366,6 +441,7 @@ object Benchmark {
             captureDelivered = null
             capturePresented = null
             capturePhase = null
+            captureAblation = null
             lastResultField = null
             return CaptureStopOutcome.DISCARDED
         }
@@ -377,6 +453,7 @@ object Benchmark {
             captureDelivered = null
             capturePresented = null
             capturePhase = null
+            captureAblation = null
         }
     }
 
@@ -436,11 +513,17 @@ object Benchmark {
             // delivered frame except the closing one — its sleep
             // completes after this call (see PhaseTiming.kt).
             phaseFrames = capturePhase?.framesInOrder() ?: emptyList(),
+            // Alpha.67 (M1): the ablation snapshotted at capture
+            // start, and the timer-query availability live at
+            // finish (null when the renderer never reported it).
+            ablationSkipped = captureAblation ?: emptyList(),
+            timerQueryAvailable = timerQueryAvailable,
         )
         captureDelivered = null
         capturePresented = null
         capturePhase = null
         captureChain = null
+        captureAblation = null
     }
 
     /** Downloads subfolder for benchmark exports. */
@@ -508,6 +591,8 @@ object Benchmark {
         fun str(value: String?): String =
             if (value == null) "null"
             else "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+        fun strList(values: List<String>): String =
+            "[" + values.joinToString(",") { str(it) } + "]"
         fun num(value: Double?): String =
             if (value == null) "null" else "%.3f".format(Locale.US, value)
         field("app", str(APP_VERSION))
@@ -562,6 +647,20 @@ object Benchmark {
         field("phase_tail_sleep_bound_frames", phaseSummary.tailSleepBoundFrames.toString())
         field("phase_tail_work_bound_frames", phaseSummary.tailWorkBoundFrames.toString())
         field("phase_tail_neither_frames", phaseSummary.tailNeitherFrames.toString())
+        // Alpha.67 (M1): the ablation in force for this capture
+        // and the timer-query availability — the context that
+        // makes a gl_draw delta readable as a group cost — plus
+        // the CPU-side block means, over the frames that ran
+        // each block (null when no frame ran it).
+        field("ablation_skipped", strList(result.ablationSkipped))
+        field(
+            "ext_disjoint_timer_query",
+            result.timerQueryAvailable?.toString() ?: "null",
+        )
+        field("cpu_upload_mean_ms", num(phaseSummary.cpuUploadMeanMs))
+        field("cpu_hash_mean_ms", num(phaseSummary.cpuHashMeanMs))
+        field("cpu_motion_mean_ms", num(phaseSummary.cpuMotionMeanMs))
+        field("cpu_fill_mean_ms", num(phaseSummary.cpuFillMeanMs))
         out.append("  \"delivered_intervals_ms\": [")
         out.append(result.deliveredIntervalsMs.joinToString(",") { "%.3f".format(Locale.US, it) })
         out.append("],\n")
@@ -580,6 +679,28 @@ object Benchmark {
         out.append("  \"gl_draw_ms\": [")
         out.append(result.phaseFrames.joinToString(",") {
             it.glDrawMs?.let { draw -> "%.3f".format(Locale.US, draw) } ?: "null"
+        })
+        out.append("],\n")
+        // Alpha.67 (M1): the per-frame CPU-side block series, in
+        // delivery order; null where the block did not run.
+        out.append("  \"cpu_upload_ms\": [")
+        out.append(result.phaseFrames.joinToString(",") {
+            it.cpuUploadMs?.let { value -> "%.3f".format(Locale.US, value) } ?: "null"
+        })
+        out.append("],\n")
+        out.append("  \"cpu_hash_ms\": [")
+        out.append(result.phaseFrames.joinToString(",") {
+            it.cpuHashMs?.let { value -> "%.3f".format(Locale.US, value) } ?: "null"
+        })
+        out.append("],\n")
+        out.append("  \"cpu_motion_ms\": [")
+        out.append(result.phaseFrames.joinToString(",") {
+            it.cpuMotionMs?.let { value -> "%.3f".format(Locale.US, value) } ?: "null"
+        })
+        out.append("],\n")
+        out.append("  \"cpu_fill_ms\": [")
+        out.append(result.phaseFrames.joinToString(",") {
+            it.cpuFillMs?.let { value -> "%.3f".format(Locale.US, value) } ?: "null"
         })
         out.append("]\n")
         out.append("}\n")

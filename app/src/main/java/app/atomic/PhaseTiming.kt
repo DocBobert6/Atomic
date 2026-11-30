@@ -53,6 +53,16 @@ data class PhaseFrame(
     /** The most recently completed GL draw, or null when no draw
      *  had completed yet (the first frames of a capture). */
     val glDrawMs: Double?,
+    /** Alpha.67 (M1): the CPU-side blocks inside onDrawFrame
+     *  for the most recently completed draw, or null when the
+     *  block did not run on that draw (uploads always run; the
+     *  hash runs on the layer path only; the motion field runs
+     *  when a layer frame arrived; fill planning runs when a
+     *  tile frame arrived and dedup stamping was not skipped). */
+    val cpuUploadMs: Double? = null,
+    val cpuHashMs: Double? = null,
+    val cpuMotionMs: Double? = null,
+    val cpuFillMs: Double? = null,
 )
 
 /** What a tail frame was bound on, by the report's rule. */
@@ -123,6 +133,12 @@ data class PhaseSummary(
     val sleepOvershootP95Ms: Double?,
     val glDrawMeanMs: Double?,
     val glDrawP95Ms: Double?,
+    /** Alpha.67 (M1): mean CPU-side block times, over the
+     *  frames that ran each block; null when no frame ran it. */
+    val cpuUploadMeanMs: Double? = null,
+    val cpuHashMeanMs: Double? = null,
+    val cpuMotionMeanMs: Double? = null,
+    val cpuFillMeanMs: Double? = null,
     /** Frames whose phases sum past the gate p95 (18.0 ms). */
     val tailFrames: Int,
     val tailSleepBoundFrames: Int,
@@ -136,6 +152,13 @@ fun summarizePhases(frames: List<PhaseFrame>): PhaseSummary {
     val sleepRequested = DoubleArray(frames.size) { frames[it].sleepRequestedMs }
     val sleepOvershoot = DoubleArray(frames.size) { frames[it].sleepOvershootMs }
     val glDraws = frames.mapNotNull { it.glDrawMs }.toDoubleArray()
+    // Alpha.67 (M1): CPU-block means cover only the frames
+    // that ran each block — a block that never ran has no
+    // mean, not a zero one.
+    val cpuUpload = frames.mapNotNull { it.cpuUploadMs }.toDoubleArray()
+    val cpuHash = frames.mapNotNull { it.cpuHashMs }.toDoubleArray()
+    val cpuMotion = frames.mapNotNull { it.cpuMotionMs }.toDoubleArray()
+    val cpuFill = frames.mapNotNull { it.cpuFillMs }.toDoubleArray()
     var tail = 0
     var tailSleep = 0
     var tailWork = 0
@@ -160,6 +183,10 @@ fun summarizePhases(frames: List<PhaseFrame>): PhaseSummary {
         sleepOvershootP95Ms = phasePercentileMs(sleepOvershoot, 95.0),
         glDrawMeanMs = phaseMean(glDraws),
         glDrawP95Ms = phasePercentileMs(glDraws, 95.0),
+        cpuUploadMeanMs = phaseMean(cpuUpload),
+        cpuHashMeanMs = phaseMean(cpuHash),
+        cpuMotionMeanMs = phaseMean(cpuMotion),
+        cpuFillMeanMs = phaseMean(cpuFill),
         tailFrames = tail,
         tailSleepBoundFrames = tailSleep,
         tailWorkBoundFrames = tailWork,
@@ -180,6 +207,11 @@ class PhaseTimingRing(private val capacity: Int) {
     private val sleepOvershoot = DoubleArray(capacity)
     /** NaN marks "no draw had completed yet" for that frame. */
     private val glDraw = DoubleArray(capacity) { Double.NaN }
+    /** Alpha.67 (M1): NaN marks "the block did not run" for that frame. */
+    private val cpuUpload = DoubleArray(capacity) { Double.NaN }
+    private val cpuHash = DoubleArray(capacity) { Double.NaN }
+    private val cpuMotion = DoubleArray(capacity) { Double.NaN }
+    private val cpuFill = DoubleArray(capacity) { Double.NaN }
     private var count = 0
     private var writeIndex = 0
 
@@ -190,12 +222,20 @@ class PhaseTimingRing(private val capacity: Int) {
         sleepRequestedMs: Double,
         sleepOvershootMs: Double,
         glDrawMs: Double?,
+        cpuUploadMs: Double? = null,
+        cpuHashMs: Double? = null,
+        cpuMotionMs: Double? = null,
+        cpuFillMs: Double? = null,
     ) {
         if (capacity <= 0) return
         emuWork[writeIndex] = emuWorkMs
         sleepRequested[writeIndex] = sleepRequestedMs
         sleepOvershoot[writeIndex] = sleepOvershootMs
         glDraw[writeIndex] = glDrawMs ?: Double.NaN
+        cpuUpload[writeIndex] = cpuUploadMs ?: Double.NaN
+        cpuHash[writeIndex] = cpuHashMs ?: Double.NaN
+        cpuMotion[writeIndex] = cpuMotionMs ?: Double.NaN
+        cpuFill[writeIndex] = cpuFillMs ?: Double.NaN
         writeIndex = (writeIndex + 1) % capacity
         if (count < capacity) count++
     }
@@ -211,12 +251,20 @@ class PhaseTimingRing(private val capacity: Int) {
         for (i in 0 until count) {
             val index = (writeIndex - count + i).mod(capacity)
             val draw = glDraw[index]
+            val upload = cpuUpload[index]
+            val hash = cpuHash[index]
+            val motion = cpuMotion[index]
+            val fill = cpuFill[index]
             out.add(
                 PhaseFrame(
                     emuWorkMs = emuWork[index],
                     sleepRequestedMs = sleepRequested[index],
                     sleepOvershootMs = sleepOvershoot[index],
                     glDrawMs = if (draw.isNaN()) null else draw,
+                    cpuUploadMs = if (upload.isNaN()) null else upload,
+                    cpuHashMs = if (hash.isNaN()) null else hash,
+                    cpuMotionMs = if (motion.isNaN()) null else motion,
+                    cpuFillMs = if (fill.isNaN()) null else fill,
                 ),
             )
         }

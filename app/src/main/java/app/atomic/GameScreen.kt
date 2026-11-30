@@ -395,6 +395,11 @@ fun GameScreen(
     // screen (SessionState.Error / PlayerError) is a different path
     // with its own message and lifetime and is untouched by this.
     var transientMessage by remember { mutableStateOf<TransientMessage?>(null) }
+    // Alpha.67 — the picture-problem capture runs async
+    // (PixelCopy + PNG encode off the main thread); while one
+    // is running the button is disabled, so a second tap cannot
+    // start a second capture over the first.
+    var pictureCapturing by remember { mutableStateOf(false) }
     LaunchedEffect(transientMessage) {
         val shown = transientMessage ?: return@LaunchedEffect
         delay(TRANSIENT_MESSAGE_HIDE_MS)
@@ -1071,6 +1076,64 @@ fun GameScreen(
                         chain = benchmarkChain,
                         onNotice = { transientMessage = TransientMessage(it, SystemClock.uptimeMillis()) },
                     )
+                    Spacer(Modifier.height(12.dp))
+                    // Alpha.67 — report the picture problem: one
+                    // tap captures the frame exactly as shown,
+                    // plus the 1x frame before the upscale, and
+                    // exports the bundle to Downloads. The capture
+                    // is async (PixelCopy, then PNG encode off the
+                    // main thread); the notice arrives through the
+                    // player's message line, like save/load. The
+                    // 1x frame is copied here, on the main thread
+                    // at tap time, so the session cannot overwrite
+                    // its buffer while the capture encodes it.
+                    Button(
+                        onClick = {
+                            val surface = renderer.glSurface()
+                            val size = renderer.glViewSize()
+                            val oneXCopy = frameHost.frame?.let {
+                                runCatching { Bitmap.createBitmap(it) }.getOrNull()
+                            }
+                            if (surface == null || size == null) {
+                                oneXCopy?.recycle()
+                                transientMessage = TransientMessage(
+                                    "No picture to capture yet",
+                                    SystemClock.uptimeMillis(),
+                                )
+                            } else {
+                                pictureCapturing = true
+                                requestPictureReport(
+                                    context,
+                                    surface,
+                                    size.first,
+                                    size.second,
+                                    oneXCopy,
+                                    PictureReportMetadata(
+                                        gameTitle = pauseDisplayName,
+                                        gameSha = entry.sha,
+                                        chainLabel = benchmarkChain,
+                                        colourProfile = colourProfile.label,
+                                        dedup = renderer.preset.tileDedupEnabled,
+                                        resolution = renderer.preset.renderResolution,
+                                    ),
+                                ) { notice ->
+                                    pictureCapturing = false
+                                    transientMessage = TransientMessage(
+                                        notice,
+                                        SystemClock.uptimeMillis(),
+                                    )
+                                }
+                            }
+                        },
+                        enabled = !pictureCapturing,
+                        colors = ButtonDefaults.buttonColors(containerColor = AtomicColors.surfaceHigh),
+                    ) {
+                        Text(
+                            if (pictureCapturing) "Capturing picture…" else "Report picture problem",
+                            color = Color.White,
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
                 }
             }
             // Alpha.39: the layout editor, over the paused game.

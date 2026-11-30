@@ -2,6 +2,7 @@ package app.atomic
 
 import android.graphics.Bitmap
 import android.opengl.GLSurfaceView
+import android.view.Surface
 import java.nio.ByteBuffer
 
 // Atomic — display path (Phase 1: real GLES renderer).
@@ -494,6 +495,20 @@ class DisplayRenderer {
     fun attachGlView(view: GLSurfaceView) {
         glView = view
     }
+
+    /**
+     * Alpha.67: the GL view's surface, for a PixelCopy picture
+     * capture — null before the view exists or after it is gone.
+     * The capture reads the surface as presented; it never
+     * redraws, so a paused game captures the paused frame.
+     */
+    fun glSurface(): Surface? = glView?.holder?.surface
+
+    /**
+     * Alpha.67: the GL view's size in pixels, for sizing the
+     * PixelCopy target bitmap — null before the view exists.
+     */
+    fun glViewSize(): Pair<Int, Int>? = glView?.let { it.width to it.height }
 
     /** Called by the GL renderer when the chain fails for good. */
     fun onGlFailed() {

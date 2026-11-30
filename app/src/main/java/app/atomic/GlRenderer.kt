@@ -704,6 +704,20 @@ class AtomicGlRenderer(
     private var frameCount = 0
 
     /**
+     * Alpha.67 (M1): the last draw's CPU-side block durations
+     * inside onDrawFrame, in nanoseconds (-1 = the block did
+     * not run on that draw). Written by drawFrame (uploads,
+     * plane hashing, motion field) and runLayerChain (fill
+     * planning) on the GL thread; read by onDrawFrame for
+     * Benchmark.recordCpuBlocks. GL thread only — no volatile
+     * needed, the record call happens on the same thread.
+     */
+    private var cpuUploadNanos: Long = -1L
+    private var cpuHashNanos: Long = -1L
+    private var cpuMotionNanos: Long = -1L
+    private var cpuFillNanos: Long = -1L
+
+    /**
      * The resolved internal target height the current render-target
      * pool was built for (0 = not yet resolved on this context).
      * Set in runChain(); a change there drops and rebuilds the pool
@@ -822,6 +836,22 @@ class AtomicGlRenderer(
         // the first surface creation reports it as unknown.
         GlFailureReport.gpuRenderer = runCatching {
             GLES30.glGetString(GLES30.GL_RENDERER)
+        }.getOrNull()
+        // Alpha.67 (M1): record whether EXT_disjoint_timer_query
+        // is available, for a later GPU-time split if wanted.
+        // glGetStringi is the ES 3.0 way to list extensions —
+        // glGetString(GL_EXTENSIONS) is invalid there — and the
+        // count comes first so the loop reads exactly the
+        // extensions the driver reports. Unknown (null) when
+        // the query itself throws.
+        Benchmark.timerQueryAvailable = runCatching {
+            val count = IntArray(1)
+            GLES30.glGetIntegerv(GLES30.GL_NUM_EXTENSIONS, count, 0)
+            val names = ArrayList<String>(count[0].coerceAtLeast(0))
+            for (i in 0 until count[0]) {
+                GLES30.glGetStringi(GLES30.GL_EXTENSIONS, i)?.let { names += it }
+            }
+            timerQueryExtensionAvailable(names)
         }.getOrNull()
         // A (re)created surface means a fresh GL context: every program
         // and target ID from a previous context is dead. Drop them so
@@ -1007,9 +1037,17 @@ class AtomicGlRenderer(
         // the next phase record — no allocation, no behaviour
         // change, no picture change.
         val drawStartNanos = System.nanoTime()
+        // Alpha.67 (M1): reset the CPU-block timers — a block
+        // that does not run on this draw must read -1 (did not
+        // run), never the previous draw's value.
+        cpuUploadNanos = -1L
+        cpuHashNanos = -1L
+        cpuMotionNanos = -1L
+        cpuFillNanos = -1L
         if (failureLatch.failed) {
             clearCharcoal()
             Benchmark.recordGlDraw(System.nanoTime() - drawStartNanos)
+            Benchmark.recordCpuBlocks(-1L, -1L, -1L, -1L)
             return
         }
         // Alpha.30 (S6): the whole frame body runs under one catch.
@@ -1024,6 +1062,11 @@ class AtomicGlRenderer(
         // this outer catch can see them.
         runCatching { drawFrame() }.onFailure { e -> failGl(e, "frame") }
         Benchmark.recordGlDraw(System.nanoTime() - drawStartNanos)
+        // Alpha.67 (M1): the CPU-side blocks, separately from the
+        // draw calls above — the fields hold what this draw's
+        // blocks measured (-1 where a block did not run), even
+        // when drawFrame threw part-way through.
+        Benchmark.recordCpuBlocks(cpuUploadNanos, cpuHashNanos, cpuMotionNanos, cpuFillNanos)
     }
 
     /**
@@ -1070,6 +1113,10 @@ class AtomicGlRenderer(
      * inner chain catches behave exactly as before.
      */
     private fun drawFrame() {
+        // Alpha.67 (M1): the CPU-block timer's scratch start —
+        // one local for the whole frame body, so the layer and
+        // Phase 1 branches time their blocks with the same clock.
+        var blockStart = 0L
         // Per-layer path (Phase 2.1): when the preset wants layers
         // and the session delivered a layer frame, the layer chain
         // draws from it. Otherwise the Phase 1 chain draws from the
@@ -1124,15 +1171,23 @@ class AtomicGlRenderer(
         // its own request (exactly one render per frame).
         host.frameGate.beginRender()
         if (layers != null) {
+            // Alpha.67 (M1): time the CPU-side blocks separately
+            // from the draw calls — the uploads accumulate across
+            // the three upload sites below (layers, affine, OAM).
+            var uploadNanos = 0L
+            blockStart = System.nanoTime()
             uploadLayers(layers)
+            uploadNanos += System.nanoTime() - blockStart
             host.clearPendingLayers(layers)
             // Temporal stabilisation (Phase 3, 5.5): hash the five
             // layer planes now that uploadLayers has normalised the
             // buffers (position 0, limit capacity). The hash runs
             // on duplicates, so no position/limit is disturbed.
+            blockStart = System.nanoTime()
             lastPlaneHashes = LongArray(LayerFrame.LAYER_COUNT) { i ->
                 hashLayerPlane(layers.layers[i])
             }
+            cpuHashNanos = System.nanoTime() - blockStart
             // The affine frame's VRAM version + epoch are this
             // frame's only (null when no affine frame arrives —
             // reset here, set by uploadAffine below).
@@ -1170,7 +1225,9 @@ class AtomicGlRenderer(
             var bitmapEligible = BooleanArray(4)
             if (affine != null) {
                 host.clearPendingAffine(affine)
+                blockStart = System.nanoTime()
                 uploadAffine(affine)
+                uploadNanos += System.nanoTime() - blockStart
                 affineEligible = affineEligibleLayers(metaBytes)
                 // Bitmap supersampling (Phase 2.8): same metadata,
                 // same VRAM + palette upload — the bitmap pass
@@ -1185,7 +1242,9 @@ class AtomicGlRenderer(
             // chain checks that itself (see runLayerChain).
             if (oam != null) {
                 host.clearPendingOam(oam)
+                blockStart = System.nanoTime()
                 uploadOam(oam)
+                uploadNanos += System.nanoTime() - blockStart
             }
             if (affine != null) {
                 affine.paletteHistory.duplicate().get(paletteScratch)
@@ -1195,18 +1254,30 @@ class AtomicGlRenderer(
             // frame against the previous one. No draw-path code
             // reads the result yet — the later temporal consumers
             // (5.5 / 5.2 / 5.4) read GlRenderer.lastMotionField.
+            // Alpha.67 (M1): the motion field is a CPU-side block
+            // of its own — timed here, not folded into uploads.
+            blockStart = System.nanoTime()
             lastMotionField = motionTracker.update(metaBytes, paletteBytes)
+            cpuMotionNanos = System.nanoTime() - blockStart
+            cpuUploadNanos = uploadNanos
             // The composited Bitmap arrived too, but the layer chain
             // does not use it; clear it so it does not linger.
             if (bitmap != null) host.clearPendingFrame(bitmap)
             frameCount++
-            runCatching { runLayerChain(tileData, affineEligible, bitmapEligible, layers) }.onFailure { e ->
+            var fillNanos = -1L
+            runCatching { fillNanos = runLayerChain(tileData, affineEligible, bitmapEligible, layers) }.onFailure { e ->
                 failGl(e, "layer chain")
             }
+            cpuFillNanos = fillNanos
             return
         }
         if (bitmap != null) {
+            // Alpha.67 (M1): the Phase 1 upload is the same
+            // uploads block — the hash, motion field and fill
+            // planning do not run on this path, so they stay -1.
+            blockStart = System.nanoTime()
             uploadSource(bitmap)
+            cpuUploadNanos = System.nanoTime() - blockStart
             host.clearPendingFrame(bitmap)
             frameCount++
         }
@@ -1219,6 +1290,13 @@ class AtomicGlRenderer(
 
     private fun runChain() {
         val preset = host.preset
+        // Alpha.67 (M1): the RCAS ablation toggle — the same
+        // group as the layer chain's final pass, so one toggle
+        // names the final screen pass on either chain. The rest
+        // of the M1 groups are layer-chain-only (the Phase 1
+        // chain has no composite, hybrid stage, or dither /
+        // deband passes to skip).
+        val skipRcas = M1Ablation.isSkipped(M1Group.RCAS)
         // Resolve the internal target height from the Render
         // resolution setting and the surface size (Auto follows the
         // display; 1080p / 4K force their heights). The on-screen
@@ -1309,11 +1387,16 @@ class AtomicGlRenderer(
         // down.
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glViewport(screenArea.offsetX, screenArea.offsetY, screenArea.width, screenArea.height)
-        drawPassToScreen(
-            PassSpec("rcas", "rcas.vert", "rcas.frag", 1f, 1f),
-            gameTarget.texture, internalArea.width, internalArea.height,
-            flipV = chainNeedsFinalFlip(preset),
-        )
+        // Alpha.67 (M1): skipping RCAS leaves the charcoal
+        // clear on screen for the frame — the ablation's
+        // gl_draw delta is the final pass's cost.
+        if (!skipRcas) {
+            drawPassToScreen(
+                PassSpec("rcas", "rcas.vert", "rcas.frag", 1f, 1f),
+                gameTarget.texture, internalArea.width, internalArea.height,
+                flipV = chainNeedsFinalFlip(preset),
+            )
+        }
         activeChain = chainName()
         host.markConsumed()
         checkGl("runChain")
@@ -1370,14 +1453,34 @@ class AtomicGlRenderer(
      * does not corrupt the atlas: fills only ADD entries, each
      * layer stamps its own cells, and a later lookup miss just
      * refills from the current plane (correct, one extra fill).
+     *
+     * Alpha.67 (M1): returns the fill-planning CPU time in
+     * nanoseconds (-1 when no fill planning ran this frame).
+     * The M1 ablation toggles gate only their own group's draw
+     * calls — the chain still runs end to end, and the picture
+     * during an ablation capture is wrong by design.
      */
     private fun runLayerChain(
         tileData: TileFrameData?,
         affineEligible: BooleanArray,
         bitmapEligible: BooleanArray,
         layers: LayerFrame,
-    ) {
+    ): Long {
         val preset = host.preset
+        // Alpha.67 (M1): read the ablation toggles once per
+        // frame — the GL thread must never re-read them
+        // mid-chain, or one frame could half-skip a group.
+        val skipLayerScalefx = M1Ablation.isSkipped(M1Group.LAYER_SCALEX)
+        val skipComposite = M1Ablation.isSkipped(M1Group.COMPOSITE)
+        val skipXbrPass0 = M1Ablation.isSkipped(M1Group.XBR_PASS0)
+        val skipXbrPass1 = M1Ablation.isSkipped(M1Group.XBR_PASS1)
+        val skipBsplineX = M1Ablation.isSkipped(M1Group.BSPLINE_X)
+        val skipBsplineY = M1Ablation.isSkipped(M1Group.BSPLINE_Y)
+        val skipBilateral = M1Ablation.isSkipped(M1Group.JINC2_BILATERAL)
+        val skipDeblur = M1Ablation.isSkipped(M1Group.DEBLUR)
+        val skipRcas = M1Ablation.isSkipped(M1Group.RCAS)
+        val skipDither = M1Ablation.isSkipped(M1Group.DITHER)
+        val skipDeband = M1Ablation.isSkipped(M1Group.DEBAND)
         val resolvedHeight = resolveTargetHeight(
             preset.renderResolution, surfaceWidth, surfaceHeight,
         )
@@ -1387,7 +1490,7 @@ class AtomicGlRenderer(
             internalArea.width <= 0 || internalArea.height <= 0
         ) {
             clearCharcoal()
-            return
+            return -1L
         }
         if (resolvedHeight != activeTargetHeight) {
             releaseTargets()
@@ -1452,7 +1555,14 @@ class AtomicGlRenderer(
         // on. A missing tile frame means no inversion this frame
         // (the palette plane needs the grid) — those layers just
         // take the plain ScaleFX pass.
-        val ditherEligible = if (tileData != null && preset.ditherInversionEnabled) {
+        // Alpha.67 (M1): a skipped dither group reads as
+        // ineligible everywhere — the layer takes the plain
+        // ScaleFX pass, and the producer prediction below agrees
+        // (it reads this same array), so the temporal gate never
+        // sees a predicted-dither / actual-plain mismatch.
+        val ditherEligible = if (skipDither) {
+            BooleanArray(TileKey.LAYERS)
+        } else if (tileData != null && preset.ditherInversionEnabled) {
             DitherInversion.ditherEligibleLayers(tileData.metaBytes)
         } else {
             BooleanArray(TileKey.LAYERS)
@@ -1468,7 +1578,13 @@ class AtomicGlRenderer(
         // tile frame means no debanding this frame (the eligibility
         // needs the metadata). Stamped layers are skipped: debanding
         // is not applied to them in v1 (same limitation as 5.2 §3.2).
-        val debandEligible = if (tileData != null && preset.debandingEnabled) {
+        // Alpha.67 (M1): same rule as dither above — a skipped
+        // deband group reads as ineligible everywhere, so the
+        // layer takes the plain ScaleFX pass and the prediction
+        // agrees.
+        val debandEligible = if (skipDeband) {
+            BooleanArray(TileKey.LAYERS)
+        } else if (tileData != null && preset.debandingEnabled) {
             Debanding.debandEligibleLayers(tileData.metaBytes)
         } else {
             BooleanArray(TileKey.LAYERS)
@@ -1554,8 +1670,17 @@ class AtomicGlRenderer(
         // remaining cap gets no plan and falls back, as before. The
         // plans are computed in layer order, so the cap accounting
         // matches the old per-layer stampLayer calls exactly.
+        // Alpha.67 (M1): the fill-planning CPU time is the
+        // function's return value. A skipped layer-ScaleFX group
+        // plans nothing — the plans would reserve atlas slots
+        // whose fills never draw, and a later lookup could serve
+        // a slot that was never filled — so the whole stamp
+        // machinery (planning and fills) is skipped with it, and
+        // the timer reads -1 (did not run) for the frame.
+        var fillPlanNanos = -1L
         val fillPlans = arrayOfNulls<FillPlan>(TileKey.LAYERS)
-        if (dedupData != null) {
+        if (dedupData != null && !skipLayerScalefx) {
+            val fillStart = System.nanoTime()
             val sheetFills = ArrayList<SheetFill>()
             for (i in 0 until TileKey.LAYERS) {
                 if (reusable[i] || !eligible[i]) continue
@@ -1565,6 +1690,7 @@ class AtomicGlRenderer(
                     sheetFills.add(SheetFill(cx, cy, slot, i, sheetFills.size))
                 }
             }
+            fillPlanNanos = System.nanoTime() - fillStart
             if (sheetFills.isNotEmpty()) {
                 drawSheetFills(sheetFills)
             }
@@ -1588,6 +1714,21 @@ class AtomicGlRenderer(
                 getTarget(
                     GAME_WIDTH * 2, GAME_HEIGHT * 2, layerTextures[i], linearFilter = true,
                 )
+            }
+            // Alpha.67 (M1): a skipped layer-ScaleFX group runs
+            // no upscale pass for this layer — no ScaleFX, no
+            // affine / bitmap producer, no stamp. The composite
+            // reads the target's previous contents (the last
+            // frame's 2x output, or a stale pool target), which
+            // is wrong by design. The target is NOT this frame's
+            // output, so reuse must not serve it next frame, and
+            // the tracker records no producer for it.
+            if (skipLayerScalefx) {
+                layer2x[i] = target.texture
+                if (persistent2xAvailable) {
+                    reuseValid[i] = false
+                }
+                continue
             }
             // Alpha.59: the fill plan for this layer was computed
             // before the loop (see above). A plan means the layer
@@ -1735,7 +1876,13 @@ class AtomicGlRenderer(
         val compositeTarget = getTarget(
             GAME_WIDTH * 2, GAME_HEIGHT * 2, *layer2x, linearFilter = false,
         )
-        drawComposite(layer2x, metaTexture, compositeTarget)
+        // Alpha.67 (M1): a skipped composite group runs no
+        // composite pass — the hybrid stage reads the target's
+        // previous contents. The target is still allocated
+        // above, so the stage's wiring is unchanged.
+        if (!skipComposite) {
+            drawComposite(layer2x, metaTexture, compositeTarget)
+        }
         val compW = GAME_WIDTH * 2
         val compH = GAME_HEIGHT * 2
         val xbr3xW = compW * 3
@@ -1747,13 +1894,19 @@ class AtomicGlRenderer(
         // 1. xbr-lv2 pass0: 1x on the composite — the packed edge
         // info for pass1. The pool's RGBA16F rule carries it:
         // the info packs five flags per channel, up to 79.
+        // Alpha.67 (M1): each hybrid pass is gated on its own
+        // toggle below — the targets are still allocated, only
+        // the draw call is skipped, so a skipped pass's
+        // downstream reads the target's previous contents.
         val xbrInfoTarget = getTarget(
             compW, compH, compositeTarget.texture, linearFilter = false,
         )
-        drawPass(
-            steps[0],
-            compositeTarget.texture, compW, compH, xbrInfoTarget,
-        )
+        if (!skipXbrPass0) {
+            drawPass(
+                steps[0],
+                compositeTarget.texture, compW, compH, xbrInfoTarget,
+            )
+        }
         // 2. xbr-lv2 pass1: 3x to 1440x960. Main input is the
         // pass-0 info; the extra input is the composite itself
         // (the colours pass1 interpolates).
@@ -1761,19 +1914,23 @@ class AtomicGlRenderer(
             xbr3xW, xbr3xH, xbrInfoTarget.texture, compositeTarget.texture,
             linearFilter = false,
         )
-        drawPass(
-            steps[1],
-            xbrInfoTarget.texture, compW, compH, xbr3xTarget,
-            extraTex = compositeTarget.texture, extraW = compW, extraH = compH,
-        )
+        if (!skipXbrPass1) {
+            drawPass(
+                steps[1],
+                xbrInfoTarget.texture, compW, compH, xbr3xTarget,
+                extraTex = compositeTarget.texture, extraW = compW, extraH = compH,
+            )
+        }
         // 3. b-spline-x: 1440x960 -> game-area width x 960.
         val guideXTarget = getTarget(
             internalArea.width, xbr3xH, xbr3xTarget.texture, linearFilter = false,
         )
-        drawPass(
-            steps[2],
-            xbr3xTarget.texture, xbr3xW, xbr3xH, guideXTarget,
-        )
+        if (!skipBsplineX) {
+            drawPass(
+                steps[2],
+                xbr3xTarget.texture, xbr3xW, xbr3xH, guideXTarget,
+            )
+        }
         // 4. b-spline-y: -> the game area (the guide). LINEAR
         // filtering: the bilateral samples this texture
         // bilinearly (preset filter_linear5), and the pool's
@@ -1782,10 +1939,12 @@ class AtomicGlRenderer(
             internalArea.width, internalArea.height, guideXTarget.texture,
             linearFilter = true,
         )
-        drawPass(
-            steps[3],
-            guideXTarget.texture, internalArea.width, xbr3xH, guideTarget,
-        )
+        if (!skipBsplineY) {
+            drawPass(
+                steps[3],
+                guideXTarget.texture, internalArea.width, xbr3xH, guideTarget,
+            )
+        }
         // 5. jinc2-bilateral: resample the composite to the game
         // area, range-weighted by the guide. Main input is the
         // guide (LINEAR); the extra input is the composite
@@ -1795,11 +1954,13 @@ class AtomicGlRenderer(
             guideTarget.texture, compositeTarget.texture,
             linearFilter = false,
         )
-        drawPass(
-            steps[4],
-            guideTarget.texture, internalArea.width, internalArea.height, bilateralTarget,
-            extraTex = compositeTarget.texture, extraW = compW, extraH = compH,
-        )
+        if (!skipBilateral) {
+            drawPass(
+                steps[4],
+                guideTarget.texture, internalArea.width, internalArea.height, bilateralTarget,
+                extraTex = compositeTarget.texture, extraW = compW, extraH = compH,
+            )
+        }
         // 6. deblur-fast: 1x into the game target, sRGB-encoding
         // there (the last linear-light pass — the encode the
         // retired jinc2-resample pass used to do).
@@ -1819,10 +1980,12 @@ class AtomicGlRenderer(
             internalArea.width, internalArea.height, bilateralTarget.texture,
             linearFilter = true,
         )
-        drawPass(
-            steps[5],
-            bilateralTarget.texture, internalArea.width, internalArea.height, gameTarget,
-        )
+        if (!skipDeblur) {
+            drawPass(
+                steps[5],
+                bilateralTarget.texture, internalArea.width, internalArea.height, gameTarget,
+            )
+        }
         // RCAS: internal game area -> screen, viewport = the
         // on-screen game-area rect. No flip: each 2x texture holds
         // a once-flipped image and the composite flipped it back
@@ -1833,14 +1996,20 @@ class AtomicGlRenderer(
         // decides this.
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glViewport(screenArea.offsetX, screenArea.offsetY, screenArea.width, screenArea.height)
-        drawPassToScreen(
-            PassSpec("rcas", "rcas.vert", "rcas.frag", 1f, 1f),
-            gameTarget.texture, internalArea.width, internalArea.height,
-            flipV = false,
-        )
+        // Alpha.67 (M1): skipping RCAS leaves the charcoal
+        // clear on screen for the frame — the ablation's
+        // gl_draw delta is the final pass's cost.
+        if (!skipRcas) {
+            drawPassToScreen(
+                PassSpec("rcas", "rcas.vert", "rcas.frag", 1f, 1f),
+                gameTarget.texture, internalArea.width, internalArea.height,
+                flipV = false,
+            )
+        }
         activeChain = layerChainName()
         host.markConsumed()
         checkGl("runLayerChain")
+        return fillPlanNanos
     }
 
     /**

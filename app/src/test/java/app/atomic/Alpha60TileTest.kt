@@ -48,16 +48,21 @@ class Alpha60TileTest {
     }
 
     @Test
-    fun `mp2k tile mark is a music note at 16sp, not a dot`() {
+    fun `mp2k tile mark is a music note at 24sp next to the name, not a dot`() {
         val src = source("Library.kt")
         assertTrue(src.contains("\"♪\""))
         assertTrue(src.contains("if (game.mp2kDetected)"))
-        // Alpha.63: 12sp was a little too small — the note is 16sp now.
+        // Alpha.67: 16sp on the art was still too small — the note
+        // is 24sp now, in the tile next to the game name, so it
+        // sits after the name in the tile body, never on the art.
+        val nameAt = src.indexOf("tileNameFontSizeSp(displayName).sp")
+        assertTrue(nameAt >= 0)
         val mark = src.indexOf("if (game.mp2kDetected)")
         assertTrue(mark >= 0)
+        assertTrue("note must sit after the name, not on the art", mark > nameAt)
         val block = src.substring(mark, minOf(mark + 300, src.length))
-        assertTrue(block.contains("fontSize = 16.sp"))
-        assertTrue(!block.contains("12.sp"))
+        assertTrue(block.contains("fontSize = 24.sp"))
+        assertTrue(!block.contains("16.sp"))
         // The 8 dp dot is gone: no 8 dp sized element remains.
         assertTrue(!src.contains(".size(8.dp)"))
     }
