@@ -1,8 +1,10 @@
 package app.atomic
 
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -11,13 +13,22 @@ import java.nio.ByteOrder
 //
 // The skip decision is a conjunction: a previous frame was
 // presented, the current frame's fingerprint equals it, the
-// watchdog has not fired, no fade is active, no input arrived
-// since the last frame, and no M1 ablation toggle is on. Any
-// single failure draws — the safe direction is always to draw.
-// The wiring itself (GlRenderer computing the fingerprint from
-// the raw pending buffers and returning early on a skip) needs
-// the GL view and is verified by inspection + the CI build, not
-// here: the decision it calls is this pure function.
+// current frame had palette observability, the watchdog has not
+// fired, no fade is active, no input arrived since the last
+// frame, and no M1 ablation toggle is on. Any single failure
+// draws — the safe direction is always to draw. The wiring
+// itself (GlRenderer computing the fingerprint from the raw
+// pending buffers and returning early on a skip) needs the GL
+// view and is verified by inspection + the CI build, not here:
+// the decision it calls is this pure function.
+//
+// Alpha.73 adds the fix tests (brief §proof (a)–(f)): the
+// palette / BLDY / alpha-fade alternations, the VRAM-only and
+// palette-generation-only changes, and the no-observability
+// case. (c)–(f) FAIL on the 72 decision logic and PASS on the
+// fixed logic (see verify-alpha73/discrim-run.py); (a)/(b)
+// pass on both — they pin the alternation shape, not a new
+// conjunct.
 // SPDX-License-Identifier: GPL-3.0-or-later
 class StaticFrameSkipTest {
 
@@ -30,6 +41,12 @@ class StaticFrameSkipTest {
         oamPresent: Boolean = true,
         tile: Long = 404L,
         tilePresent: Boolean = true,
+        vram: Long = if (affine) 606L else 0L,
+        vramPresent: Boolean = affine,
+        vramVersion: Int? = if (affine) 7 else null,
+        epoch: Int? = if (affine) 3 else null,
+        paletteGen: Long = 707L,
+        paletteGenPresent: Boolean = true,
         preset: PresetStore.ResolvedPreset = PresetStore.ResolvedPreset(),
         width: Int = 1920,
         height: Int = 1080,
@@ -42,6 +59,12 @@ class StaticFrameSkipTest {
         oamPresent = oamPresent,
         tileHash = tile,
         tilePresent = tilePresent,
+        vramHash = vram,
+        vramPresent = vramPresent,
+        vramVersion = vramVersion,
+        epoch = epoch,
+        paletteGenHash = paletteGen,
+        paletteGenPresent = paletteGenPresent,
         preset = preset,
         surfaceWidth = width,
         surfaceHeight = height,
@@ -140,6 +163,192 @@ class StaticFrameSkipTest {
         assertFalse(skip(fp(affine = false, palette = 0L), fp(affine = true, palette = 202L)))
     }
 
+    // ---- Alpha.73: the fix (brief §proof (a)–(f)) ----
+
+    @Test
+    fun `three palette states never skip`() {
+        // (a) The fade alternates between three palette states;
+        // the planes differ each step, so no step may skip.
+        val a = fp(planes = listOf(11L, 22L, 33L, 44L, 55L))
+        val b = fp(planes = listOf(12L, 22L, 33L, 44L, 55L))
+        val c = fp(planes = listOf(13L, 22L, 33L, 44L, 55L))
+        assertFalse(skip(a, b))
+        assertFalse(skip(b, c))
+        assertFalse(skip(a, c))
+    }
+
+    @Test
+    fun `bldy stepping draws`() {
+        // (b) The brightness fade steps: the metadata hash
+        // differs each step, so no step may skip — and a frame
+        // carrying an active BLDY fade never skips even when the
+        // meta bytes happen to match.
+        assertFalse(skip(fp(meta = 101L), fp(meta = 102L)))
+        assertFalse(skip(fp(meta = 102L), fp(meta = 103L)))
+        assertFalse(skip(fp(), fp(), fadeActive = true))
+    }
+
+    @Test
+    fun `alpha fade inhibits the skip`() {
+        // (c) A BLEND_ALPHA fade with a real mix (EVA/EVB > 0,
+        // targets set) is an active fade — 72 did not inhibit
+        // it, so the same intro could skip through the fade.
+        val alphaMeta = metaWithAlphaFade(0, eva = 8, evb = 8)
+        assertTrue(metaHasActiveFade(alphaMeta))
+        assertFalse(skip(fp(), fp(), fadeActive = metaHasActiveFade(alphaMeta)))
+    }
+
+    @Test
+    fun `alpha blend with no mix is not a fade`() {
+        // EVA 0, EVB 0, or no targets: the mix outputs one side
+        // unchanged, so nothing animates and the skip may fire.
+        assertFalse(metaHasActiveFade(metaWithAlphaFade(0, eva = 0, evb = 8)))
+        assertFalse(metaHasActiveFade(metaWithAlphaFade(0, eva = 8, evb = 0)))
+        assertFalse(metaHasActiveFade(metaWithAlphaFade(0, eva = 8, evb = 8, targets = false)))
+    }
+
+    @Test
+    fun `vram-only change draws`() {
+        // (d) Identical planes/meta/palette/OAM/tiles, different
+        // VRAM: the affine pass reads VRAM directly, so the
+        // output can change while every 72 field stays equal.
+        assertFalse(skip(fp(), fp(vram = 607L)))
+        assertFalse(skip(fp(), fp(vramVersion = 8)))
+        assertFalse(skip(fp(), fp(epoch = 4)))
+    }
+
+    @Test
+    fun `palette-generation-only change draws`() {
+        // (e) Identical planes, bumped palette generations: the
+        // palette write is visible in the explicit field even
+        // though no plane byte changed.
+        assertFalse(skip(fp(), fp(paletteGen = 708L)))
+    }
+
+    @Test
+    fun `no palette observability draws`() {
+        // (f) Neither tiles nor affine arrived: no palette was
+        // observable, so the fingerprint cannot prove the
+        // palette did not change — draw, even on identical
+        // fingerprints.
+        val noObs = fp(
+            affine = false, palette = 0L,
+            tile = 0L, tilePresent = false,
+            vram = 0L, vramPresent = false,
+            vramVersion = null, epoch = null,
+            paletteGen = 0L, paletteGenPresent = false,
+        )
+        assertFalse(skip(noObs, noObs))
+    }
+
+    // ---- Alpha.73: the fingerprint-field helpers ----
+
+    private fun tileVersions(paletteGens: IntArray, fill: Int = 0): ByteBuffer {
+        // A TileFrame versions buffer: 32 palette gens, 3072
+        // VRAM-slot gens, epoch, flags (12424 bytes).
+        val buf = ByteBuffer.allocate(TileFrame.VERSIONS_BYTES)
+            .order(ByteOrder.nativeOrder())
+        val ints = buf.asIntBuffer()
+        for (i in paletteGens.indices) ints.put(i, paletteGens[i])
+        for (i in 32 until TileFrame.VERSIONS_BYTES / 4) ints.put(i, fill)
+        return buf
+    }
+
+    private fun affineVersions(vramVersion: Int, epoch: Int, paletteGens: IntArray): ByteBuffer {
+        val buf = ByteBuffer.allocate(AffineFrame.VERSIONS_BYTES)
+            .order(ByteOrder.nativeOrder())
+        val ints = buf.asIntBuffer()
+        ints.put(AffineFrame.VRAM_VERSION_INDEX, vramVersion)
+        ints.put(AffineFrame.EPOCH_INDEX, epoch)
+        for (i in paletteGens.indices) {
+            ints.put(AffineFrame.PALETTE_GENS_INDEX + i, paletteGens[i])
+        }
+        return buf
+    }
+
+    @Test
+    fun `palette generations hash reads the tile versions`() {
+        val gens = IntArray(32) { it + 1 }
+        val (hash, present) = paletteGenerationsHash(tileVersions(gens), null)
+        assertTrue(present)
+        assertEquals(fnv1a64Window(tileVersions(gens), 0, 128), hash)
+        // A change after the palette generations (a VRAM-slot
+        // generation) does not move the palette hash — the tile
+        // hash already covers the whole versions buffer.
+        val other = tileVersions(gens, fill = 9)
+        assertEquals(hash, paletteGenerationsHash(other, null).first)
+        // A change inside the palette generations does.
+        val changed = IntArray(32) { it + 1 }.also { it[31] = 99 }
+        assertTrue(paletteGenerationsHash(tileVersions(changed), null).first != hash)
+    }
+
+    @Test
+    fun `palette generations hash falls back to the affine versions`() {
+        val gens = IntArray(32) { it + 1 }
+        val (hash, present) = paletteGenerationsHash(null, affineVersions(5, 2, gens))
+        assertTrue(present)
+        assertEquals(fnv1a64Window(affineVersions(5, 2, gens), 8, 128), hash)
+        // The VRAM version / epoch (u32s 0-1) are not palette
+        // generations: changing them does not move the hash.
+        assertEquals(hash, paletteGenerationsHash(null, affineVersions(6, 3, gens)).first)
+    }
+
+    @Test
+    fun `palette generations hash is absent with no observability`() {
+        assertEquals(0L to false, paletteGenerationsHash(null, null))
+        assertEquals(
+            0L to false,
+            paletteGenerationsHash(ByteBuffer.allocate(64), ByteBuffer.allocate(64)),
+        )
+    }
+
+    @Test
+    fun `affine version and epoch read u32s zero and one`() {
+        assertEquals(5 to 2, affineVersionEpoch(affineVersions(5, 2, IntArray(32))))
+        assertEquals(null, affineVersionEpoch(null))
+        assertEquals(null, affineVersionEpoch(ByteBuffer.allocate(4)))
+    }
+
+    @Test
+    fun `fnv1a64 window hashes exactly the window`() {
+        val bytes = ByteArray(64) { it.toByte() }
+        val buf = ByteBuffer.wrap(bytes)
+        val window = bytes.copyOfRange(8, 40)
+        assertEquals(fnv1a64(window), fnv1a64Window(buf, 8, 32))
+        // The window is independent of the buffer's position.
+        buf.position(20)
+        assertEquals(fnv1a64(window), fnv1a64Window(buf, 8, 32))
+        assertEquals(20, buf.position())
+    }
+
+    // ---- Alpha.73: the skip-path tracker reset (wiring pin) ----
+
+    private fun sourceFile(vararg candidates: String): File {
+        for (candidate in candidates) {
+            val file = File(candidate)
+            if (file.isFile) return file
+        }
+        assumeTrue("source file not found under any known path", false)
+        error("unreachable")
+    }
+
+    @Test
+    fun `skip path resets the reuse and motion trackers`() {
+        // H3: the next drawn frame after a skip run must
+        // re-render fresh, so the skip branch resets both
+        // trackers instead of leaving their retained state
+        // (their update calls cannot run faithfully there).
+        val src = sourceFile(
+            "GlRenderer.kt.txt",
+            "src/main/java/app/atomic/GlRenderer.kt",
+            "app/src/main/java/app/atomic/GlRenderer.kt",
+        ).readText()
+        val skipBlock = src.substringAfter("shouldSkipStaticFrame(")
+            .substringBefore("lastPresentedFingerprint = fingerprint")
+        assertTrue(skipBlock.contains("motionTracker.reset()"))
+        assertTrue(skipBlock.contains("reuseTracker.reset()"))
+    }
+
     // ---- FNV-1a-64 ----
 
     @Test
@@ -179,6 +388,25 @@ class StaticFrameSkipTest {
         val base = scanline * ScanlineMeta.SIZE_BYTES
         buf.putShort(base + 6, bldy.toShort())
         buf.put(base + 76, effect.toByte())
+        return buf
+    }
+
+    private fun metaWithAlphaFade(
+        scanline: Int,
+        eva: Int,
+        evb: Int,
+        targets: Boolean = true,
+    ): ByteBuffer {
+        val buf = ByteBuffer.allocate(ScanlineMeta.FRAME_BYTES)
+            .order(ByteOrder.LITTLE_ENDIAN)
+        val base = scanline * ScanlineMeta.SIZE_BYTES
+        // BLDCNT: BG0 as first target + backdrop as second target
+        // when targets are set (bits 0 and 13).
+        buf.putShort(base + 2, (if (targets) (1 or (1 shl 13)) else 0).toShort())
+        // BLDALPHA: EVA low byte, EVB high byte (the same decode
+        // CompositeRules uses).
+        buf.putShort(base + 4, (eva or (evb shl 8)).toShort())
+        buf.put(base + 76, CompositeRules.BLEND_ALPHA.toByte())
         return buf
     }
 

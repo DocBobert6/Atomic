@@ -1131,8 +1131,12 @@ class AtomicGlRenderer(
             // lastPlaneHashes is set here instead). The fingerprint
             // covers everything the layer chain's output is a
             // function of: plane pixels, metadata (which carries
-            // the BLDY fade), palette history, OAM, tile data, the
-            // resolved preset, and the surface size. A frame
+            // the BLDY fade), palette history, the VRAM the affine
+            // / bitmap / OAM-affine passes read directly (content
+            // hash + version + epoch), the palette generations as
+            // an explicit field, OAM, tile data, the resolved
+            // preset, and the surface size — and the skip requires
+            // palette observability (tiles or affine present). A frame
             // identical to the last presented one is re-presented,
             // not redrawn: with RENDERMODE_WHEN_DIRTY the last
             // buffer simply stays on screen at zero GPU cost. The
@@ -1152,6 +1156,16 @@ class AtomicGlRenderer(
                 )
             }
             lastPlaneHashes = planeHashes
+            // Alpha.73: the fingerprint also covers the VRAM the
+            // affine / bitmap / OAM-affine passes read directly
+            // (content hash + version + epoch — the minification
+            // hole) and the palette generations as an explicit
+            // field, and the skip requires palette observability
+            // (tiles or affine present).
+            val (paletteGenHash, paletteGenPresent) = paletteGenerationsHash(
+                tiles?.versions, affine?.versions,
+            )
+            val affineVersionEpoch = affine?.let { affineVersionEpoch(it.versions) }
             val fingerprint = StaticFrameFingerprint(
                 planeHashes = planeHashes.toList(),
                 metaHash = fnv1a64(layers.meta),
@@ -1161,6 +1175,12 @@ class AtomicGlRenderer(
                 oamPresent = oam != null,
                 tileHash = if (tiles != null) fnv1a64(tiles.grid, tiles.versions) else 0L,
                 tilePresent = tiles != null,
+                vramHash = if (affine != null) fnv1a64(affine.vram) else 0L,
+                vramPresent = affine != null,
+                vramVersion = affineVersionEpoch?.first,
+                epoch = affineVersionEpoch?.second,
+                paletteGenHash = paletteGenHash,
+                paletteGenPresent = paletteGenPresent,
                 preset = host.preset,
                 surfaceWidth = surfaceWidth,
                 surfaceHeight = surfaceHeight,
@@ -1180,11 +1200,31 @@ class AtomicGlRenderer(
                 // screen. frameCount does not advance: no frame was
                 // drawn (the FrameCount uniform is unused in the
                 // shader bodies, and the tile atlas stamps only on
-                // drawn frames). The trackers' retained state is
-                // untouched, which is correct — the skipped frame's
-                // inputs were identical to the presented frame's,
-                // so their state after processing it would be
-                // unchanged.
+                // drawn frames).
+                //
+                // Alpha.73 (H3): reset the reuse / motion trackers
+                // on the skip. Their retained state is exact for
+                // the presented frame, but their update() calls
+                // cannot run faithfully here: the reuse update
+                // needs the predicted producers, which are
+                // computed in runLayerChain from eligibility the
+                // skip path never builds — calling it with
+                // fabricated producers would corrupt the retained
+                // state, and the motion update on identical inputs
+                // is a no-op that only costs a 327 KB palette
+                // diff. Resetting instead makes the next drawn
+                // frame re-render fresh (reuse baseline,
+                // all-changed motion field), so it is provably
+                // correct whatever the fingerprint missed. Cost:
+                // one full re-render on the first drawn frame
+                // after a skip run — the thermal win (the skipped
+                // frames themselves) is untouched. The atlas needs
+                // no reset: its keys carry the palette / VRAM
+                // versions + epoch, so a content change can never
+                // serve a stale tile, and the draw path already
+                // drops it on an epoch change.
+                motionTracker.reset()
+                reuseTracker.reset()
                 host.clearPendingLayers(layers)
                 if (tiles != null) host.clearPendingTiles(tiles)
                 if (affine != null) host.clearPendingAffine(affine)
