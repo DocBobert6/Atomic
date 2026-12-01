@@ -119,15 +119,15 @@ every frame. An upscaler that assumes a static grid smears or kinks
 the rotated road; a bad final resample shimmers on every turn. This
 checkpoint is the affine test.
 
-### Primary — Mushroom Cup, Mario Circuit, first sweeper (slot 0)
+### Primary — Mushroom Cup, Peach Circuit, first sweeper (slot 0)
 
-- **Scene:** 1P Grand Prix → Mushroom Cup → Mario Circuit (the first
+- **Scene:** 1P Grand Prix → Mushroom Cup → Peach Circuit (the first
   track), 50cc, mid-race. The kart is exiting the first sweeping
   right-hand turn after the start line, so the road runs diagonally
   across the frame with the track rotated well off axis — road,
   grass, item box, and the HUD (position, lap, item slot) all visible.
 - **How to reach it from a fresh boot:** title screen → 1 Player
-  Grand Prix → Mushroom Cup → Mario Circuit → 50cc → race starts on
+  Grand Prix → Mushroom Cup → Peach Circuit → 50cc → race starts on
   "GO!". Drive forward through the first turn; save the state as the
   kart exits the turn with the road at a clear diagonal.
 - **Or from a save:** Grand Prix progress is saved per cup; any save
@@ -183,7 +183,7 @@ each app's own.
 | Golden Sun | 1 | First world-map battle, menu open | | | | |
 | Pokémon FireRed | 0 | Pallet Town sign, text box open | | | | |
 | Pokémon FireRed | 1 | First rival battle, first turn | | | | |
-| Mario Kart: Super Circuit | 0 | Mario Circuit, first sweeper exit | | | | |
+| Mario Kart: Super Circuit | 0 | Peach Circuit, first sweeper exit | | | | |
 | V-Rally 3 | 0 | First Arcade track, fast straight | | | | |
 
 Related: `AB-PROTOCOL.md` — how these checkpoints are used in the
