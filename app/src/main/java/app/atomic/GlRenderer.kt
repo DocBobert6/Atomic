@@ -1138,8 +1138,12 @@ class AtomicGlRenderer(
             // preset, and the surface size — and the skip requires
             // palette observability (tiles or affine present). A frame
             // identical to the last presented one is re-presented,
-            // not redrawn: with RENDERMODE_WHEN_DIRTY the last
-            // buffer simply stays on screen at zero GPU cost. The
+            // not redrawn: the skip path runs only the composite +
+            // hybrid final stage + RCAS from the persistent 2x
+            // targets, which still hold the last presented frame
+            // (an early return would swap in a stale BufferQueue
+            // buffer instead — the 72/73 flicker). The layer chain
+            // still does not run on a skip. The
             // guards live outside the fingerprint: a fade inhibits
             // (its output animates even on static input), any input
             // since the last frame forces a draw, an active M1
@@ -1193,14 +1197,30 @@ class AtomicGlRenderer(
                     fadeActive, inputDirty, M1Ablation.skipped.isNotEmpty(),
                 )
             ) {
-                // Skip: clear every pending slot exactly as the
-                // draw path would (the session reuses the buffer
-                // sets), count the skipped frame for the watchdog,
-                // and return — the last presented buffer stays on
-                // screen. frameCount does not advance: no frame was
-                // drawn (the FrameCount uniform is unused in the
-                // shader bodies, and the tile atlas stamps only on
-                // drawn frames).
+                // Skip: re-present the last presented frame
+                // instead of returning early. GLSurfaceView swaps
+                // after every onDrawFrame, including a skipped one,
+                // so an early return presents a stale BufferQueue
+                // buffer — during a fade hold the last few drawn
+                // frames sit at different fade levels, which is
+                // the 72/73 flicker. The persistent 2x targets
+                // still hold the last drawn (= last presented)
+                // frame, and the meta / 1x textures still hold
+                // that frame's data (the skip uploads nothing),
+                // so running only the composite + hybrid final
+                // stage + RCAS from them presents that frame,
+                // pixel-identical. The layer chain does not run
+                // (no runLayerChain, no uploads, no fill planning,
+                // no motion update) — that is the thermal win.
+                // Clear every pending slot exactly as the draw
+                // path would (the session reuses the buffer sets),
+                // count the skipped frame for the watchdog, and
+                // return. frameCount does not advance: no frame
+                // was drawn (the FrameCount uniform is unused in
+                // the shader bodies, and the tile atlas stamps
+                // only on drawn frames). lastPresentedFingerprint
+                // is not updated: we re-presented it, we did not
+                // draw a new frame.
                 //
                 // Alpha.73 (H3): reset the reuse / motion trackers
                 // on the skip. Their retained state is exact for
@@ -1230,6 +1250,47 @@ class AtomicGlRenderer(
                 if (affine != null) host.clearPendingAffine(affine)
                 if (oam != null) host.clearPendingOam(oam)
                 if (bitmap != null) host.clearPendingFrame(bitmap)
+                // Alpha.74: re-present. Only when the persistent
+                // 2x targets exist — without them the layer chain
+                // rendered into pool targets, which do not retain
+                // the last frame, so there is nothing faithful to
+                // re-present and the old early return stands.
+                if (persistent2xAvailable) {
+                    val layer2x = IntArray(LayerFrame.LAYER_COUNT) { i ->
+                        persistentTargets[i]!!.texture
+                    }
+                    val preset = host.preset
+                    val resolvedHeight = resolveTargetHeight(
+                        preset.renderResolution, surfaceWidth, surfaceHeight,
+                    )
+                    val screenArea = Framing.gameArea(
+                        surfaceWidth, surfaceHeight, resolvedHeight,
+                    )
+                    val internalArea = Framing.targetGameArea(resolvedHeight)
+                    if (screenArea.width <= 0 || screenArea.height <= 0 ||
+                        internalArea.width <= 0 || internalArea.height <= 0
+                    ) {
+                        clearCharcoal()
+                    } else {
+                        if (resolvedHeight != activeTargetHeight) {
+                            releaseTargets()
+                            activeTargetHeight = resolvedHeight
+                        }
+                        clearCharcoal()
+                        framePool.beginFrame()
+                        // No M1 ablation toggle is active on a
+                        // skip (the decision forbids it), so every
+                        // stage flag is false here.
+                        presentFromLayer2x(
+                            layer2x, screenArea, internalArea,
+                            skipComposite = false, skipXbrPass0 = false,
+                            skipXbrPass1 = false, skipBsplineX = false,
+                            skipBsplineY = false, skipBilateral = false,
+                            skipDeblur = false, skipRcas = false,
+                        )
+                        checkGl("runLayerChain")
+                    }
+                }
                 framesSinceLastDraw++
                 return
             }
@@ -1897,6 +1958,46 @@ class AtomicGlRenderer(
             layer2x[i] = target.texture
         }
 
+        presentFromLayer2x(
+            layer2x, screenArea, internalArea,
+            skipComposite, skipXbrPass0, skipXbrPass1,
+            skipBsplineX, skipBsplineY, skipBilateral, skipDeblur, skipRcas,
+        )
+        activeChain = layerChainName()
+        host.markConsumed()
+        checkGl("runLayerChain")
+        return fillPlanNanos
+    }
+
+    /**
+     * Alpha.74: the composite + hybrid final stage + RCAS tail of
+     * the layer chain, shared by the drawn path and the skip path.
+     * The drawn path calls it after the layer loop, with the M1
+     * ablation flags it read at the top of runLayerChain; the skip
+     * path calls it with all flags false (no ablation toggle is
+     * active on a skip — the skip decision forbids it). The inputs
+     * are the five 2x layer textures: on the drawn path they are
+     * this frame's freshly rendered targets, on the skip path the
+     * persistent 2x targets, which still hold the last drawn (=
+     * last presented) frame. Either way the composite reads the
+     * same meta texture and 1x sources, so the output is the last
+     * presented frame's output, pixel-identical. No layer pass
+     * runs here — the layer chain is the caller's job, and the
+     * skip path never calls it.
+     */
+    private fun presentFromLayer2x(
+        layer2x: IntArray,
+        screenArea: Framing.Area,
+        internalArea: Framing.Area,
+        skipComposite: Boolean,
+        skipXbrPass0: Boolean,
+        skipXbrPass1: Boolean,
+        skipBsplineX: Boolean,
+        skipBsplineY: Boolean,
+        skipBilateral: Boolean,
+        skipDeblur: Boolean,
+        skipRcas: Boolean,
+    ) {
         // Alpha.46 (shape S2b): composite the five 2x layers AT the
         // 2x grid (480x320, point priority — drawComposite sets
         // uPointSample/uLinearOutput), then the hybrid final stage
@@ -2040,10 +2141,6 @@ class AtomicGlRenderer(
                 flipV = false,
             )
         }
-        activeChain = layerChainName()
-        host.markConsumed()
-        checkGl("runLayerChain")
-        return fillPlanNanos
     }
 
     /**

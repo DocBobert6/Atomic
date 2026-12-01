@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.73
+# Atomic 0.1.0-alpha.74
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -750,6 +750,7 @@ are untouched.
 - Fixed a crash when closing a game while a benchmark capture was running: the audio track was stopped twice — once by the audio thread and once as the game closed — and the second stop crashed the app. The audio track now has exactly one owner, and closing a game also cancels any running capture.
 - Tile dedup now engages when the toggle is on: the per-frame fill cap used to count every missed cell, so with a cold atlas it was always exhausted and every layer fell back to the full upscale. It now counts distinct tiles, so the atlas warms up over the first frames and layers stamp from it after that. The picture is identical — a stamped tile is the same ScaleFX output the full pass would have produced — and the toggle stays off by default.
 - Various bug fixes and stability improvements.
+- Further bug fixes and stability improvements.
 
 ## Maintenance
 

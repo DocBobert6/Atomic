@@ -349,6 +349,126 @@ class StaticFrameSkipTest {
         assertTrue(skipBlock.contains("reuseTracker.reset()"))
     }
 
+    // ---- Alpha.74: the skip re-presents the last frame ----
+
+    private fun skipBlock(): String {
+        // The skip branch: from the decision call to the
+        // presented-fingerprint update that follows it (a draw).
+        val src = sourceFile(
+            "GlRenderer.kt.txt",
+            "src/main/java/app/atomic/GlRenderer.kt",
+            "app/src/main/java/app/atomic/GlRenderer.kt",
+        ).readText()
+        return src.substringAfter("shouldSkipStaticFrame(")
+            .substringBefore("lastPresentedFingerprint = fingerprint")
+    }
+
+    private fun presentBody(): String {
+        // The shared present tail: from its declaration to the
+        // uploadLayers doc comment that follows it. The function
+        // must exist — substringAfter returns the whole file
+        // when the delimiter is absent, which would silently
+        // pass the tail tests on a source without the fix.
+        val src = sourceFile(
+            "GlRenderer.kt.txt",
+            "src/main/java/app/atomic/GlRenderer.kt",
+            "app/src/main/java/app/atomic/GlRenderer.kt",
+        ).readText()
+        assertTrue(src.contains("private fun presentFromLayer2x("))
+        return src.substringAfter("private fun presentFromLayer2x(")
+            .substringBefore("Uploads one LayerFrame")
+    }
+
+    @Test
+    fun `skip path re-presents the last frame`() {
+        // The 72/73 early return swapped in a stale BufferQueue
+        // buffer; the skip must run the composite + final stage
+        // from the persistent 2x targets instead.
+        assertTrue(skipBlock().contains("presentFromLayer2x("))
+    }
+
+    @Test
+    fun `skip path runs no layer pass`() {
+        // The thermal win is the layer chain not running: no
+        // layer upscale, no uploads, no fill planning, no
+        // motion update on a skip. (Call sites with parens —
+        // the comments name the passes in prose.)
+        val block = skipBlock()
+        for (call in listOf(
+            "runLayerChain(", "uploadLayers(", "uploadAffine(",
+            "uploadOam(", "uploadSource(", "drawScalefx2xLayer(",
+            "drawAffinePass(", "drawBitmapPass(", "drawStampQuads(",
+            "drawSheetFills(", "planFills(", "motionTracker.update(",
+        )) {
+            assertFalse("skip block calls $call", block.contains(call))
+        }
+    }
+
+    @Test
+    fun `skip path leaves the motion and fill timers at minus one`() {
+        // M1: the timers are reset to -1 in onDrawFrame and only
+        // the draw path sets them — a skipped frame must read -1
+        // (did not run) for motion, fill, and uploads.
+        val block = skipBlock()
+        assertFalse(block.contains("cpuMotionNanos ="))
+        assertFalse(block.contains("cpuFillNanos ="))
+        assertFalse(block.contains("cpuUploadNanos ="))
+    }
+
+    @Test
+    fun `skip path does not advance frameCount or update the presented fingerprint`() {
+        // A re-present is not a draw: no new frame was drawn, so
+        // the frame counter and the presented fingerprint stay.
+        val block = skipBlock()
+        assertFalse(block.contains("frameCount++"))
+        assertFalse(block.contains("lastPresentedFingerprint ="))
+    }
+
+    @Test
+    fun `skip path re-presents only from persistent targets`() {
+        // Without the persistent 2x targets the layer chain
+        // rendered into pool targets, which do not retain the
+        // last frame — there is nothing faithful to re-present.
+        assertTrue(skipBlock().contains("persistent2xAvailable"))
+    }
+
+    @Test
+    fun `drawn path shares the present tail`() {
+        // The drawn path must call the same tail the skip path
+        // calls, with its own M1 flags — one source of truth for
+        // the composite + final stage, so the re-presented frame
+        // is the drawn frame's output by construction.
+        val src = sourceFile(
+            "GlRenderer.kt.txt",
+            "src/main/java/app/atomic/GlRenderer.kt",
+            "app/src/main/java/app/atomic/GlRenderer.kt",
+        ).readText()
+        val chain = src.substringAfter("private fun runLayerChain(")
+            .substringBefore("private fun presentFromLayer2x(")
+        assertTrue(chain.contains("presentFromLayer2x("))
+        assertTrue(chain.contains("skipComposite, skipXbrPass0, skipXbrPass1,"))
+        // The skip path passes every stage flag false (no M1
+        // ablation toggle is active on a skip — the decision
+        // forbids it).
+        assertTrue(skipBlock().contains("skipComposite = false"))
+        assertTrue(skipBlock().contains("skipRcas = false"))
+    }
+
+    @Test
+    fun `present tail runs the composite, all six hybrid passes, and RCAS`() {
+        // The tail is composite -> xbr pass0 -> xbr pass1 ->
+        // b-spline x -> b-spline y -> jinc2-bilateral ->
+        // deblur -> RCAS to screen. A missing step would change
+        // the re-presented picture.
+        val body = presentBody()
+        assertTrue(body.contains("drawComposite(layer2x, metaTexture, compositeTarget)"))
+        for (i in 0..5) {
+            assertTrue("present tail is missing hybrid step $i", body.contains("steps[$i]"))
+        }
+        assertTrue(body.contains("PassSpec(\"rcas\", \"rcas.vert\", \"rcas.frag\", 1f, 1f)"))
+        assertTrue(body.contains("drawPassToScreen("))
+    }
+
     // ---- FNV-1a-64 ----
 
     @Test
