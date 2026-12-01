@@ -13,7 +13,9 @@ import androidx.compose.ui.unit.dp
 // Alpha.68 — the pixel music note, drawn. One filled rect per set
 // pixel of PIXEL_NOTE_ROWS (see PixelNoteMap.kt): 8 columns by 12
 // rows, so each cell is size/8 wide and size/12 tall. The tile
-// uses it at 24.dp, the same size the text ♪ had. This file is
+// uses it at 16.dp — alpha.69: Robert 2026-11-30 found the 24dp
+// note too large and thick, so the redraw is 16sp with a slimmer
+// stem. This file is
 // NOT in the pure-test runner's verbatim list (Canvas needs
 // compose-ui); only PixelNoteMap.kt is — the map itself is what
 // the pure tests pin.
@@ -21,7 +23,7 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun PixelMusicNote(
     color: Color,
-    size: Dp = 24.dp,
+    size: Dp = 16.dp,
     modifier: Modifier = Modifier,
 ) {
     Canvas(modifier = modifier.size(size)) {

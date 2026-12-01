@@ -366,9 +366,10 @@ class Mp2kHleTest {
         // 8 dp dot — same detected-only condition. Alpha.67:
         // the note is 24sp next to the game name, not on the art.
         // Alpha.68: it is a drawn pixel note, not the text ♪.
+        // Alpha.69: redrawn at 16dp with a slimmer stem.
         val block = text.substring(mark, minOf(mark + 300, text.length))
         assertTrue("no pixel note inside the detected-only mark", block.contains("PixelMusicNote("))
-        assertTrue(block.contains("size = 24.dp"))
+        assertTrue(block.contains("size = 16.dp"))
         assertTrue("no text glyph in the tile mark", !block.contains("\"♪\""))
         assertTrue("the 8 dp dot is gone", text.indexOf(".size(8.dp)", mark) == -1)
         // Alpha.56: entryForFile reads the preset once into a

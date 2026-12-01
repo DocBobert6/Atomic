@@ -10,7 +10,7 @@ import org.junit.Test
 // runner copies the real sources next to the compiled tests as
 // .txt. The Compose / PixelCopy / GL behaviour itself is
 // CI-gated; the device gate is Robert's eye (a file from the
-// pause menu and from Settings, the 24sp note, the M1 toggles).
+// pause menu and from Settings, the 16sp note, the M1 toggles).
 // SPDX-License-Identifier: GPL-3.0-or-later
 class PictureReportWiringTest {
 

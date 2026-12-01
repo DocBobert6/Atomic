@@ -48,15 +48,16 @@ class Alpha60TileTest {
     }
 
     @Test
-    fun `mp2k tile mark is a pixel music note at 24dp next to the name, not a text glyph`() {
+    fun `mp2k tile mark is a pixel music note at 16dp next to the name, not a text glyph`() {
         val src = source("Library.kt")
         assertTrue(src.contains("if (game.mp2kDetected)"))
         // Alpha.67: 16sp on the art was still too small — the note
         // is 24sp now, in the tile next to the game name, so it
         // sits after the name in the tile body, never on the art.
-        // Alpha.68: it is a drawn pixel note, not the text ♪ —
-        // same 24dp size, same place, marked games only. The
-        // hold-menu line below keeps its text ♪ as-is.
+        // Alpha.68: it is a drawn pixel note, not the text ♪.
+        // Alpha.69: redrawn at 16dp with a slimmer stem — Robert
+        // found the 24dp note too large and thick. The hold-menu
+        // line below keeps its text ♪ as-is.
         val nameAt = src.indexOf("tileNameFontSizeSp(displayName).sp")
         assertTrue(nameAt >= 0)
         val mark = src.indexOf("if (game.mp2kDetected)")
@@ -64,7 +65,7 @@ class Alpha60TileTest {
         assertTrue("note must sit after the name, not on the art", mark > nameAt)
         val block = src.substring(mark, minOf(mark + 300, src.length))
         assertTrue(block.contains("PixelMusicNote("))
-        assertTrue(block.contains("size = 24.dp"))
+        assertTrue(block.contains("size = 16.dp"))
         assertTrue(block.contains("color = AtomicColors.indigo"))
         assertTrue(!block.contains("\"♪\""))
         assertTrue(!block.contains("fontSize = 24.sp"))

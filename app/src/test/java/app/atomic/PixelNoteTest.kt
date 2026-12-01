@@ -7,13 +7,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 
-// Alpha.68 — the pixel music note for the library tile, as pure
+// Alpha.69 — the pixel music note for the library tile, as pure
 // data (PixelNoteMap.kt): an 8-wide x 12-tall eighth note — a
-// filled head at the bottom-left, a stem up its right side, and
-// a flag wedge at the top-right. Rendered to a PNG and checked by
-// sight at true size before it shipped: it reads as a quaver at a
-// glance. The composable that draws it (PixelMusicNote.kt) is
-// pinned at the source below: one filled rect per set pixel.
+// filled head at the bottom-left, a one-cell stem up its right
+// side, and a two-cell flag nub at the top-right. Alpha.68 drew
+// it at 24dp; Robert 2026-11-30 found that too large and thick,
+// so alpha.69 redraws it at 16sp with a slimmer stem. Rendered
+// to a PNG and checked by sight at true size before it shipped:
+// it reads as a quaver at a glance. The composable that draws it
+// (PixelMusicNote.kt) is pinned at the source below: one filled
+// rect per set pixel.
 // SPDX-License-Identifier: GPL-3.0-or-later
 class PixelNoteTest {
 
@@ -37,11 +40,24 @@ class PixelNoteTest {
 
     @Test
     fun `stem column is filled from the flag to the head`() {
-        // Column 5: the stem, from the flag (row 1) down to the
-        // head (row 7); row 0 above it is empty.
-        assertFalse(pixelNoteFilled(5, 0))
-        for (row in 1..7) {
+        // Column 5: the stem, from the top (row 0) down to the
+        // head (row 7). Alpha.69: the stem is one cell wide
+        // throughout — no row above it is empty any more.
+        for (row in 0..7) {
             assertTrue("stem pixel missing at row $row", pixelNoteFilled(5, row))
+        }
+    }
+
+    @Test
+    fun `stem is one cell wide outside the flag`() {
+        // Alpha.69 — slimmer: outside the flag nub (rows 1-2),
+        // nothing sits right of the stem column at all, and
+        // nothing ever reaches column 7.
+        for (row in listOf(0, 3, 4, 5, 6, 7)) {
+            assertFalse("stem too thick at row $row", pixelNoteFilled(6, row))
+        }
+        for (row in 0..11) {
+            assertFalse("note strays to column 7 at row $row", pixelNoteFilled(7, row))
         }
     }
 
@@ -67,16 +83,16 @@ class PixelNoteTest {
 
     @Test
     fun `flag pixels are present at the top right`() {
-        // The wedge at the top of the stem, rows 1-4, columns 6-7.
+        // The slim flag nub at the top of the stem: rows 1-2,
+        // columns 5-6. Alpha.69: two cells wide, never three.
         assertTrue(pixelNoteFilled(6, 1))
         assertTrue(pixelNoteFilled(6, 2))
-        assertTrue(pixelNoteFilled(7, 2))
-        assertTrue(pixelNoteFilled(7, 3))
-        assertTrue(pixelNoteFilled(6, 4))
-        // The flag does not reach the row above it or the column
-        // left of the stem.
+        // No flag pixel anywhere else: nothing at column 7, and
+        // nothing right of the stem below row 2.
         assertFalse(pixelNoteFilled(7, 1))
-        assertFalse(pixelNoteFilled(7, 4))
+        assertFalse(pixelNoteFilled(7, 2))
+        assertFalse(pixelNoteFilled(6, 3))
+        assertFalse(pixelNoteFilled(6, 4))
         assertFalse(pixelNoteFilled(4, 2))
     }
 
@@ -121,7 +137,8 @@ class PixelNoteTest {
         // 8 columns by 12 rows: the cell is size/8 by size/12.
         assertTrue(text.contains("/ 8f"))
         assertTrue(text.contains("/ 12f"))
-        // Same 24dp default the text note had.
-        assertTrue(text.contains("size: Dp = 24.dp"))
+        // Alpha.69: 16dp default — Robert 2026-11-30 found the
+        // 24dp note too large and thick.
+        assertTrue(text.contains("size: Dp = 16.dp"))
     }
 }

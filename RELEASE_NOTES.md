@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.68
+# Atomic 0.1.0-alpha.69
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -700,6 +700,11 @@ are untouched.
   next to the game name, marked games only. The hold-menu line
   explaining it and the pause-menu switch keep their text ♪ as
   they were.
+- The music note on a marked game's tile is redrawn smaller and
+  slimmer: the same drawn pixel-art eighth note, now at 16dp with
+  a one-cell stem, in the same place next to the game name. The
+  24dp note read too large and thick on the tile; the redraw
+  keeps the pixel style and still reads as a note at a glance.
 
 ## Bug fixes
 
