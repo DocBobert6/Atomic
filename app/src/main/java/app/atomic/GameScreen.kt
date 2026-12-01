@@ -579,7 +579,14 @@ fun GameScreen(
     // stale session behind — audit bug 23). Safe to remember: they
     // read and write remembered state objects at call time, and
     // the session and held mask are remember(entry)-stable.
-    val onInputChanged = remember(entry) { { session.setInput(held.mask or GamepadInput.state.mask) } }
+    val onInputChanged = remember(entry) {
+        {
+            session.setInput(held.mask or GamepadInput.state.mask)
+            // Alpha.72 (A): any input forces a fresh GL draw, so
+            // the static-frame skip can never go stale on it.
+            renderer.noteInput()
+        }
+    }
     // Alpha.41: the haptics methods return the fire outcome
     // (played / rejected / threw) for the probe screen. The game
     // ignores it — these callbacks are declared () -> Unit, which
@@ -595,7 +602,12 @@ fun GameScreen(
     val onLightDown: () -> Unit = remember(entry) { { haptics.lightClick() } }
     val onShoulderDown: () -> Unit = remember(entry) { { haptics.shoulderClick() } }
     val onStickStateChanged = remember(entry) {
-        { mask: Int, deflection: Float -> session.setStickState(mask, deflection) }
+        { mask: Int, deflection: Float ->
+            session.setStickState(mask, deflection)
+            // Alpha.72 (A): stick movement is input too — the
+            // static-frame skip must not go stale on it.
+            renderer.noteInput()
+        }
     }
     // Alpha.39 — clear every held input (Poing!'s doPause rule):
     // the held mask, the stick state, the stored session mask, and
@@ -621,7 +633,12 @@ fun GameScreen(
     // (audit bug 23). The emu loop stays the single pusher of the
     // mask to the core — this only re-stores the merged mask.
     DisposableEffect(entry) {
-        GamepadInput.onMaskChanged = { session.setInput(held.mask or GamepadInput.state.mask) }
+        GamepadInput.onMaskChanged = {
+            session.setInput(held.mask or GamepadInput.state.mask)
+            // Alpha.72 (A): a pad press is input too — the
+            // static-frame skip must not go stale on it.
+            renderer.noteInput()
+        }
         GamepadInput.enabled = true
         onDispose {
             GamepadInput.onMaskChanged = null

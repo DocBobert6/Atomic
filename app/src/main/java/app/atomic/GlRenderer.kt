@@ -625,6 +625,13 @@ class AtomicGlRenderer(
      *  uploadAffine, reset each frame in onDrawFrame. */
     private val reuseTracker = TemporalReuseTracker()
     private var lastPlaneHashes: LongArray? = null
+    /** Alpha.72 (A): whole-chain static-frame skip — the
+     *  fingerprint of the last PRESENTED layer frame, and how many
+     *  frames have been skipped since it was drawn. Null means "no
+     *  presented layer frame yet" (first frame, or layers were off)
+     *  — the next layer frame always draws. GL thread only. */
+    private var lastPresentedFingerprint: StaticFrameFingerprint? = null
+    private var framesSinceLastDraw = 0
     private var affineVramVersion: Int? = null
     private var affineFrameEpoch: Int? = null
     /** Persistent 2x targets (Phase 3, 5.5): one 480x320 target
@@ -1100,6 +1107,7 @@ class AtomicGlRenderer(
             reuseValid.fill(false)
             reuseTracker.reset()
             lastPlaneHashes = null
+            lastPresentedFingerprint = null
         }
         val bitmap = host.pendingFrame
         if (layers == null && bitmap == null && frameCount == 0) {
@@ -1112,6 +1120,81 @@ class AtomicGlRenderer(
         // its own request (exactly one render per frame).
         host.frameGate.beginRender()
         if (layers != null) {
+            // Alpha.72 (A): whole-chain static-frame skip —
+            // fingerprint the frame from the raw pending buffers
+            // BEFORE any upload, then decide. The plane hash runs
+            // on rewound duplicates, so the buffers' positions are
+            // untouched and the bytes hashed are exactly the ones
+            // uploadLayers would hash after normalising — the
+            // values are the same ones the temporal-stabilisation
+            // hash below used to compute (the old block is gone;
+            // lastPlaneHashes is set here instead). The fingerprint
+            // covers everything the layer chain's output is a
+            // function of: plane pixels, metadata (which carries
+            // the BLDY fade), palette history, OAM, tile data, the
+            // resolved preset, and the surface size. A frame
+            // identical to the last presented one is re-presented,
+            // not redrawn: with RENDERMODE_WHEN_DIRTY the last
+            // buffer simply stays on screen at zero GPU cost. The
+            // guards live outside the fingerprint: a fade inhibits
+            // (its output animates even on static input), any input
+            // since the last frame forces a draw, an active M1
+            // ablation toggle forces a draw (the measurement needs
+            // every frame), and a watchdog forces a full draw every
+            // 30 frames regardless.
+            blockStart = System.nanoTime()
+            val planeHashes = LongArray(LayerFrame.LAYER_COUNT) { i ->
+                hashLayerPlane(
+                    layers.layers[i].duplicate().also {
+                        it.position(0)
+                        it.limit(it.capacity())
+                    },
+                )
+            }
+            lastPlaneHashes = planeHashes
+            val fingerprint = StaticFrameFingerprint(
+                planeHashes = planeHashes.toList(),
+                metaHash = fnv1a64(layers.meta),
+                paletteHash = if (affine != null) fnv1a64(affine.paletteHistory) else 0L,
+                affinePresent = affine != null,
+                oamHash = if (oam != null) fnv1a64(oam.oam, oam.spriteIndex, oam.generations) else 0L,
+                oamPresent = oam != null,
+                tileHash = if (tiles != null) fnv1a64(tiles.grid, tiles.versions) else 0L,
+                tilePresent = tiles != null,
+                preset = host.preset,
+                surfaceWidth = surfaceWidth,
+                surfaceHeight = surfaceHeight,
+            )
+            val fadeActive = metaHasActiveFade(layers.meta)
+            val inputDirty = host.takeInputDirty()
+            cpuHashNanos = System.nanoTime() - blockStart
+            if (shouldSkipStaticFrame(
+                    lastPresentedFingerprint, fingerprint, framesSinceLastDraw,
+                    fadeActive, inputDirty, M1Ablation.skipped.isNotEmpty(),
+                )
+            ) {
+                // Skip: clear every pending slot exactly as the
+                // draw path would (the session reuses the buffer
+                // sets), count the skipped frame for the watchdog,
+                // and return — the last presented buffer stays on
+                // screen. frameCount does not advance: no frame was
+                // drawn (the FrameCount uniform is unused in the
+                // shader bodies, and the tile atlas stamps only on
+                // drawn frames). The trackers' retained state is
+                // untouched, which is correct — the skipped frame's
+                // inputs were identical to the presented frame's,
+                // so their state after processing it would be
+                // unchanged.
+                host.clearPendingLayers(layers)
+                if (tiles != null) host.clearPendingTiles(tiles)
+                if (affine != null) host.clearPendingAffine(affine)
+                if (oam != null) host.clearPendingOam(oam)
+                if (bitmap != null) host.clearPendingFrame(bitmap)
+                framesSinceLastDraw++
+                return
+            }
+            lastPresentedFingerprint = fingerprint
+            framesSinceLastDraw = 0
             // Alpha.67 (M1): time the CPU-side blocks separately
             // from the draw calls — the uploads accumulate across
             // the three upload sites below (layers, affine, OAM).
@@ -1120,15 +1203,6 @@ class AtomicGlRenderer(
             uploadLayers(layers)
             uploadNanos += System.nanoTime() - blockStart
             host.clearPendingLayers(layers)
-            // Temporal stabilisation (Phase 3, 5.5): hash the five
-            // layer planes now that uploadLayers has normalised the
-            // buffers (position 0, limit capacity). The hash runs
-            // on duplicates, so no position/limit is disturbed.
-            blockStart = System.nanoTime()
-            lastPlaneHashes = LongArray(LayerFrame.LAYER_COUNT) { i ->
-                hashLayerPlane(layers.layers[i])
-            }
-            cpuHashNanos = System.nanoTime() - blockStart
             // The affine frame's VRAM version + epoch are this
             // frame's only (null when no affine frame arrives —
             // reset here, set by uploadAffine below).

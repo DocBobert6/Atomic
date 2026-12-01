@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.71
+# Atomic 0.1.0-alpha.72
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -714,6 +714,14 @@ are untouched.
   never silently degrades to the plain upscale — if a shader
   fails, the game shows the honest error screen with the failure
   export, as it should. The picture is unchanged.
+- The phone runs cooler on static screens — title screens, menus,
+  and dialogue boxes: when the emulated frame has not changed at
+  all, the picture is re-presented instead of redrawn, so the
+  graphics chain rests instead of running the same frame again.
+  The picture itself is identical — the exact same frame is
+  shown — and a scrolling game never skips: any change, any
+  input, or any fade draws fresh, and a full fresh draw happens
+  at least every 30 frames.
 
 ## Bug fixes
 

@@ -1,6 +1,7 @@
 package app.atomic
 
 import java.io.File
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -44,11 +45,25 @@ class GamepadWiringTest {
     fun `player merges touch and pad masks and manages the pad lifecycle`() {
         val src = source("GameScreen.kt")
         assertTrue(src.contains("session.setInput(held.mask or GamepadInput.state.mask)"))
-        assertTrue(src.contains("GamepadInput.onMaskChanged = { session.setInput(held.mask or GamepadInput.state.mask) }"))
+        // Alpha.72 (A): the pad callback is a block now — it pushes
+        // the merged mask and notes the input for the static-frame
+        // skip (see the input-notes test below).
+        assertTrue(src.contains("GamepadInput.onMaskChanged = {"))
         assertTrue(src.contains("GamepadInput.enabled = true"))
         assertTrue(src.contains("GamepadInput.enabled = false"))
         assertTrue(src.contains("GamepadInput.onMaskChanged = null"))
         assertTrue(src.contains("GamepadInput.state.clear()"))
+    }
+
+    @Test
+    fun `input events note the renderer for the static-frame skip`() {
+        val src = source("GameScreen.kt")
+        // Alpha.72 (A): touch buttons, stick movement and pad
+        // presses each call renderer.noteInput(), so a frame can
+        // never go stale on an input the fingerprint has not seen
+        // yet. Exactly three call sites: onInputChanged,
+        // onStickStateChanged, GamepadInput.onMaskChanged.
+        assertEquals(3, src.split("renderer.noteInput()").size - 1)
     }
 
     @Test

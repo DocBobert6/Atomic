@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.opengl.GLSurfaceView
 import android.view.Surface
 import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicBoolean
 
 // Atomic — display path (Phase 1: real GLES renderer).
 //
@@ -314,6 +315,25 @@ class DisplayRenderer {
     @Volatile
     var frameConsumed: Boolean = true
         private set
+
+    /**
+     * Alpha.72 (A): input since the last GL draw. Set by the UI
+     * thread on any gameplay input event (touch buttons, stick,
+     * gamepad) and consumed by the GL thread once per drawFrame —
+     * any input forces a fresh draw, so a frame can never go stale
+     * on an input the fingerprint has not seen yet. A set-and-clear
+     * that races a draw is safe in both directions: the flag is
+     * either seen (draw) or seen on the next frame (draw then).
+     */
+    private val inputDirty = AtomicBoolean(false)
+
+    /** UI thread: an input event happened — the next frame draws. */
+    fun noteInput() {
+        inputDirty.set(true)
+    }
+
+    /** GL thread: true when any input arrived since the last call. */
+    fun takeInputDirty(): Boolean = inputDirty.getAndSet(false)
 
     /** The next frame for the GL thread to upload, or null. */
     @Volatile
