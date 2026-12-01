@@ -14,12 +14,20 @@ import org.junit.Test
 // named gate, so the OBJ layer renders ScaleFX-only, the alpha.62
 // picture. The revert is a gate, not a deletion: the pass, the
 // TEMPORARY fallback and the failure export stay in the tree for
-// the real fix (host GL run of the real shader) afterwards. Pins
-// the gate at the source, in the style of OamSpritePassTest: the
-// pure runner copies the real sources next to the compiled tests
-// as .txt, and the real shader next to them. The Compose/GL
-// behaviour itself is CI-gated; the device gate is Robert's eye
-// on the three racing games vs alpha.62.
+// the real fix (host GL run of the real shader) afterwards.
+//
+// Alpha.70 — the revert is LIFTED. The host GL run of the real
+// shader showed the flip was in the pass-through, not the affine
+// math (the ScaleFX 2x texture is written flipped once; the shader
+// sampled it as if unflipped), the shader now mirrors the
+// pass-through row, and the gate is ON. This suite now pins the
+// re-enabled state: the gate is true, the oamApplies wiring and
+// the kept pass/fallback/export are unchanged. Pins the gate at
+// the source, in the style of OamSpritePassTest: the pure runner
+// copies the real sources next to the compiled tests as .txt, and
+// the real shader next to them. The Compose/GL behaviour itself is
+// CI-gated; the device gate is Robert's eye on the three racing
+// games vs alpha.69.
 // SPDX-License-Identifier: GPL-3.0-or-later
 class OamAffineRevertTest {
 
@@ -57,8 +65,8 @@ class OamAffineRevertTest {
     ).readText()
 
     @Test
-    fun `oam affine pass is off in alpha 66`() {
-        assertFalse(OAM_AFFINE_PASS_ENABLED)
+    fun `oam affine pass is on in alpha 70`() {
+        assertTrue(OAM_AFFINE_PASS_ENABLED)
     }
 
     @Test
@@ -71,8 +79,9 @@ class OamAffineRevertTest {
     fun `the obj layer falls back to the plain scalefx pass`() {
         val text = glRenderer()
         // The chain's final else: ScaleFX into the layer target,
-        // producer SCALEFX — the alpha.62 picture. With the gate
-        // false this is the branch the OBJ layer always takes.
+        // producer SCALEFX — the alpha.62 picture. With the gate on
+        // this is the branch the OBJ layer takes when the pass does
+        // not apply (no affine sprite in the frame).
         assertTrue(text.contains("drawScalefx2xLayer(layerTextures[i], target)\n                    actualProducer = PRODUCER_SCALEFX"))
     }
 

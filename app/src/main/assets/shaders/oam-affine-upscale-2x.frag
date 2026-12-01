@@ -19,7 +19,10 @@ precision highp usampler2D;
 // Inputs:
 //   uScalefx    — the ScaleFX 2x OBJ texture (the pass-through: every
 //                 pixel this shader does not re-evaluate is copied
-//                 from here exactly).
+//                 from here exactly). It is an FBO texture, written
+//                 flipped once, so the fetch mirrors its row (see
+//                 main); sampling it at (ox, oy) draws the
+//                 pass-through upside down (alpha.65).
 //   uLayer      — the 1x OBJ layer texture (colour RGB, flag byte in
 //                 A). Only the parent pixel's flag byte is read.
 //   uSpriteIndex — the winning sprite index, 240x160 R8UI (0-127 is
@@ -207,7 +210,19 @@ void main() {
 
     // The ScaleFX pixel: the pass-through for every pixel this
     // shader does not re-evaluate (copied exactly, colour + flags).
-    vec4 sfx = texelFetch(uScalefx, ivec2(ox, oy), 0);
+    // uScalefx is an FBO texture — the ScaleFX 2x output, written
+    // flipped once by the downsample's flipV (layerScalefxSteps) —
+    // so its memory row 0 is the picture's BOTTOM scanline, while
+    // oy = 0 is the TOP. Sampling it at (ox, oy) reads the mirrored
+    // scanline, and every pass-through pixel — the whole OBJ layer
+    // except the re-evaluated affine sprites — draws upside down
+    // (alpha.65: the kart and the HUD sprites, which are ordinary
+    // non-affine sprites, drew mirrored; the affine tree itself was
+    // correct). Mirror the row here. The re-evaluation below uses oy
+    // only through y = oy / 2 (the 1x scanline, read from the
+    // unflipped uploads) and is untouched by this.
+    vec4 sfx = texelFetch(uScalefx,
+                          ivec2(ox, int(uLayerSize.y) - 1 - oy), 0);
 
     // The 1x parent pixel's flag byte (row y = scanline y, the
     // layer texture is uploaded unflipped).

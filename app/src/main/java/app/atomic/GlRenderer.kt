@@ -151,19 +151,18 @@ internal class GlFailureLatch {
 }
 
 /**
- * Alpha.66 — REVERT of the alpha.63 affine-sprite pass. The pass's
- * shader compiles now (alpha.65 fixed the early-closing comment),
- * but its output is wrong on device: affine sprites render
- * upside-down/mirrored (Robert 2026-11-21, Mario Kart screenshots
- * + benchmark — the alpha.65 device gate FAILED on the picture).
- * The pass is OFF until the real fix lands — a host GL run of the
- * real shader, re-proven on real frames — so the OBJ layer renders
- * ScaleFX-only, the alpha.62 picture. The OAM branch, the
- * TEMPORARY fallback and the failure export stay in the tree,
- * unreachable while this is false; the revert is a gate, not a
- * deletion.
+ * Alpha.70 — the alpha.63 affine-sprite pass, FIXED and re-enabled.
+ * The alpha.66 revert is lifted: the host GL run of the real shader
+ * (alpha.70 proof) showed the flip was in the pass-through, not the
+ * affine math — the ScaleFX 2x texture is an FBO output written
+ * flipped once, and the shader sampled it as if unflipped. The
+ * shader now mirrors the pass-through row, and the pass renders the
+ * sprite layer the right way up, upscaled. The OAM branch, the
+ * TEMPORARY fallback and the failure export stay in the tree; the
+ * fallback is removed in build 71, after this fix is proven on
+ * device.
  */
-internal const val OAM_AFFINE_PASS_ENABLED = false
+internal const val OAM_AFFINE_PASS_ENABLED = true
 
 /**
  * Alpha.65 — TEMPORARY OAM fallback decision (pure, so the
