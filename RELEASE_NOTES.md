@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.70
+# Atomic 0.1.0-alpha.71
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -710,6 +710,10 @@ are untouched.
   was in the pass-through, not the affine math: the upscaled
   sprite texture is written flipped once, and the shader sampled
   it as if it were not. The pass is re-enabled.
+- The temporary graphics fallback is gone: the final product
+  never silently degrades to the plain upscale — if a shader
+  fails, the game shows the honest error screen with the failure
+  export, as it should. The picture is unchanged.
 
 ## Bug fixes
 

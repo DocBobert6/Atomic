@@ -11,10 +11,12 @@ import org.junit.Test
 
 // Alpha.65 — graphics failure report: the recorder (format /
 // parse / cap / corrupt-file rule / fallback flag), the export
-// naming + notice, the TEMPORARY OAM fallback decision, the
-// error-screen button rule, and the wiring pins (the Compose /
-// GL behaviour itself is CI-gated; the device gate is Robert's
-// eye on the three games vs alpha.62).
+// naming + notice, the error-screen button rule, and the wiring
+// pins (the Compose / GL behaviour itself is CI-gated; the device
+// gate is Robert's eye on the three games vs alpha.62). The
+// "Fallback engaged" field stays in the format so reports written
+// by older builds still parse — since alpha.71 nothing writes
+// "yes" (there is no fallback).
 // SPDX-License-Identifier: GPL-3.0-or-later
 class GlFailureReportTest {
 
@@ -291,22 +293,28 @@ class GlFailureReportTest {
         )
     }
 
-    @Test fun `program failure engages the latch and renders ScaleFX`() {
-        val decision = decideOamFallback(programFailed = true, fallbackEngaged = false)
-        assertEquals(PRODUCER_SCALEFX, decision.producer)
-        assertTrue(decision.engageLatch)
-    }
-
-    @Test fun `no failure renders OAM affine without engaging`() {
-        val decision = decideOamFallback(programFailed = false, fallbackEngaged = false)
-        assertEquals(PRODUCER_OAM_AFFINE, decision.producer)
-        assertFalse(decision.engageLatch)
-    }
-
-    @Test fun `already latched stays ScaleFX without re-engaging`() {
-        val decision = decideOamFallback(programFailed = true, fallbackEngaged = true)
-        assertEquals(PRODUCER_SCALEFX, decision.producer)
-        assertFalse(decision.engageLatch)
+    @Test fun `alpha 71 — a shader failure records with no fallback engaged`() {
+        // The TEMPORARY OAM fallback is gone: a shader failure is
+        // recorded on the error path with fallbackEngaged false —
+        // the report never claims a fallback engaged.
+        val dir = tempDir()
+        val e = IllegalStateException(
+            "link failed for common.vert|oam-affine-upscale-2x.frag: boom",
+        )
+        assertTrue(
+            GlFailureReport.recordFailure(
+                dir, e,
+                program = "common.vert + oam-affine-upscale-2x.frag",
+                where = "layer chain",
+                fallbackEngaged = false,
+                appVersion = "0.1.0-alpha.71",
+                device = "Google Pixel 10a (Android 16)",
+            ),
+        )
+        val loaded = GlFailureReport.load(dir)
+        assertNotNull(loaded)
+        assertFalse(loaded!!.fallbackEngaged)
+        assertEquals("common.vert + oam-affine-upscale-2x.frag", loaded.program)
     }
 
     @Test fun `error-screen export button shows only when a failure report is recorded`() {
@@ -323,28 +331,32 @@ class GlFailureReportTest {
         assertNull(GlFailureReport.load(dir))
     }
 
-    @Test fun `wiring - the OAM branch falls back and records`() {
+    @Test fun `wiring - the OAM branch surfaces a failure on failGl`() {
         val src = glRenderer()
-        assertTrue(src.contains("TEMPORARY"))
-        assertTrue(src.contains("oamFallbackEngaged"))
-        assertTrue(src.contains("&& !oamFallbackEngaged"))
-        assertTrue(src.contains("decideOamFallback(oamOutcome.isFailure, oamFallbackEngaged)"))
-        assertTrue(src.contains("if (oamOutcome.isFailure) {"))
-        assertTrue(src.contains("program = \"common.vert + oam-affine-upscale-2x.frag\""))
-        assertTrue(src.contains("where = \"layer chain (OAM branch, fallback engaged)\""))
-        // The latch clears on a fresh context, so a surface
-        // rebuild retries the OAM pass.
-        assertTrue(src.contains("oamFallbackEngaged = false"))
+        // Alpha.71: the TEMPORARY fallback is gone. The pass is
+        // called directly — no runCatching, no decision, no latch
+        // — so a throw propagates to failGl like any other chain
+        // failure, and the failure is recorded there with no
+        // fallback engaged.
+        assertFalse(src.contains("decideOamFallback"))
+        assertFalse(src.contains("oamFallbackEngaged"))
+        assertFalse(src.contains("TEMPORARY"))
+        assertTrue(src.contains("drawOamAffinePass(i, intermediate.texture, target)"))
+        assertTrue(src.contains("actualProducer = PRODUCER_OAM_AFFINE"))
+        // The single record site (failGl) records with no
+        // fallback engaged.
+        assertTrue(src.contains("fallbackEngaged = false"))
     }
 
     @Test fun `wiring - failGl records every chain failure`() {
         val src = glRenderer()
         assertTrue(src.contains("private fun failGl(e: Throwable, where: String)"))
         assertTrue(src.contains("where = where"))
-        // Exactly two record sites: the OAM fallback catch and
-        // failGl — the fallback record and the failGl record are
-        // different paths, and neither may silently disappear.
-        assertEquals(2, src.split("GlFailureReport.recordFailure(").size - 1)
+        // Exactly one record site: failGl. The OAM catch-site
+        // record is gone with the fallback — a second write
+        // would have clobbered the record, since the file holds
+        // the latest failure only.
+        assertEquals(1, src.split("GlFailureReport.recordFailure(").size - 1)
     }
 
     @Test fun `wiring - the GPU string is captured on the GL thread`() {

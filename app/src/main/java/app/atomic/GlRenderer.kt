@@ -157,53 +157,12 @@ internal class GlFailureLatch {
  * affine math — the ScaleFX 2x texture is an FBO output written
  * flipped once, and the shader sampled it as if unflipped. The
  * shader now mirrors the pass-through row, and the pass renders the
- * sprite layer the right way up, upscaled. The OAM branch, the
- * TEMPORARY fallback and the failure export stay in the tree; the
- * fallback is removed in build 71, after this fix is proven on
- * device.
+ * sprite layer the right way up, upscaled. Alpha.71 removed the
+ * OAM fallback (Robert's standing rule: no fallbacks in the
+ * final product) — a drawOamAffinePass throw now reaches failGl
+ * like any other chain failure; the failure export stays.
  */
 internal const val OAM_AFFINE_PASS_ENABLED = true
-
-/**
- * Alpha.65 — TEMPORARY OAM fallback decision (pure, so the
- * latch + producer contract is unit-testable without GL).
- *
- * When the affine-sprite program lookup throws (the new
- * oam-affine-upscale-2x.frag failing to compile or link on the
- * device), the OBJ layer falls back to the ScaleFX-only pass —
- * the alpha.62 picture — instead of the throw reaching failGl
- * and black-screening the game, and the failure latches for the
- * session so later frames skip the OAM branch entirely (no
- * per-frame recompile attempts, no log spam). A frame with no
- * throw renders through the OAM pass as before.
- *
- * TEMPORARY — Robert's standing rule (2026-11-21 11:30): NO
- * fallbacks in the final product. This fallback is removed in a
- * follow-up build once the exported failure evidence names the
- * root cause and the shader is fixed. It covers the OAM branch
- * only — no other program lookup falls back.
- *
- * The producer is what the temporal gate compares: a predicted
- * OAM_AFFINE that actually rendered as SCALEFX is recorded as
- * SCALEFX by noteActualProducer, so the next frame compares
- * against the stored texture's real producer and reuses it
- * when the inputs are unchanged — no re-render loop, no stale
- * reuse.
- */
-internal data class OamFallbackDecision(val producer: Int, val engageLatch: Boolean) {
-    // No body: the decision is the two values. The braces are
-    // deliberate — the pure-test runner extracts this declaration
-    // by brace matching, and a body-less data class would swallow
-    // the function below it.
-}
-
-internal fun decideOamFallback(programFailed: Boolean, fallbackEngaged: Boolean): OamFallbackDecision {
-    return when {
-        programFailed && !fallbackEngaged -> OamFallbackDecision(PRODUCER_SCALEFX, engageLatch = true)
-        programFailed -> OamFallbackDecision(PRODUCER_SCALEFX, engageLatch = false)
-        else -> OamFallbackDecision(PRODUCER_OAM_AFFINE, engageLatch = false)
-    }
-}
 
 private class GlProgram(val vertAsset: String, val fragAsset: String) {
     var id = 0
@@ -753,19 +712,6 @@ class AtomicGlRenderer(
      */
     private val failureLatch = GlFailureLatch()
 
-    /**
-     * Alpha.65 — TEMPORARY OAM fallback latch (see
-     * [decideOamFallback]). Set the first time the affine-sprite
-     * program lookup throws; while set, runLayerChain skips the
-     * OAM branch entirely and renders the OBJ layer with ScaleFX
-     * only. Cleared in onSurfaceCreated with the failure latch:
-     * a fresh GL context means fresh programs, so the next
-     * surface retries the OAM pass, and a failure that repeats
-     * re-latches there. TEMPORARY — removed with the fallback
-     * once the exported evidence names the root cause.
-     */
-    private var oamFallbackEngaged = false
-
     /** The chain for the current preset, e.g. "gl:dedither>scalefx3x+raa>jinc2>rcas". */
     fun chainName(): String {
         val preset = host.preset
@@ -950,10 +896,6 @@ class AtomicGlRenderer(
         // that repeats re-latches there (see failGl). Placed last
         // deliberately: if anything above throws, the latch stays.
         failureLatch.clearOnSurfaceRebuilt()
-        // Alpha.65: the OAM fallback latch clears with it — a
-        // fresh context means fresh programs, so the OAM pass is
-        // retried on the next affine-sprite frame.
-        oamFallbackEngaged = false
     }
 
     /**
@@ -1607,15 +1549,12 @@ class AtomicGlRenderer(
         // the pass reads are allocated. Decided here, before the
         // producer prediction, so the temporal gate sees the same
         // producer the layer actually renders with.
-        // Alpha.65 (TEMPORARY): while the OAM fallback is
-        // latched, the OAM branch is skipped entirely — the
-        // prediction below and the branch agree, so the temporal
-        // gate sees SCALEFX predicted and SCALEFX actual.
-        // Alpha.66 — REVERT: OAM_AFFINE_PASS_ENABLED is false, so
-        // the pass never applies and the OBJ layer renders
-        // ScaleFX-only, the alpha.62 picture.
+        // Alpha.71 — no fallback: the pass applies whenever the
+        // frame holds a renderable affine sprite and the VRAM +
+        // palette textures are allocated. A drawOamAffinePass
+        // throw reaches failGl like any other chain failure.
         val oamApplies = OAM_AFFINE_PASS_ENABLED && oamHasAffineSprite && vramTextureAllocated &&
-            paletteTextureAllocated && !oamFallbackEngaged
+            paletteTextureAllocated
         val predictedProducers = IntArray(LayerFrame.LAYER_COUNT) { i ->
             when {
                 i < TileKey.LAYERS && eligible[i] && dedupData != null -> PRODUCER_STAMP
@@ -1803,45 +1742,27 @@ class AtomicGlRenderer(
                         layerTextures[i], linearFilter = true,
                     )
                     drawScalefx2xLayer(layerTextures[i], intermediate)
-                    // Alpha.65 — TEMPORARY defensive fallback: the
-                    // OAM program lookup (getProgram, first line of
-                    // drawOamAffinePass) throws when the new shader
-                    // fails to compile or link on the device — and
-                    // on alpha.63 that throw reached failGl and
-                    // black-screened three games. Catch it here and
-                    // fall back to the ScaleFX-only OBJ layer (the
-                    // alpha.62 picture) instead. The throw comes
-                    // from getProgram before any GL state changes,
-                    // so the target is still clean for the fallback
-                    // pass; and the fallback redraws the whole
-                    // ScaleFX pass into it, so even a later throw
-                    // could not leave a half-drawn target behind.
-                    // The failure is recorded even though it is
-                    // caught — a caught shader failure is still
-                    // evidence, and the export is what lets the
-                    // fallback eventually be removed. OAM branch
-                    // only — no other program lookup falls back.
-                    val oamOutcome = runCatching {
-                        drawOamAffinePass(i, intermediate.texture, target)
-                    }
-                    val decision = decideOamFallback(oamOutcome.isFailure, oamFallbackEngaged)
-                    if (decision.engageLatch) {
-                        oamFallbackEngaged = true
-                        oamOutcome.exceptionOrNull()?.let { e ->
-                            GlFailureReport.recordFailure(
-                                filesDir, e,
-                                program = "common.vert + oam-affine-upscale-2x.frag",
-                                where = "layer chain (OAM branch, fallback engaged)",
-                                fallbackEngaged = true,
-                                appVersion = APP_VERSION,
-                                device = deviceString(),
-                            )
-                        }
-                    }
-                    if (oamOutcome.isFailure) {
-                        drawScalefx2xLayer(layerTextures[i], target)
-                    }
-                    actualProducer = decision.producer
+                    // Alpha.71 — no fallback: a drawOamAffinePass
+                    // throw (the shader failing to compile or link
+                    // on the device) is NOT caught here. It
+                    // propagates through runLayerChain to failGl
+                    // like any other chain failure — the error
+                    // screen + the failure export, never a silent
+                    // ScaleFX-only OBJ layer. Robert's standing
+                    // rule (2026-11-21 11:30): no fallbacks in the
+                    // final product. The throw comes from
+                    // getProgram before any GL state changes, and
+                    // failGl clears to charcoal, so no half-drawn
+                    // target stays on screen. The program name is
+                    // in the exception message ("link failed for
+                    // common.vert|oam-affine-upscale-2x.frag"), so
+                    // the recorded failure still names the shader.
+                    // There is deliberately no catch-site record
+                    // here: failGl records the same throw, and the
+                    // report file holds the latest failure only —
+                    // a second write would clobber the record.
+                    drawOamAffinePass(i, intermediate.texture, target)
+                    actualProducer = PRODUCER_OAM_AFFINE
                 } else {
                     drawScalefx2xLayer(layerTextures[i], target)
                     actualProducer = PRODUCER_SCALEFX

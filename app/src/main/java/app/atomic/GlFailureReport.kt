@@ -14,11 +14,13 @@ import java.util.Locale
 // moment the graphics layer fails, the app must give him a way
 // to export the failure evidence easily — a button on the error
 // screen itself, and a dedicated entry in Settings — so Pip can
-// find the exact cause and the temporary OAM fallback (see
-// GlRenderer.kt) can eventually be removed. The in-app crash
-// report (CrashReport.kt) correctly shows nothing for this: a
-// GL-thread failure is a *caught* exception, not an uncaught
-// one, so it never reaches the crash handler.
+// find the exact cause. The OAM fallback that used to hide
+// shader failures was removed in alpha.71 (Robert's standing
+// rule: no fallbacks in the final product) — a shader failure
+// now surfaces on the error path instead of degrading. The
+// in-app crash report (CrashReport.kt) correctly shows nothing
+// for this: a GL-thread failure is a *caught* exception, not an
+// uncaught one, so it never reaches the crash handler.
 //
 // The store mirrors CrashReport.kt: plain Kotlin + java.io (no
 // Compose, no Android UI classes) so it stays unit-testable on
@@ -32,13 +34,12 @@ import java.util.Locale
 // What is recorded: the exception type + full message (the
 // shader compiler log verbatim, when that is what failed) +
 // stack trace, which program/shader failed, where in the chain
-// it threw ("frame" / "layer chain" / "chain", or the OAM
-// fallback's own where value), timestamp, app version, device,
-// GPU renderer string, the game running, and whether the
-// temporary fallback engaged. Recorded on BOTH paths: the
-// fallback catch site (a caught shader failure is still a
-// failure — the fallback only hides it) and failGl (every
-// uncaught chain failure).
+// it threw ("frame" / "layer chain" / "chain"), timestamp, app
+// version, device, GPU renderer string, the game running, and
+// whether a fallback engaged (always no since alpha.71 — there
+// is no fallback; the field stays so reports written by older
+// builds still parse). Recorded on failGl (every uncaught
+// chain failure).
 //
 // HONEST LIMITS (also stated on the Settings page itself):
 //   - Caught GL-thread failures only. A failure that never

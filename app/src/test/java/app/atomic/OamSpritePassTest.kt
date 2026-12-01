@@ -3,6 +3,7 @@ package app.atomic
 import java.io.File
 import java.nio.ByteBuffer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -148,20 +149,34 @@ class OamSpritePassTest {
         assertTrue(text.contains("private fun drawOamAffinePass(layer: Int, sourceTex: Int, target: GlTarget)"))
         assertTrue(text.contains("getProgram(\"common.vert\", \"oam-affine-upscale-2x.frag\")"))
         assertTrue(text.contains("drawOamAffinePass(i, intermediate.texture, target)"))
-        // Alpha.65: the producer now comes from the TEMPORARY
-        // fallback decision — OAM_AFFINE when the pass runs,
-        // SCALEFX when the program lookup threw (the old direct
-        // `actualProducer = PRODUCER_OAM_AFFINE` is gone).
-        assertTrue(text.contains("actualProducer = decision.producer"))
-        assertTrue(text.contains("decideOamFallback(oamOutcome.isFailure, oamFallbackEngaged)"))
+        // Alpha.71: the TEMPORARY fallback is gone — the producer
+        // is OAM_AFFINE directly when the pass runs. A throw
+        // reaches failGl instead of degrading to ScaleFX-only.
+        assertTrue(text.contains("actualProducer = PRODUCER_OAM_AFFINE"))
         assertTrue(text.contains("i == LayerFrame.LAYER_COUNT - 1 && oamApplies -> PRODUCER_OAM_AFFINE"))
         assertTrue(text.contains("oamVersion = oamVersion,"))
         // The sprite pass reads the same VRAM + palette textures as
         // the affine BG pass — it only runs once those are allocated.
-        // Alpha.66: the pass is gated off (the revert) — the gate
+        // Alpha.70: the revert is lifted — the gate is on, and it
         // is the first term of oamApplies.
         assertTrue(text.contains("val oamApplies = OAM_AFFINE_PASS_ENABLED && oamHasAffineSprite && vramTextureAllocated &&"))
         assertTrue(text.contains("paletteTextureAllocated"))
+    }
+
+    @Test
+    fun `alpha 71 — the temporary OAM fallback is gone from the renderer`() {
+        val text = glRenderer()
+        // The decision, the latch, and every TEMPORARY fallback
+        // marker are gone: a shader failure surfaces on failGl
+        // instead of degrading to a ScaleFX-only OBJ layer. This
+        // test FAILS if any of them comes back.
+        assertFalse(text.contains("decideOamFallback"))
+        assertFalse(text.contains("OamFallbackDecision"))
+        assertFalse(text.contains("oamFallbackEngaged"))
+        assertFalse(text.contains("TEMPORARY"))
+        // The pass itself and the failure export stay.
+        assertTrue(text.contains("private fun drawOamAffinePass(layer: Int, sourceTex: Int, target: GlTarget)"))
+        assertTrue(text.contains("GlFailureReport.recordFailure("))
     }
 
     @Test
