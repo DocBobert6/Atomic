@@ -469,6 +469,56 @@ class StaticFrameSkipTest {
         assertTrue(body.contains("drawPassToScreen("))
     }
 
+    // ---- Alpha.75: the fingerprint resets on surface creation ----
+
+    private fun surfaceCreatedBlock(): String {
+        // onSurfaceCreated: from its declaration to the
+        // persistent-targets creator that follows it. The
+        // function must exist — substringAfter returns the
+        // whole file when the delimiter is absent, which
+        // would silently pass the reset test on a source
+        // without it.
+        val src = sourceFile(
+            "GlRenderer.kt.txt",
+            "src/main/java/app/atomic/GlRenderer.kt",
+            "app/src/main/java/app/atomic/GlRenderer.kt",
+        ).readText()
+        assertTrue(src.contains("override fun onSurfaceCreated("))
+        return src.substringAfter("override fun onSurfaceCreated(")
+            .substringBefore("private fun createPersistentTargets(")
+    }
+
+    @Test
+    fun `surface creation resets the presented fingerprint`() {
+        // §2.4: the persistent targets are recreated EMPTY in
+        // onSurfaceCreated, so the presented fingerprint must
+        // not survive — a skip on the first frame after the
+        // recreation would re-present the empty (black)
+        // targets. Resetting it (and the watchdog counter)
+        // forces the next frame to draw fresh and refill them.
+        // FAILS on 74 code (no reset there), PASSES on the fix.
+        val block = surfaceCreatedBlock()
+        assertTrue(block.contains("lastPresentedFingerprint = null"))
+        assertTrue(block.contains("framesSinceLastDraw = 0"))
+        // The reset sits with the other recreation resets —
+        // the targets are rebuilt and the reuse trackers are
+        // cleared in the same place.
+        assertTrue(block.contains("reuseValid.fill(false)"))
+        assertTrue(block.contains("reuseTracker.reset()"))
+    }
+
+    @Test
+    fun `a null presented fingerprint always draws`() {
+        // The reset's consequence: with no presented frame the
+        // decision draws, whatever the current frame is — so
+        // the first frame after a recreation refills the
+        // targets instead of re-presenting black. Passes on 74
+        // code too (the decision is unchanged); it pins the
+        // consequence, not the new wiring.
+        assertFalse(skip(null, fp()))
+        assertFalse(skip(null, fp(), framesSinceDraw = 29))
+    }
+
     // ---- FNV-1a-64 ----
 
     @Test

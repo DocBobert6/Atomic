@@ -628,8 +628,10 @@ class AtomicGlRenderer(
     /** Alpha.72 (A): whole-chain static-frame skip — the
      *  fingerprint of the last PRESENTED layer frame, and how many
      *  frames have been skipped since it was drawn. Null means "no
-     *  presented layer frame yet" (first frame, or layers were off)
-     *  — the next layer frame always draws. GL thread only. */
+     *  presented layer frame yet" (first frame, layers were off,
+     *  or the surface was recreated — alpha.75 resets it in
+     *  onSurfaceCreated, where the persistent targets are rebuilt
+     *  empty) — the next layer frame always draws. GL thread only. */
     private var lastPresentedFingerprint: StaticFrameFingerprint? = null
     private var framesSinceLastDraw = 0
     private var affineVramVersion: Int? = null
@@ -893,6 +895,18 @@ class AtomicGlRenderer(
         persistent2xAvailable = createPersistentTargets()
         reuseValid.fill(false)
         reuseTracker.reset()
+        // Alpha.75 (hardening): the persistent targets are
+        // recreated EMPTY here, so the presented fingerprint
+        // must not survive — a skip on the first frame after
+        // the recreation would re-present the empty (black)
+        // targets. Reset it (and the watchdog counter) so the
+        // next frame always draws fresh and refills them; the
+        // skip can only resume from a fingerprint the current
+        // targets actually hold. This is hardening, not the
+        // fix for the alpha.74 flashes (no recreation was
+        // evidenced at those moments).
+        lastPresentedFingerprint = null
+        framesSinceLastDraw = 0
         lastTemporalEnabled = null
         quadBuffer = makeQuad()
         flippedQuadBuffer = makeQuad(flipped = true)

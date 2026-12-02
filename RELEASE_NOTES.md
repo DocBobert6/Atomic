@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.74
+# Atomic 0.1.0-alpha.75
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -751,6 +751,7 @@ are untouched.
 - Tile dedup now engages when the toggle is on: the per-frame fill cap used to count every missed cell, so with a cold atlas it was always exhausted and every layer fell back to the full upscale. It now counts distinct tiles, so the atlas warms up over the first frames and layers stamp from it after that. The picture is identical — a stamped tile is the same ScaleFX output the full pass would have produced — and the toggle stays off by default.
 - Various bug fixes and stability improvements.
 - Further bug fixes and stability improvements.
+- Additional bug fixes and stability improvements.
 
 ## Maintenance
 
