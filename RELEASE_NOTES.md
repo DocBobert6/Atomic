@@ -1,4 +1,4 @@
-# Atomic 0.1.0-alpha.75
+# Atomic 0.1.0-alpha.76
 
 Standalone Game Boy Advance emulator for Android, built on the
 mGBA core — with the Phase 1 display chain: GBA colour correction
@@ -727,6 +727,13 @@ are untouched.
   check now sees fades and background-memory changes too — a
   frame is only re-presented when the picture is truly unchanged.
   Static screens still run cooler.
+- Other apps can now launch a game straight into Atomic: a
+  library frontend or file manager handing over a .gba or .zip
+  boots directly into that game (it is imported into the library
+  exactly as if you had picked it, so saves and covers work as
+  usual), and back from the game lands in the library. A file
+  Atomic cannot open — unreadable, or not a Game Boy Advance
+  game — opens the library with a message saying why instead.
 
 ## Bug fixes
 
@@ -752,6 +759,7 @@ are untouched.
 - Various bug fixes and stability improvements.
 - Further bug fixes and stability improvements.
 - Additional bug fixes and stability improvements.
+- More bug fixes and stability improvements.
 
 ## Maintenance
 

@@ -2,6 +2,8 @@ package app.atomic
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import androidx.test.core.app.ApplicationProvider
@@ -120,6 +122,52 @@ class ManifestTest {
             info.requestedPermissions.orEmpty()
                 .contains("android.permission.ACCESS_NETWORK_STATE"),
         )
+    }
+
+    @Test
+    fun `view intent for a game file resolves to main activity`() {
+        // Alpha.76: another app (a library frontend, a file
+        // manager) boots straight into a game by handing Atomic
+        // a VIEW intent. The mime-type filter must resolve for
+        // GBA and zip content URIs; the extension filter and the
+        // explicit-component shape are covered by the decision
+        // tests and the device gate.
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        for (mime in listOf(
+            "application/x-gameboy-advance-rom",
+            "application/x-gameboy-rom",
+            "application/x-gameboy-color-rom",
+            "application/zip",
+        )) {
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(
+                    Uri.parse("content://com.example.documents/document/game"),
+                    mime,
+                )
+                addCategory(Intent.CATEGORY_DEFAULT)
+            }
+            val resolved = context.packageManager.queryIntentActivities(intent, 0)
+            assertTrue(
+                "VIEW $mime must resolve to MainActivity, found: " +
+                    resolved.joinToString { it.activityInfo.name },
+                resolved.any {
+                    it.activityInfo.name == MainActivity::class.java.name
+                },
+            )
+        }
+    }
+
+    @Test
+    fun `activity is single top for warm launch intents`() {
+        // Alpha.76: a game handed over while Atomic is running
+        // must arrive via onNewIntent, not stack a second
+        // activity (and a second player session) on top.
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val info = context.packageManager.getActivityInfo(
+            ComponentName(context, MainActivity::class.java),
+            0,
+        )
+        assertEquals(ActivityInfo.LAUNCH_SINGLE_TOP, info.launchMode)
     }
 
     @Test

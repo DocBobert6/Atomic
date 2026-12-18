@@ -35,14 +35,54 @@
         android:label="Atomic"
         android:theme="@style/Theme.Atomic">
 
+        <!-- Alpha.76: launchMode singleTop so a game handed over
+             while Atomic is already running arrives via
+             onNewIntent instead of stacking a second activity.
+             The VIEW filters let another app (a library frontend,
+             a file manager) boot straight into a game: by mime
+             type, and by file extension for providers that report
+             a generic type. The import header check is the real
+             gate — a .gb/.gbc or a non-game zip falls back to
+             the library with a labelled message. No new
+             permission: a content:// URI is read under the
+             sender's read grant. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:screenOrientation="sensorLandscape"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/x-gameboy-advance-rom" />
+                <data android:mimeType="application/x-gba-rom" />
+                <data android:mimeType="application/x-gameboy-rom" />
+                <data android:mimeType="application/x-gameboy-color-rom" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathPattern=".*\\.gba" />
+                <data android:pathPattern=".*\\.GBA" />
+                <data android:pathPattern=".*\\.gb" />
+                <data android:pathPattern=".*\\.GB" />
+                <data android:pathPattern=".*\\.gbc" />
+                <data android:pathPattern=".*\\.GBC" />
+                <data android:pathPattern=".*\\.zip" />
+                <data android:pathPattern=".*\\.ZIP" />
             </intent-filter>
         </activity>
 

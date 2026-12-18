@@ -45,7 +45,12 @@ import kotlinx.coroutines.delay
 // default. The logo-sweep boot happens when a GAME launches, inside
 // the player (see GameScreen). The app launches straight into the
 // Library with NO native code loaded — Bridge is only touched when
-// a game starts, which is what the startup test proves.
+// a game starts, which is what the startup test proves. The one
+// exception is a launch intent (alpha.76, LaunchIntent.kt): a
+// VIEW / explicit-component intent carrying a game URI boots
+// straight into that game through the normal import path, and a
+// bad or unreadable URI falls back to the Library with a labelled
+// message — never a crash, never a silent library.
 //
 // Import launchers are registered HERE, in onCreate, with the
 // Activity Result API — never in a composable. Alpha.1 registered
@@ -216,6 +221,17 @@ class MainActivity : ComponentActivity() {
     /** Alpha.56 — the game a pending custom-cover pick belongs to. */
     private val pendingCoverGame = mutableStateOf<GameEntry?>(null)
 
+    /**
+     * Alpha.76 — a game handed over by a launch intent, waiting
+     * for AtomicApp to navigate to it. The sequence number makes
+     * each request distinct, so launching the same game twice in
+     * a row still navigates the second time; AtomicApp consumes
+     * the request (clears it) once applied, so a recreation does
+     * not replay it.
+     */
+    private val launchRequest = mutableStateOf<LaunchRequest?>(null)
+    private var launchSequence = 0
+
     private lateinit var pickGameLauncher: ActivityResultLauncher<Array<String>>
     private lateinit var pickFolderLauncher: ActivityResultLauncher<Uri?>
     private lateinit var pickCoverLauncher: ActivityResultLauncher<String>
@@ -296,6 +312,15 @@ class MainActivity : ComponentActivity() {
             "BOOT",
             "launchers registered: pickGame=OpenDocument pickFolder=OpenDocumentTree pickCover=GetContent",
         )
+        // Alpha.76 — a cold launch intent boots straight into its
+        // game. Only on a fresh create: a recreation (font scale,
+        // process-death restore) carries the same intent again,
+        // and re-handling it would re-import and restart the game
+        // under the restored stack. A warm relaunch arrives via
+        // onNewIntent instead (launchMode singleTop).
+        if (savedInstanceState == null) {
+            handleLaunchIntent(intent)
+        }
         setContent {
             AtomicTheme {
                 AtomicApp(
@@ -304,6 +329,8 @@ class MainActivity : ComponentActivity() {
                     coverRepository = coverRepository,
                     importMessage = importMessage.value,
                     libraryRefreshTick = libraryRefreshTick.intValue,
+                    launchRequest = launchRequest.value,
+                    onLaunchRequestConsumed = { launchRequest.value = null },
                     onExitApp = { finish() },
                     onAddGame = {
                         ImportTrace.add("TAP", "Add game tapped -> launch OpenDocument(*/*)")
@@ -321,6 +348,143 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    /**
+     * Alpha.76 — warm relaunch: singleTop delivers a new launch
+     * intent here instead of stacking a second activity, so a
+     * game handed over while Atomic is already running (in the
+     * library or in another game) boots the same way a cold one
+     * does. The old player, if any, leaves composition when the
+     * stack is replaced, which stops its session as usual.
+     */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleLaunchIntent(intent)
+    }
+
+    /**
+     * Alpha.76 — applies the pure [decideLaunch] decision to a
+     * real intent. An Open URI goes through the existing import
+     * path ([LibraryRepository.importStream]) exactly like a
+     * picked file — same header validation, same copy into the
+     * library, same cover stems — and the imported entry becomes
+     * a [launchRequest] so AtomicApp boots into it over the
+     * library (back from the game lands in the library). Every
+     * refusal — no URI, an unsupported scheme, an unreadable or
+     * non-GBA file, an unexpected exception — is a labelled
+     * message in the library, never a crash and never silent.
+     * A content:// URI is read under the sender's
+     * FLAG_GRANT_READ_URI_PERMISSION grant; a file:// URI is
+     * labelled as such in the trace and may still be refused by
+     * scoped storage, which is the same labelled fallback.
+     */
+    private fun handleLaunchIntent(intent: Intent?) {
+        try {
+            if (intent == null) return
+            val decision = decideLaunch(
+                action = intent.action,
+                dataUri = intent.dataString,
+                streamUri = launchStreamUri(intent),
+                extraUri = launchExtraUri(intent),
+                explicitComponent = intent.component != null,
+            )
+            when (decision) {
+                LaunchDecision.None ->
+                    ImportTrace.add("LAUNCH", "ordinary launch (action=${intent.action})")
+                is LaunchDecision.Reject -> {
+                    ImportTrace.add(
+                        "LAUNCH",
+                        "rejected ${decision.reason} (action=${intent.action}) — library fallback",
+                    )
+                    importMessage.value = getString(
+                        when (decision.reason) {
+                            LaunchReject.NO_URI -> R.string.launch_no_uri
+                            LaunchReject.UNSUPPORTED_SCHEME ->
+                                R.string.launch_unsupported_scheme
+                        },
+                    )
+                }
+                is LaunchDecision.Open -> openLaunchedGame(intent, decision)
+            }
+        } catch (e: Exception) {
+            ImportTrace.add(
+                "ERROR",
+                "handleLaunchIntent threw ${e::class.simpleName}: ${e.message}",
+            )
+            importMessage.value = getString(R.string.launch_unexpected)
+        }
+    }
+
+    /** Imports a launched game and requests navigation to it. */
+    private fun openLaunchedGame(intent: Intent, decision: LaunchDecision.Open) {
+        val uri = Uri.parse(decision.uri)
+        val name = launchFileName(
+            displayName = runCatching {
+                DocumentFile.fromSingleUri(this, uri)?.name
+            }.getOrNull(),
+            uri = decision.uri,
+            mimeType = intent.type ?: runCatching {
+                contentResolver.getType(uri)
+            }.getOrNull(),
+        )
+        ImportTrace.add(
+            "LAUNCH",
+            "open '${name}' via ${decision.source} scheme=${decision.scheme}" +
+                if (decision.scheme == "file") {
+                    " (file:// — scoped storage may refuse the read)"
+                } else {
+                    ""
+                },
+        )
+        val result = repository.importStream(name) {
+            runCatching { contentResolver.openInputStream(uri) }.getOrNull()
+        }
+        when (result) {
+            is ImportResult.Added -> {
+                libraryRefreshTick.intValue++
+                launchSequence++
+                launchRequest.value = LaunchRequest(launchSequence, result.entry)
+                ImportTrace.add(
+                    "LAUNCH",
+                    "booting into '${result.entry.title}' (request $launchSequence)",
+                )
+            }
+            is ImportResult.Rejected -> {
+                ImportTrace.add(
+                    "LAUNCH",
+                    "rejected ${result.reason} — library fallback",
+                )
+                importMessage.value = getString(
+                    R.string.launch_rejected,
+                    getString(result.reason.messageRes()),
+                )
+            }
+        }
+    }
+
+    /** The EXTRA_STREAM URI as a string, or null. The typed
+     *  overload needs API 33; the deprecated one is guarded by
+     *  runCatching + a type check, so a sender putting something
+     *  else in the slot is a null, not a crash. */
+    @Suppress("DEPRECATION")
+    private fun launchStreamUri(intent: Intent): String? = runCatching {
+        intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.toString()
+    }.getOrNull()
+
+    /** The first game-URI string extra present, in priority order. */
+    @Suppress("DEPRECATION")
+    private fun launchExtraUri(intent: Intent): String? {
+        for (key in listOf(EXTRA_GAME_URI) + GENERIC_GAME_URI_EXTRAS) {
+            val value = runCatching { intent.getStringExtra(key) }.getOrNull()
+            if (!value.isNullOrBlank()) return value
+            val parcelled = runCatching {
+                intent.getParcelableExtra<Uri>(key)?.toString()
+            }.getOrNull()
+            if (!parcelled.isNullOrBlank()) return parcelled
+        }
+        return null
     }
 
     /** Single-file pick: .gba directly, or a .zip holding a .gba.
@@ -484,6 +648,15 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/**
+ * Alpha.76 — one launch-intent navigation request: boot into
+ * [entry]. [sequence] distinguishes repeat launches of the same
+ * game. Transient by design — it is consumed once applied and
+ * never saved; the nav stack's own persistence (by SHA) is what
+ * survives recreation.
+ */
+internal data class LaunchRequest(val sequence: Int, val entry: GameEntry)
+
 /** Largest picked custom-cover image, in bytes (alpha.56). */
 internal const val MAX_COVER_PICK_BYTES: Int = 16 * 1024 * 1024
 
@@ -494,6 +667,8 @@ private fun AtomicApp(
     coverRepository: CoverRepository,
     importMessage: String?,
     libraryRefreshTick: Int,
+    launchRequest: LaunchRequest?,
+    onLaunchRequestConsumed: () -> Unit,
     onExitApp: () -> Unit,
     onAddGame: () -> Unit,
     onAddFolder: () -> Unit,
@@ -558,6 +733,18 @@ private fun AtomicApp(
 
     fun push(screen: AtomicScreen) {
         stack = stack + screen
+    }
+
+    // Alpha.76 — a launch-intent request replaces the stack with
+    // Library + Player, so the game boots immediately and back
+    // from it lands in the library (which now lists the imported
+    // game). Consumed as soon as it is applied, so neither a
+    // recomposition nor a recreation replays it; a repeat launch
+    // carries a new sequence number and applies again.
+    LaunchedEffect(launchRequest?.sequence) {
+        val request = launchRequest ?: return@LaunchedEffect
+        stack = listOf(AtomicScreen.Library, AtomicScreen.Player(request.entry))
+        onLaunchRequestConsumed()
     }
 
     fun pop() {

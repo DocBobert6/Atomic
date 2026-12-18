@@ -19,6 +19,10 @@
     <string name="import_empty_zip">That zip contains no .gba file.</string>
     <string name="import_too_large">That file is too big to be a GBA game — the largest GBA games are 32 MB.</string>
     <string name="import_write_error">Could not save that game — storage may be full.</string>
+    <string name="launch_no_uri">Could not open that game — no file was included in the launch request.</string>
+    <string name="launch_unsupported_scheme">Could not open that game — Atomic can only open content:// or file:// game files.</string>
+    <string name="launch_rejected">Could not open that game. %1$s</string>
+    <string name="launch_unexpected">Something went wrong opening that game — open Settings → Developer → Import trace and screenshot it.</string>
     <string name="import_unexpected">Something went wrong while importing — open Settings → Developer → Import trace and screenshot it.</string>
     <string name="import_folder_added">Added %1$d game(s) from that folder.</string>
     <string name="import_folder_partial">Added %1$d of %2$d files — the rest weren’t GBA games.</string>
